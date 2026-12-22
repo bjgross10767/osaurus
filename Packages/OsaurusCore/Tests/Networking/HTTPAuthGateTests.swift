@@ -702,6 +702,7 @@ struct HTTPAuthGateTests {
         ("POST", "/agents/00000000-0000-0000-0000-000000000001/run"),
         ("GET", "/sessions"),
         ("GET", "/attention"),
+        ("GET", "/chats"),
         ("GET", "/workflows"),
         ("POST", "/memory/ingest"),
         ("GET", "/mcp/tools"),
