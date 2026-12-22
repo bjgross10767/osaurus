@@ -260,6 +260,7 @@ final class ChatSessionsManager: ObservableObject {
         // snapshot blobs.
         Task { await FileChangeJournal.shared.purgeSession(id.uuidString) }
         Task { await HarnessSessionManager.shared.close(chatId: id) }
+        HarnessContextUsageStore.shared.remove(chatIds: [id])
     }
 
     /// Delete every session owned by an agent. Strict ownership match, unlike
@@ -298,6 +299,7 @@ final class ChatSessionsManager: ObservableObject {
             Task { await FileChangeJournal.shared.purgeSession(id.uuidString) }
             Task { await HarnessSessionManager.shared.close(chatId: id) }
         }
+        HarnessContextUsageStore.shared.remove(chatIds: ids)
         await withCheckedContinuation { continuation in
             ChatSessionStore.deleteBatch(ids: ids) {
                 continuation.resume()

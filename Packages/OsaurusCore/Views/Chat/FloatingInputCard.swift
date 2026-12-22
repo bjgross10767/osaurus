@@ -3061,13 +3061,38 @@ extension FloatingInputCard {
     /// the voice button. Mode 2 hides it entirely: a remote agent composes
     /// its own system prompt / tools server-side, so a local token breakdown
     /// doesn't reflect what actually runs and would mislead about the remote
-    /// agent's budget.
+    /// agent's budget. A Claude Code chat shows the context Claude Code
+    /// itself reports instead of a local estimate.
     @ViewBuilder
     private var contextBudgetRing: some View {
+        if isRemoteAgentRun {
+            EmptyView()
+        } else if isHarnessAgent {
+            if let chatId = inputHistoryKey {
+                HarnessContextChipHost(
+                    chatId: chatId,
+                    harnessKind: harnessRuntime?.kind,
+                    isStreaming: isStreaming,
+                    formatTokenCount: formatTokenCount
+                )
+            }
+        } else {
+            nativeContextBudgetRing
+        }
+    }
+
+    @ViewBuilder
+    private var nativeContextBudgetRing: some View {
         // Bound once: every field below comes from this single pass, so the
         // chip costs one window resolution and one breakdown per render.
         let budget = contextBudget
-        if budget.displayTokens > 0 && !isRemoteAgentRun && !isHarnessAgent {
+        if ComposerContextChipRule.source(
+            isRemoteAgentRun: isRemoteAgentRun,
+            isHarnessAgent: isHarnessAgent,
+            harnessKind: nil,
+            harnessReport: nil,
+            nativeTokens: budget.displayTokens
+        ) == .native {
             FloatingContextChip(
                 displayTokens: budget.displayTokens,
                 usableTokens: budget.usableTokens,
@@ -7855,6 +7880,9 @@ private struct ContextBreakdownPopover: View {
     /// The chat this chip belongs to; the disk-cache note is shown only when
     /// the cap took this chat's rows.
     var currentSessionKey: String? = nil
+    /// Set for a Claude Code chat: the hero shows Claude Code's own report,
+    /// and Osaurus's cache, compaction and window-cap rows don't apply.
+    var harnessReport: HarnessContextUsageRecord? = nil
     /// Reports the card height to request: the content's natural height,
     /// capped at `maxPopoverHeight`.
     var onHeightChange: (CGFloat) -> Void = { _ in }
@@ -8013,20 +8041,37 @@ private struct ContextBreakdownPopover: View {
                 // tier reports maxBytes 0, and an empty cache directory reports
                 // usedBytes 0, so the size test alone would hide the "Off" row it
                 // exists to show.
-                if let diskCache,
-                    diskCache.isDisabled || diskCache.usedBytes > 0 || diskCache.maxBytes > 0
-                {
-                    diskCacheSection(diskCache)
-                }
-
-                VStack(alignment: .leading, spacing: theme.space.s0) {
-                    if showsCompactionSection {
-                        compactionSection
+                if let harnessReport {
+                    PickerCardFootnote(text: harnessFootnote(harnessReport))
+                } else {
+                    if let diskCache,
+                        diskCache.isDisabled || diskCache.usedBytes > 0 || diskCache.maxBytes > 0
+                    {
+                        diskCacheSection(diskCache)
                     }
-                    contextWindowCapLink
+
+                    VStack(alignment: .leading, spacing: theme.space.s0) {
+                        if showsCompactionSection {
+                            compactionSection
+                        }
+                        contextWindowCapLink
+                    }
                 }
             }
         }
+    }
+
+    private func harnessFootnote(_ record: HarnessContextUsageRecord) -> String {
+        var text = String(
+            format: L(
+                "Reported by Claude Code for its last model call, %@. Claude Code keeps its own context and compacts it on its own."
+            ),
+            ComposerContextChipRule.updatedText(record.updatedAt)
+        )
+        if record.usage.windowIsEstimated {
+            text += " " + L("The window size is estimated from the model name until Claude Code reports it.")
+        }
+        return text
     }
 
     /// Status beside the heading. Usage itself lives in the hero, so this
@@ -8203,7 +8248,7 @@ private struct ContextBreakdownPopover: View {
     /// The one place usage is stated: tokens against the usable budget, its
     /// share, a fill bar, and the headroom / model-limit caption.
     private var hero: some View {
-        let prefix = isStreaming ? "" : "~"
+        let prefix = isStreaming || harnessReport != nil ? "" : "~"
         return VStack(alignment: .leading, spacing: theme.space.s8) {
             HStack(alignment: .firstTextBaseline, spacing: theme.space.s4) {
                 Text(verbatim: "\(prefix)\(formatTokenCount(breakdown.total))")
@@ -8304,7 +8349,9 @@ private struct ContextBreakdownPopover: View {
                 contextGroupList
             }
             if !breakdown.messages.isEmpty {
-                PickerCardSectionTitle(L("Messages"))
+                if harnessReport == nil {
+                    PickerCardSectionTitle(L("Messages"))
+                }
                 entryGroup(breakdown.messages, highlightOutput: true)
             }
         }
@@ -9705,6 +9752,109 @@ private struct FloatingCreditsChip: View {
     }
 }
 
+/// Which context chip the composer shows. Native chats show Osaurus's own
+/// estimate; a Claude Code harness chat shows what Claude Code reported
+/// (Osaurus's estimate knows nothing of Claude Code's own prompt, tools or
+/// compaction); remote agents and other harnesses show none.
+enum ComposerContextChipRule {
+    enum Source: Equatable {
+        case hidden
+        case native
+        case harnessReport
+    }
+
+    static func source(
+        isRemoteAgentRun: Bool,
+        isHarnessAgent: Bool,
+        harnessKind: HarnessKind?,
+        harnessReport: HarnessContextUsageRecord?,
+        nativeTokens: Int
+    ) -> Source {
+        if isRemoteAgentRun { return .hidden }
+        if isHarnessAgent {
+            guard harnessKind == .claudeCode, let harnessReport, harnessReport.usage.usedTokens > 0 else {
+                return .hidden
+            }
+            return .harnessReport
+        }
+        return nativeTokens > 0 ? .native : .hidden
+    }
+
+    /// The reading as popover rows: what the last call's prompt was made of.
+    static func breakdown(for usage: HarnessContextUsage) -> ContextBreakdown {
+        var entries: [ContextBreakdown.Entry] = []
+        if usage.cacheReadTokens > 0 {
+            entries.append(.init(id: "cacheRead", label: L("Cache read"), tokens: usage.cacheReadTokens, tint: .gray))
+        }
+        if usage.cacheCreationTokens > 0 {
+            entries.append(
+                .init(id: "cacheWrite", label: L("Cache write"), tokens: usage.cacheCreationTokens, tint: .orange)
+            )
+        }
+        if usage.inputTokens > 0 {
+            entries.append(.init(id: "input", label: L("New input"), tokens: usage.inputTokens, tint: .cyan))
+        }
+        let listed = entries.reduce(0) { $0 + $1.tokens }
+        if listed < usage.usedTokens {
+            // A compaction boundary reports only the total.
+            entries.append(
+                .init(id: "context", label: L("Context"), tokens: usage.usedTokens - listed, tint: .indigo)
+            )
+        }
+        return ContextBreakdown(context: [], messages: entries, disable: nil)
+    }
+
+    /// "updated 3:42 PM", or with the date when it is not today.
+    static func updatedText(_ date: Date, now: Date = Date()) -> String {
+        let time =
+            Calendar.current.isDate(date, inSameDayAs: now)
+            ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(date: .abbreviated, time: .shortened)
+        return String(format: L("updated %@"), time)
+    }
+}
+
+/// The context chip for a Claude Code chat. Observes the usage store itself
+/// so a new reading re-renders only this chip, never the whole composer.
+private struct HarnessContextChipHost: View {
+    let chatId: UUID
+    let harnessKind: HarnessKind?
+    let isStreaming: Bool
+    let formatTokenCount: (Int) -> String
+
+    @ObservedObject private var store = HarnessContextUsageStore.shared
+
+    var body: some View {
+        let record = store.records[chatId]
+        if let record,
+            ComposerContextChipRule.source(
+                isRemoteAgentRun: false,
+                isHarnessAgent: true,
+                harnessKind: harnessKind,
+                harnessReport: record,
+                nativeTokens: 0
+            ) == .harnessReport
+        {
+            let usage = record.usage
+            FloatingContextChip(
+                displayTokens: usage.usedTokens,
+                usableTokens: usage.contextWindow,
+                modelMaxTokens: nil,
+                windowResolution: nil,
+                isStreaming: isStreaming,
+                isNearLimit: usage.isNearLimit,
+                isHardOverflow: false,
+                usageRatio: usage.usageRatio,
+                formatTokenCount: formatTokenCount,
+                breakdown: { ComposerContextChipRule.breakdown(for: usage) },
+                currentSessionKey: chatId.uuidString,
+                currentModel: usage.model,
+                harnessReport: record
+            )
+        }
+    }
+}
+
 /// Context/token indicator on the right edge of the selector row. Extracted
 /// from `FloatingInputCard` so popover presentation state re-renders only this
 /// chip. All budget math stays in the parent (it also gates sending); this
@@ -9759,6 +9909,9 @@ private struct FloatingContextChip: View {
     /// the cap had to take THIS chat's saved progress.
     var currentSessionKey: String? = nil
     var currentModel: String? = nil
+    /// Set for a Claude Code chat: the numbers are Claude Code's own report,
+    /// not an Osaurus estimate.
+    var harnessReport: HarnessContextUsageRecord? = nil
 
     @Environment(\.theme) private var theme
     @Environment(\.isEnabled) private var componentEnabled
@@ -9779,7 +9932,7 @@ private struct FloatingContextChip: View {
     }
     var body: some View {
         let warningColor = contextWarningColor
-        let prefix = isStreaming ? "" : "~"
+        let prefix = isStreaming || harnessReport != nil ? "" : "~"
         let tokenText =
             if let maxCtx = usableTokens {
                 "\(prefix)\(formatTokenCount(displayTokens)) / \(formatTokenCount(maxCtx))"
@@ -9826,21 +9979,7 @@ private struct FloatingContextChip: View {
         .composerChipButtonStyle()
         .composerChipFocus()
         .pointingHandCursor()
-        .help(
-            isHardOverflow
-                ? String(
-                    localized:
-                        "Context is full: the system prompt, tools, and input alone exceed this model's window. Shorten the input, disable tools, or pick a larger-context model.",
-                    bundle: .module
-                )
-                : isNearLimit
-                    ? String(
-                        localized:
-                            "Context is nearly full (≥85% of the model window). Older messages will be compacted; consider starting a fresh chat for best quality.",
-                        bundle: .module
-                    )
-                    : String(localized: "Context used: \(tokenText) tokens", bundle: .module)
-        )
+        .help(chipHelp(tokenText: tokenText))
         .accessibilityLabel(
             Text("Context budget: \(tokenText) tokens", bundle: .module)
         )
@@ -9868,6 +10007,40 @@ private struct FloatingContextChip: View {
         }
     }
 
+    private func chipHelp(tokenText: String) -> String {
+        if let harnessReport { return harnessHelp(harnessReport, tokenText: tokenText) }
+        if isHardOverflow {
+            return String(
+                localized:
+                    "Context is full: the system prompt, tools, and input alone exceed this model's window. Shorten the input, disable tools, or pick a larger-context model.",
+                bundle: .module
+            )
+        }
+        if isNearLimit {
+            return String(
+                localized:
+                    "Context is nearly full (≥85% of the model window). Older messages will be compacted; consider starting a fresh chat for best quality.",
+                bundle: .module
+            )
+        }
+        return String(localized: "Context used: \(tokenText) tokens", bundle: .module)
+    }
+
+    private func harnessHelp(_ record: HarnessContextUsageRecord, tokenText: String) -> String {
+        let updated = ComposerContextChipRule.updatedText(record.updatedAt)
+        if isNearLimit {
+            return String(
+                format: L(
+                    "Claude Code's context is nearly full (85%% or more of its window): %@ tokens, %@. Claude Code compacts older messages on its own; a fresh chat starts clean."
+                ),
+                tokenText,
+                updated
+            )
+        }
+        let percent = record.usage.usageRatio.map { " (\(Int(($0 * 100).rounded()))%)" } ?? ""
+        return String(format: L("Claude Code context: %@ tokens%@, %@"), tokenText, percent, updated)
+    }
+
     private var contextPanel: some View {
         ContextBreakdownPopover(
             breakdown: breakdown(),
@@ -9883,17 +10056,18 @@ private struct FloatingContextChip: View {
             onCompact: onCompact,
             diskCache: diskCacheUsage,
             currentSessionKey: currentSessionKey,
+            harnessReport: harnessReport,
             onHeightChange: { contextPanelHeight = $0 }
         )
         .task(id: SSDQuotaNoticePollContext(
             model: currentModel,
             session: currentSessionKey.flatMap(UUID.init(uuidString:)),
-            eligible: showContextBreakdown
+            eligible: showContextBreakdown && harnessReport == nil
         )) {
             // Poll while open. The cache index is a small SQLite read, but
             // it is still I/O, so it runs off the main actor and stops as
-            // soon as the panel closes.
-            guard showContextBreakdown else { return }
+            // soon as the panel closes. Claude Code keeps no Osaurus cache.
+            guard showContextBreakdown, harnessReport == nil else { return }
             while !Task.isCancelled {
                 let model = currentModel, session = currentSessionKey
                 let reading = await Task.detached(priority: .utility) {
