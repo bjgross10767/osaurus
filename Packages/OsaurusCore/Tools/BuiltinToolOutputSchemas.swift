@@ -100,11 +100,16 @@ enum BuiltinToolOutputSchemas {
                         "last_active": S.string("Last activity, ISO 8601."),
                         "is_open": S.boolean("The chat is open or live."),
                         "is_harness_agent": S.boolean("Its agent is a harness (Claude Code) agent."),
-                    ], required: ["id", "title", "last_active", "is_open", "is_harness_agent"]),
-                "Matching chats, newest activity first."),
+                    ],
+                    required: ["id", "title", "last_active", "is_open", "is_harness_agent"]
+                ),
+                "Matching chats, newest activity first."
+            ),
             "total_matching": S.integer("Chats that matched before `limit`."),
             "truncated": S.boolean("More chats matched than were returned."),
-        ], required: ["chats", "total_matching", "truncated"])
+        ],
+        required: ["chats", "total_matching", "truncated"]
+    )
 
     static let chatSend = S.object(
         [
@@ -112,7 +117,9 @@ enum BuiltinToolOutputSchemas {
             "to_chat_id": S.string("Id of the receiving chat."),
             "to_title": S.string("Title of the receiving chat."),
             "note": S.string("What happens next."),
-        ], required: ["message_id", "to_chat_id", "to_title", "note"])
+        ],
+        required: ["message_id", "to_chat_id", "to_title", "note"]
+    )
 
     static let calculate = S.object(
         [

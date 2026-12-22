@@ -63,8 +63,12 @@ struct ChatRelayServiceTests {
         }
         #expect(throws: ChatRelaySendError.invalidBody(.bodyTooLong(count: 8001, limit: 8000))) {
             try engine.send(
-                fromChatId: a, fromTitle: "A", toChatId: b,
-                body: String(repeating: "x", count: 8001), inReplyTo: nil)
+                fromChatId: a,
+                fromTitle: "A",
+                toChatId: b,
+                body: String(repeating: "x", count: 8001),
+                inReplyTo: nil
+            )
         }
         #expect(sink.woken.isEmpty)
     }
@@ -129,8 +133,14 @@ struct ChatRelayServiceTests {
         #expect(sink.recorded[0].chatId == a)
         let expected = ChatRelayFormatter.render(
             ChatRelayMessage(
-                fromChatId: b, fromTitle: "Bee", toChatId: a, body: "",
-                inReplyTo: message.id, isAutoAck: true))
+                fromChatId: b,
+                fromTitle: "Bee",
+                toChatId: a,
+                body: "",
+                inReplyTo: message.id,
+                isAutoAck: true
+            )
+        )
         #expect(sink.recorded[0].text == expected)
         #expect(engine.state.pendingReplies.isEmpty)
 
@@ -154,7 +164,13 @@ struct ChatRelayServiceTests {
         let sink = FakeSink()
         let engine = makeEngine(sink)
         let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
-        let reply = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "hello back", inReplyTo: message.id)
+        let reply = try engine.send(
+            fromChatId: b,
+            fromTitle: "B",
+            toChatId: a,
+            body: "hello back",
+            inReplyTo: message.id
+        )
         #expect(!reply.requiresReply)
         #expect(sink.woken.count == 2)
         #expect(sink.woken[1].chatId == a)

@@ -47,7 +47,8 @@ public enum ChatAddressResolver {
         if matches.isEmpty {
             let senderOnly = candidates.filter {
                 $0.id == senderId
-                    && $0.title.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(trimmed) == .orderedSame
+                    && $0.title.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(trimmed)
+                        == .orderedSame
             }
             if !senderOnly.isEmpty { return .isSender }
             return .notFound
