@@ -196,6 +196,11 @@ public struct DispatchRequest: Sendable {
     /// new prompt. The dispatch is refused when the session can't be loaded
     /// or another run already drives it.
     public let continueSessionId: UUID?
+    /// With `continueSessionId`: `prompt` is the person's next message in
+    /// that chat, sent as an ordinary user turn, so the stored chat need not
+    /// end on a user turn. Set by `/agents/{id}/dispatch` with
+    /// `osaurus_session_id` only (docs/MOBILE_PROTOCOL.md, dispatch).
+    var continuesWithUserTurn = false
     /// Set by `SyncHostRunner`: the run's tool approvals go to this sync
     /// conversation. Bound as `ChatExecutionContext.syncReviewerScope`.
     let syncReviewerScope: String?

@@ -233,6 +233,92 @@ struct SecureChannelE2ETests {
         #expect(String(decoding: data, as: UTF8.self).contains("secure_channel_required"))
     }
 
+    // MARK: - Dispatch Continuing A Chat (`osaurus_session_id`)
+
+    /// A paired peer's agent-scoped key may dispatch to its agent, but only
+    /// this Mac's owner (loopback, or a master key) may send into one of the
+    /// Mac's chats. Refused before any chat is looked up or run.
+    @Test func secureDispatch_continuingAChat_agentScopedKey_isOwnerOnly() async throws {
+        let agent = Agent(name: "Dispatch owner gate", autonomousExec: AutonomousExecConfig(enabled: false))
+        let scopedKey = try TokenBuilder.build(privateKey: agentKey, iss: agentAddress, aud: agentAddress)
+        let validator = APIKeyValidator.forAlice(agentAddress: agentAddress, extraWhitelist: [agentAddress])
+        let server = try await startSecureTestServer(trustLoopback: true, validator: validator)
+        // Adding and deleting an agent re-syncs `AgentIdentityRegistry`, which
+        // other tests in this suite publish into: both happen while this
+        // test holds the server lease, never in a task that outlives it.
+        await MainActor.run { AgentManager.shared.add(agent) }
+        AgentIdentityRegistry.shared.update(
+            addresses: [agentAddress],
+            indices: [0],
+            addressByAgentId: [agent.id: agentAddress]
+        )
+        let chatId = UUID()
+        let outcome: Result<(status: Int, outer: Int?, text: String), Error>
+        do {
+            let session = try establishSession()
+            let body = Data(#"{"prompt":"status","osaurus_session_id":"\#(chatId.uuidString)"}"#.utf8)
+            let inner = SecureChannel.InnerRequest(
+                method: "POST",
+                path: "/agents/\(agent.id.uuidString)/dispatch",
+                authorization: "Bearer \(scopedKey)",
+                accept: "application/json",
+                contentType: "application/json",
+                body: body.base64urlEncoded
+            )
+            let (call, requestSeq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
+            var request = try secureCallRequest(server: server, call: call)
+            request.setValue("1", forHTTPHeaderField: HTTPHandler.relayOriginHeaderName)
+            let (data, resp) = try await URLSession.shared.data(for: request)
+            let innerResponse = try SecureChannelClient.openBufferedResponse(
+                data, opener: session.makeResponseOpener(requestSeq: requestSeq))
+            let text = String(
+                decoding: innerResponse.body.flatMap { Data(base64urlEncoded: $0) } ?? Data(), as: UTF8.self)
+            outcome = .success((innerResponse.status, (resp as? HTTPURLResponse)?.statusCode, text))
+        } catch {
+            outcome = .failure(error)
+        }
+        let started = await MainActor.run { BackgroundTaskManager.shared.backgroundTasks[chatId] != nil }
+        _ = await AgentManager.shared.delete(id: agent.id)
+        AgentIdentityRegistry.shared.update(addresses: [], indices: [], addressByAgentId: [:])
+        await server.shutdown()
+
+        let result = try outcome.get()
+        #expect(result.outer == 200, "the outer envelope carries the inner status")
+        #expect(result.status == 403, "\(result.text)")
+        #expect(result.text.contains("owner_only"), "\(result.text)")
+        #expect(!started, "nothing was dispatched")
+    }
+
+    /// The owner over loopback: a malformed id and a built-in agent get
+    /// their own codes, never a task.
+    @Test func loopbackDispatch_continuingAChat_refusesWithReasons() async throws {
+        let server = try await startSecureTestServer(trustLoopback: true)
+        defer { Task { await server.shutdown() } }
+
+        func dispatch(agent: UUID, body: String) async throws -> (status: Int, body: String) {
+            var request = URLRequest(
+                url: URL(string: "http://\(server.host):\(server.port)/agents/\(agent.uuidString)/dispatch")!)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.authenticate()
+            request.httpBody = Data(body.utf8)
+            let (data, resp) = try await URLSession.shared.data(for: request)
+            return ((resp as? HTTPURLResponse)?.statusCode ?? -1, String(decoding: data, as: UTF8.self))
+        }
+
+        let malformed = try await dispatch(
+            agent: Agent.defaultId, body: #"{"prompt":"status","osaurus_session_id":"not-a-uuid"}"#)
+        #expect(malformed.status == 400, "\(malformed.body)")
+        #expect(malformed.body.contains("invalid_request") && malformed.body.contains("osaurus_session_id"))
+
+        // Loopback may dispatch to the Default agent, but never into a chat:
+        // the dispatcher would refuse it, so the check names the reason.
+        let builtIn = try await dispatch(
+            agent: Agent.defaultId, body: #"{"prompt":"status","osaurus_session_id":"\#(UUID().uuidString)"}"#)
+        #expect(builtIn.status == 403, "\(builtIn.body)")
+        #expect(builtIn.body.contains("built_in_agent_not_exposable"), "\(builtIn.body)")
+    }
+
     @Test func plaintextRun_loopbackTrusted_bypassesGate() async throws {
         let server = try await startSecureTestServer(trustLoopback: true)
         defer { Task { await server.shutdown() } }

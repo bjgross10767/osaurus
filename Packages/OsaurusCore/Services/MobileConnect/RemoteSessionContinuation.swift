@@ -236,6 +236,20 @@ enum RemoteSessionContinuation {
 
     static func isPhoneReplying(_ sessionId: UUID) -> Bool { phoneRuns[sessionId] != nil }
 
+    /// A dispatch is answering in this chat (the phone's message sent
+    /// through `/agents/{id}/dispatch`, a schedule, a sync host run). A
+    /// `/run` continuing it now would load the transcript without that
+    /// reply and append its own turns into the middle of it, so the run
+    /// refuses instead (`append` waits only for a Mac window's reply).
+    static func isDispatchReplying(_ sessionId: UUID, manager: BackgroundTaskManager = .shared) -> Bool {
+        manager.backgroundTasks[sessionId]?.status.isActive == true
+    }
+
+    /// The in-band error a `/run` continuing a chat sends when a dispatch is
+    /// replying in it (see `isDispatchReplying`).
+    nonisolated static let dispatchReplyingMessage =
+        "session_busy: That chat is replying right now. Try again when it finishes."
+
     static func beginPhoneRun(_ sessionId: UUID) {
         phoneRuns[sessionId, default: 0] += 1
         // "Running…" on the chat in History, as for a reply the Mac makes.

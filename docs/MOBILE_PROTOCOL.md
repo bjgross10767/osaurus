@@ -1472,6 +1472,50 @@ nothing twice. An existing chat is never replaced.
 - An older phone chat (a hosted row the Mac shows read-only) becomes an
   ordinary chat the first time the phone continues it, unless a Mac tab
   or window holds it then; the next run tries again.
+- While a dispatch is replying in the chat (the dispatch route below, a
+  schedule), a run that names it ends at once with an in-band error that
+  starts `session_busy:`; retry when that reply ends.
+
+**Continuing a chat through `POST /agents/{id}/dispatch`.** A coder agent
+(a Claude Code harness chat) refuses `/run`, so its chats are continued
+through the dispatch route instead. The body takes an optional
+`"osaurus_session_id": "<session uuid>"` beside `prompt`:
+
+```json
+{ "prompt": "status", "osaurus_session_id": "0913c076-5b55-4f9a-b19e-37e9d3743e15" }
+```
+
+The prompt becomes that chat's next user turn, an ordinary one as if typed
+at the Mac, and the chat's agent answers it in the chat (in its open Mac
+window when there is one). The response is the usual
+`202 {"id", "status": "running", "poll_url"}`, and `id` is the chat's own id,
+so `GET /v1/tasks/{id}` follows the reply and a client that compares it to
+the chat it sent into reloads that same chat. `title`, `session_id` and
+`external_session_key` are ignored when `osaurus_session_id` is present.
+
+Unlike `/run`, a chat that can't take the message is refused, never run
+statelessly or as a new chat:
+
+| Status | `error` | When |
+|---|---|---|
+| 403 | `owner_only` | The caller isn't this Mac's owner (loopback or a master key, the same rule as `/run`). |
+| 403 | `built_in_agent_not_exposable` | `{id}` is a built-in agent (the Default agent, the Architect, ...), which no dispatch reaches. |
+| 400 | `invalid_request` | `osaurus_session_id` isn't a UUID string, or the prompt is a command the chat handles on the Mac instead of sending (`/fast`, `/fast on`, `/fast off` in a Claude Code chat). |
+| 404 | `session_not_found` | No chat has that id, or it is a workspace chat served for a teammate. |
+| 409 | `session_agent_mismatch` | The chat belongs to a different agent than `{id}`. |
+| 409 | `session_busy` | A reply is running in that chat (on the Mac, from the phone, or a dispatch), the local model is answering another chat, or the chat is running first-run setup. Retry when it ends. |
+| 409 | `session_hosted_elsewhere` | Another of the owner's Macs runs that chat's agent (a synced chat hosted there). Send the message to that Mac. |
+| 500 | `dispatch_failed` | The Mac accepted the chat but could not start the reply for another reason. |
+
+Each body also has a `message`. A chat that changes between the check and
+the reply's start (a Mac reply begins first) fails the task with that same
+reason, read from `GET /v1/tasks/{id}`, rather than leaving it running. The
+chat keeps its own working folder, the one its Mac window shows; the
+agent's working folder is not applied to it. No Mac notification is shown
+while the chat is open in a Mac window. Absent or `null`, the field changes
+nothing: the dispatch runs exactly as before. A Mac that supports this
+lists `"dispatch_continue"` in `features` (§14.5 above); an older Mac
+ignores the field and starts a new chat, so check for it first.
 
 ### 14.6 `GET /projects`
 

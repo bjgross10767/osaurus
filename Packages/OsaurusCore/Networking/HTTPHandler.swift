@@ -5325,9 +5325,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// its own call instructions), keeps call turns lean and the model warm between them.
     /// `hosted_workflows`: `GET /agents/{id}` lists the workflows the agent runs for the people it's shared
     /// with, and `/agents/{id}/workflows/…` runs them (`HostedWorkflowHost`).
+    /// `dispatch_continue`: `POST /agents/{id}/dispatch` takes `osaurus_session_id` and sends the
+    /// prompt into that chat (`DispatchSessionContinuation`).
     static let connectFeatures = [
         "session_create", "host_history", "conversation_events", "caller_v2", "context_usage", "voice_call_context",
-        HostedWorkflowHost.feature,
+        HostedWorkflowHost.feature, "dispatch_continue",
     ]
 
     /// The Action Bar a client shows for `agent`: its own, else for the
@@ -8740,6 +8742,31 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 }
             }
 
+            // Continuing a chat (§14.5) is refused while a dispatch is
+            // replying in it: its reply and this run's turns would interleave.
+            if includeToolDetail, let raw = req.osaurus_session_id, let id = UUID(uuidString: raw),
+                await MainActor.run(body: { RemoteSessionContinuation.isDispatchReplying(id) })
+            {
+                let msg = RemoteSessionContinuation.dispatchReplyingMessage
+                RemoteAgentRunLog.serverError(
+                    "run agent=\(agentId.uuidString) REFUSED session=\(id.uuidString) error=session_busy"
+                )
+                hop {
+                    writerBound.value.writeError(msg, context: ctx.value)
+                    writerBound.value.writeEnd(ctx.value)
+                }
+                logSelf.logRequest(
+                    method: "POST",
+                    path: path,
+                    userAgent: logUserAgent,
+                    requestBody: logRequestBody,
+                    responseStatus: 200,
+                    startTime: logStartTime,
+                    errorMessage: msg
+                )
+                return
+            }
+
             // Mount the agent's host workspace folder when an authenticated
             // remote caller drives an agent whose owner granted one. Reachable
             // only past the secure-transport + built-in + agent-scope gates, so
@@ -10252,6 +10279,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let authedAudience = stateRef.value.authedAudience
         let authedScopeIsMaster = stateRef.value.authedScopeIsMaster
         let authedKeyNonce: String? = isLoopback ? nil : inboundConnectionInfo()?.accessKeyId
+        // The gate `/agents/{id}/run` applies to `osaurus_session_id`.
+        let ownerCaller = callerOwnsThisMac(context)
 
         runRequestTask(priority: .userInitiated) {
             // Workspace-minted keys are refused here: a detached dispatch has
@@ -10420,16 +10449,75 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 keyNonce: authedKeyNonce
             )
 
-            let request = DispatchRequest(
-                id: requestId,
-                prompt: prompt,
-                agentId: agentId,
-                title: title,
-                showToast: true,
-                source: .http,
-                externalSessionKey: externalSessionKey,
-                externalSurface: Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback)
-            )
+            // The owner continuing one of this Mac's chats: the prompt is
+            // that chat's next user turn. Refused with its reason when it
+            // can't be, never run as a new chat instead.
+            var continuedSessionId: UUID?
+            if let named = DispatchSessionContinuation.requestedSessionId(in: json) {
+                var refusal: DispatchSessionContinuation.Refusal?
+                switch named {
+                case .failure(let invalid):
+                    refusal = ownerCaller ? invalid : .ownerOnly
+                case .success(let id):
+                    refusal = await MainActor.run {
+                        DispatchSessionContinuation.refusal(
+                            sessionId: id,
+                            agentId: agentId,
+                            prompt: prompt,
+                            callerOwnsThisMac: ownerCaller
+                        )
+                    }
+                    if refusal == nil { continuedSessionId = id }
+                }
+                if let refusal {
+                    let bodyJSON = refusal.bodyJSON
+                    hop {
+                        var headers = [("Content-Type", "application/json; charset=utf-8")]
+                        headers.append(contentsOf: cors)
+                        self.sendResponse(
+                            context: ctx.value,
+                            version: head.version,
+                            status: refusal.status,
+                            headers: headers,
+                            body: bodyJSON
+                        )
+                    }
+                    logSelf.logRequest(
+                        method: "POST",
+                        path: path,
+                        userAgent: logUserAgent,
+                        requestBody: requestBodyString,
+                        responseBody: bodyJSON,
+                        responseStatus: Int(refusal.status.code),
+                        startTime: logStartTime,
+                        errorMessage: refusal.message
+                    )
+                    return
+                }
+            }
+
+            let request: DispatchRequest
+            if let continuedSessionId {
+                request = await MainActor.run {
+                    DispatchSessionContinuation.request(
+                        prompt: prompt,
+                        agentId: agentId,
+                        sessionId: continuedSessionId,
+                        externalSurface: Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback)
+                    )
+                }
+            } else {
+                request = DispatchRequest(
+                    id: requestId,
+                    prompt: prompt,
+                    agentId: agentId,
+                    title: title,
+                    showToast: true,
+                    source: .http,
+                    externalSessionKey: externalSessionKey,
+                    externalSurface: Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback)
+                )
+            }
 
             let handle: DispatchHandle?
             if Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback) {
@@ -10461,6 +10549,18 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     .flatMap { String(decoding: $0, as: UTF8.self) }
                     ?? "{}"
                 status = .accepted
+            } else if let continuedSessionId {
+                // Checked above, so the chat changed meanwhile, or the
+                // dispatcher refused for its own reason.
+                let refusal = await MainActor.run {
+                    DispatchSessionContinuation.refusalAfterDispatchFailed(
+                        sessionId: continuedSessionId,
+                        agentId: agentId,
+                        prompt: prompt
+                    )
+                }
+                responseBody = refusal.bodyJSON
+                status = refusal.status
             } else {
                 responseBody =
                     #"{"error":"task_limit_reached","message":"Maximum concurrent background tasks reached"}"#
