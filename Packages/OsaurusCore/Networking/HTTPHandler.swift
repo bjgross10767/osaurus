@@ -1262,6 +1262,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     startTime: startTime,
                     userAgent: userAgent
                 )
+            } else if head.method == .GET, path == "/chats" {
+                handleListChatsEndpoint(
+                    head: head,
+                    context: context,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
             } else if head.method == .GET, path == "/approvals" {
                 handleListApprovalsEndpoint(
                     head: head,
@@ -4478,9 +4485,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// `path` is normalized (no `/v1` / `/api` prefix, no query string).
     static func legacyAgentScopedKeyMayReach(method: HTTPMethod, path: String) -> Bool {
         let components = path.split(separator: "/", omittingEmptySubsequences: true)
-        // `/attention` and `/devices` are the owner's own feed and phones;
-        // their handlers check ownership too.
-        let ownerOnly: Set<Substring> = ["admin", "credits", "attention", "devices"]
+        // `/attention` and `/devices` are the owner's own feed and phones,
+        // `/chats` the owner's chat list; their handlers check ownership too.
+        let ownerOnly: Set<Substring> = ["admin", "credits", "attention", "devices", "chats"]
         return components.first.map { !ownerOnly.contains($0) } ?? true
     }
 
@@ -6441,6 +6448,95 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         logRequest(
             method: head.method.rawValue, path: path, userAgent: userAgent, requestBody: nil, responseBody: body,
             responseStatus: 403, startTime: startTime)
+    }
+
+    /// GET /chats[?updated_since=&include_archived=&limit=]: the owner's
+    /// chat list as metadata only (`ChatMetadataListing`), for local tools
+    /// that show or sync chat names. Owner callers on the PHYSICAL loopback
+    /// only, like `/admin/downloads`: the gate has already required the app
+    /// token, an approved CLI token or a key; an agent-scoped key is refused.
+    private func handleListChatsEndpoint(
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        let cors = stateRef.value.corsHeaders
+        func respondNow(status: HTTPResponseStatus, body: String) {
+            var headers = [("Content-Type", "application/json; charset=utf-8")]
+            headers.append(contentsOf: cors)
+            sendResponse(context: context, version: head.version, status: status, headers: headers, body: body)
+            logRequest(
+                method: "GET",
+                path: "/chats",
+                userAgent: userAgent,
+                requestBody: nil,
+                responseBody: body,
+                responseStatus: Int(status.code),
+                startTime: startTime
+            )
+        }
+        guard isPhysicalLoopbackConnection(context) else {
+            respondNow(
+                status: .forbidden,
+                body: Self.errorBody(
+                    .openai(type: "invalid_request_error"),
+                    message: "/chats is restricted to local (loopback) callers. "
+                        + "Run the osaurus CLI on this machine or use the Osaurus app."
+                )
+            )
+            return
+        }
+        guard callerOwnsThisMac(context) else {
+            sendOwnerOnlyForbidden(
+                head: head,
+                context: context,
+                path: "/chats",
+                startTime: startTime,
+                userAgent: userAgent
+            )
+            return
+        }
+        let query: ChatMetadataListing.Query
+        switch ChatMetadataListing.parseQuery(Self.queryItems(from: head.uri)) {
+        case .success(let parsed):
+            query = parsed
+        case .failure(let error):
+            respondNow(
+                status: .badRequest,
+                body: Self.errorBody(.openai(type: "invalid_request_error"), message: error.reason)
+            )
+            return
+        }
+        let loop = context.eventLoop
+        let ctx = NIOLoopBound(context, eventLoop: loop)
+        let hop = Self.makeHop(channel: context.channel, loop: loop)
+        runRequestTask(priority: .userInitiated) {
+            let sessions = await ChatSessionStore.loadAllAsync()
+            let agentNames: [UUID: String] = await MainActor.run {
+                Dictionary(
+                    AgentManager.shared.agents.map { ($0.id, $0.name) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+            }
+            let object = ChatMetadataListing.responseObject(sessions: sessions, query: query) { agentNames[$0] }
+            let json = Self.jsonObjectString(object)
+            let count = (object["chats"] as? [Any])?.count ?? 0
+            hop {
+                var headers = [("Content-Type", "application/json; charset=utf-8")]
+                headers.append(contentsOf: cors)
+                self.sendResponse(context: ctx.value, version: head.version, status: .ok, headers: headers, body: json)
+                self.logRequest(
+                    method: "GET",
+                    path: "/chats",
+                    userAgent: userAgent,
+                    requestBody: nil,
+                    responseBody: "{\"chats\":[\(count) rows]}",
+                    responseStatus: 200,
+                    startTime: startTime
+                )
+            }
+        }
     }
 
     /// GET /approvals?session= — the cards an `osaurus agent run` in a

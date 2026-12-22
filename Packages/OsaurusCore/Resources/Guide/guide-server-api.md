@@ -104,3 +104,13 @@ Unlike other admin routes, these are strictly restricted to local (loopback) cal
   ```
 - `GET /admin/downloads?model=<repo id>` — that one model's entry in any state (for example `completed` once it finishes); an empty list if the model is unknown.
 - `POST /admin/downloads/cancel` — body `{"model": "<repo id>"}`; cancels an in-progress or paused download. Returns `409` if the model isn't downloading and `404` if it's unknown.
+
+## Chat list endpoint (loopback only)
+
+`GET /chats` lists your chats as metadata only, for local tools that show or sync chat names. Same rules as the download endpoints: loopback only, local callers need a key or the command's approval, and an agent-scoped key is refused. It never returns messages, prompts, tool output or folder paths. Query: `updated_since` (ISO 8601, chats updated at or after it), `include_archived` (default `false`), `limit` (default 200, at most 1000); a bad value returns `400`. Newest first; `truncated` is `true` when more chats matched than `limit`:
+
+```json
+{"chats": [{"id": "9BBCC2DE-…", "title": "Trip plan", "agent_id": "00000000-0000-0000-0000-000000000001",
+  "agent_name": "Osaurus", "created_at": "2026-12-22T23:12:48.920Z", "updated_at": "2026-12-22T23:20:58.921Z",
+  "archived": false, "source": "chat", "project_id": null}], "truncated": false}
+```
