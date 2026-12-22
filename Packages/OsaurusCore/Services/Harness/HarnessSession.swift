@@ -285,6 +285,10 @@ actor HarnessSession {
             } else {
                 current.continuation.yield(event)
             }
+        case .contextUsage:
+            // A usage report is not output: it must not stop a failed first
+            // turn from retrying.
+            current.continuation.yield(event)
         default:
             current.sawOutput = true
             turn = current
