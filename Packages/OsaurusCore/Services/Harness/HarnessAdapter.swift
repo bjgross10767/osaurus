@@ -20,6 +20,8 @@ public enum HarnessEvent: Sendable, Equatable {
     /// A status line worth showing inline (retry, compaction, rate limit,
     /// extension notification).
     case notice(String, isError: Bool)
+    /// Claude Code dropped fast mode because usage credits ran out.
+    case fastModeUnavailable
     /// The harness is blocked on a question for the user.
     case dialog(HarnessDialogRequest)
     /// `promptTokens` is nil when the harness doesn't report it.

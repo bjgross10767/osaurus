@@ -45,6 +45,45 @@ enum ClaudeCodeFastMode {
         return parse(text)
     }
 
+    /// What the composer chip runs when clicked: the `/fast off` command.
+    static let chipOffCommandText = "/fast off"
+
+    /// Whether the composer chip and sidebar badge show: the chat's agent
+    /// runs on Claude Code and fast mode is on for the chat.
+    static func showsIndicator(harness: HarnessSelection?, enabled: Bool) -> Bool {
+        guard enabled, case .resolved(let runtime)? = harness else { return false }
+        return runtime.kind == .claudeCode
+    }
+
+    /// One line for the Claude Code session's appended system prompt while
+    /// fast mode is on, so the model can answer "is fast mode on?". Nothing
+    /// when it is off.
+    static func systemPromptNote(enabled: Bool) -> String? {
+        enabled
+            ? "Fast mode is on for this chat (Osaurus /fast); it bills to Claude usage credits. Tell the user if asked."
+            : nil
+    }
+
+    /// The Claude Code stream's notification for running out of usage credits
+    /// while fast mode is on, a `system` frame with subtype `notification`
+    /// carrying "Fast mode disabled · Out of usage credits". The docs name
+    /// the text, not the field that holds it, so every top-level string is
+    /// checked.
+    static func isOutOfCreditsNotification(_ root: [String: Any]) -> Bool {
+        guard (root["type"] as? String) == "system", (root["subtype"] as? String) == "notification" else {
+            return false
+        }
+        return root.values.contains { value in
+            guard let text = (value as? String)?.lowercased() else { return false }
+            return text.contains("fast mode") && text.contains("out of usage credits")
+        }
+    }
+
+    /// The transcript row when fast mode turns itself off for lack of credits.
+    static func creditsUnavailableNotice() -> String {
+        L("Fast mode is unavailable: usage credits are off. Fast mode was turned off for this chat.")
+    }
+
     static func resolve(_ command: Command, current: Bool) -> Bool {
         switch command {
         case .toggle: return !current

@@ -6,6 +6,7 @@
 //  merged `--settings` at launch, per-chat persistence, and the notices.
 //
 
+import Combine
 import Foundation
 import Testing
 
@@ -255,5 +256,132 @@ struct ClaudeCodeFastModeLaunchTests {
         let before = context.fingerprint
         context.fastMode = true
         #expect(before != context.fingerprint, "a toggle relaunches the process before the next send")
+    }
+}
+
+@Suite("Claude Code fast mode indicators")
+struct ClaudeCodeFastModeIndicatorTests {
+    private let claude = HarnessSelection.resolved(.builtInClaudeCode)
+    private let pi = HarnessSelection.resolved(HarnessRuntime(name: "Pi", kind: .piRPC))
+
+    @Test func indicatorShowsOnlyForClaudeCodeChatsWithFastModeOn() {
+        #expect(ClaudeCodeFastMode.showsIndicator(harness: claude, enabled: true))
+        #expect(!ClaudeCodeFastMode.showsIndicator(harness: claude, enabled: false))
+        #expect(!ClaudeCodeFastMode.showsIndicator(harness: pi, enabled: true))
+        #expect(!ClaudeCodeFastMode.showsIndicator(harness: nil, enabled: true), "a built-in chat never shows it")
+        #expect(!ClaudeCodeFastMode.showsIndicator(harness: .missing(UUID()), enabled: true))
+    }
+
+    @MainActor @Test func storeChangesNotifyObserversSoTheChipAndBadgeFollow() throws {
+        let directory = try HarnessFixtures.temporaryDirectory("fast-mode-observe")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClaudeCodeFastModeStore(directory: directory)
+        let chat = UUID()
+        var changes = 0
+        let subscription = store.objectWillChange.sink { changes += 1 }
+        defer { subscription.cancel() }
+
+        store.apply(.on, chatId: chat)
+        #expect(changes == 1)
+        #expect(store.isEnabled(chatId: chat))
+        store.apply(.on, chatId: chat)
+        #expect(changes == 1, "no change, no notification")
+        store.apply(.off, chatId: chat)
+        #expect(changes == 2)
+        #expect(!store.isEnabled(chatId: chat))
+        store.apply(.on, chatId: chat)
+        store.forget(chatId: chat)
+        #expect(changes == 4)
+        #expect(!store.isEnabled(chatId: chat))
+    }
+
+    @Test func chipRunsTheSamePathAsFastOff() {
+        #expect(ClaudeCodeFastMode.command(for: ClaudeCodeFastMode.chipOffCommandText, harness: claude) == .off)
+        #expect(ClaudeCodeFastMode.command(for: ClaudeCodeFastMode.chipOffCommandText, harness: pi) == nil)
+    }
+
+    @Test func systemPromptNoteIsPresentOnlyWhileOn() throws {
+        #expect(ClaudeCodeFastMode.systemPromptNote(enabled: false) == nil)
+        let note = try #require(ClaudeCodeFastMode.systemPromptNote(enabled: true))
+        #expect(
+            note
+                == "Fast mode is on for this chat (Osaurus /fast); it bills to Claude usage credits. Tell the user if asked."
+        )
+
+        let directory = try HarnessFixtures.temporaryDirectory("fast-mode-prompt")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for on in [true, false] {
+            let plan = try launchPlan(fastMode: on, in: directory)
+            defer { plan.temporaryFiles.forEach { try? FileManager.default.removeItem(at: $0) } }
+            let prompt = promptText(plan)
+            #expect(prompt.contains(note) == on, "fast mode \(on)")
+        }
+    }
+
+    private func launchPlan(fastMode: Bool, in directory: URL) throws -> HarnessLaunchPlan {
+        let runtime = HarnessRuntime(name: "Claude Code", kind: .claudeCode)
+        var context = HarnessFixtures.context(runtime: runtime, workingDirectory: directory, sessionMode: .forceNew)
+        context.fastMode = fastMode
+        return try ClaudeCodeHarnessAdapter(runtime: runtime).launchPlan(context: context, token: nil)
+    }
+
+    private func promptText(_ plan: HarnessLaunchPlan) -> String {
+        let arguments = plan.spec.arguments
+        guard let index = arguments.firstIndex(of: "--append-system-prompt-file"), index + 1 < arguments.count,
+            let text = try? String(contentsOfFile: arguments[index + 1], encoding: .utf8)
+        else { return "" }
+        return text
+    }
+}
+
+@Suite("Claude Code fast mode out of credits")
+struct ClaudeCodeFastModeCreditsTests {
+    private func decode(_ line: String) -> [ClaudeCodeStreamEvent] {
+        var decoder = ClaudeCodeStreamDecoder()
+        return decoder.decode(line: Data(line.utf8))
+    }
+
+    @Test func notificationAboutCreditsBecomesAnEvent() {
+        let line = #"{"type":"system","subtype":"notification","text":"Fast mode disabled · Out of usage credits"}"#
+        #expect(decode(line) == [.fastModeUnavailable])
+        let otherField =
+            #"{"type":"system","subtype":"notification","message":"Fast mode disabled · Out of usage credits"}"#
+        #expect(decode(otherField) == [.fastModeUnavailable])
+    }
+
+    @Test func otherSystemFramesAreIgnored() {
+        #expect(decode(#"{"type":"system","subtype":"notification","text":"Update available"}"#).isEmpty)
+        let status = #"{"type":"system","subtype":"status","text":"Fast mode disabled · Out of usage credits"}"#
+        #expect(decode(status).isEmpty)
+        #expect(decode(#"{"type":"assistant","text":"Fast mode disabled · Out of usage credits"}"#).isEmpty)
+    }
+
+    @Test func codecPassesTheEventOn() {
+        let codec = ClaudeCodeHarnessCodec(runtimeName: "Claude Code")
+        let line = #"{"type":"system","subtype":"notification","text":"Fast mode disabled · Out of usage credits"}"#
+        #expect(codec.decode(line: Data(line.utf8)).events == [.fastModeUnavailable])
+    }
+
+    @MainActor @Test func turnsFastModeOffOncePerChat() throws {
+        let directory = try HarnessFixtures.temporaryDirectory("fast-mode-credits")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClaudeCodeFastModeStore(directory: directory)
+        let chat = UUID()
+        let other = UUID()
+        store.apply(.on, chatId: chat)
+        store.apply(.on, chatId: other)
+
+        #expect(store.turnOffForMissingCredits(chatId: chat))
+        #expect(!store.isEnabled(chatId: chat))
+        #expect(store.isEnabled(chatId: other), "only the chat that hit the limit")
+        #expect(!store.turnOffForMissingCredits(chatId: chat), "the notification repeats each turn; nothing to do")
+        store.reloadForTesting()
+        #expect(!store.isEnabled(chatId: chat), "persisted")
+    }
+
+    @Test func noticeNamesTheCauseAndTheChange() {
+        let notice = ClaudeCodeFastMode.creditsUnavailableNotice()
+        #expect(notice.contains("usage credits"))
+        #expect(notice.contains("turned off"))
     }
 }

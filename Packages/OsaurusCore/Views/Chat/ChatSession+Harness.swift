@@ -138,6 +138,10 @@ extension ChatSession {
                     rebuildVisibleBlocks()
                 case .notice(let text, _):
                     appendNotice(text)
+                case .fastModeUnavailable:
+                    if ClaudeCodeFastModeStore.shared.turnOffForMissingCredits(chatId: chatId) {
+                        appendNotice(ClaudeCodeFastMode.creditsUnavailableNotice())
+                    }
                 case .dialog(let request):
                     if let state = presentHarnessDialog(request, session: session) {
                         openDialogs[request.id] = state
@@ -258,6 +262,11 @@ extension ChatSession {
         )
         promptQueue.enqueue(.clarify(state))
         return state
+    }
+
+    /// The composer chip's click: the same path as typing `/fast off`.
+    func turnOffClaudeCodeFastMode() {
+        _ = handleClaudeCodeFastModeCommand(ClaudeCodeFastMode.chipOffCommandText)
     }
 
     /// Run `/fast`, `/fast on` or `/fast off` typed in a Claude Code harness

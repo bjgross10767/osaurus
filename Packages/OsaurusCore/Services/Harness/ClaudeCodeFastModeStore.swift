@@ -3,13 +3,14 @@
 //  osaurus
 //
 //  Per-chat Claude Code fast mode at `~/.osaurus/config/claude-code-fast-mode.json`.
-//  A chat with no entry is off.
+//  A chat with no entry is off. The store is observable so the composer chip
+//  and the sidebar badge follow a change at once; reads are in-memory.
 //
 
 import Foundation
 
 @MainActor
-final class ClaudeCodeFastModeStore {
+final class ClaudeCodeFastModeStore: ObservableObject {
     static let shared = ClaudeCodeFastModeStore()
 
     struct ChatFastMode: Codable, Equatable {
@@ -52,6 +53,7 @@ final class ClaudeCodeFastModeStore {
         let firstEnable = enabled && !previous.everEnabled
         let entry = ChatFastMode(enabled: enabled, everEnabled: previous.everEnabled || enabled)
         if entry != previous {
+            objectWillChange.send()
             all[key] = entry
             chats = all
             save(all)
@@ -59,16 +61,28 @@ final class ClaudeCodeFastModeStore {
         return ToggleResult(enabled: enabled, changed: enabled != previous.enabled, firstEnable: firstEnable)
     }
 
+    /// Fast mode off because Claude Code ran out of usage credits. True when
+    /// it was on (and is now off); false when there is nothing to change.
+    @discardableResult
+    func turnOffForMissingCredits(chatId: UUID) -> Bool {
+        guard isEnabled(chatId: chatId) else { return false }
+        return apply(.off, chatId: chatId).changed
+    }
+
     /// Drops a deleted chat's entry.
     func forget(chatId: UUID) {
         var all = loaded()
         guard all.removeValue(forKey: Self.key(chatId)) != nil else { return }
+        objectWillChange.send()
         chats = all
         save(all)
     }
 
     /// Forgets the in-memory copy so the next read comes from disk (tests).
-    func reloadForTesting() { chats = nil }
+    func reloadForTesting() {
+        objectWillChange.send()
+        chats = nil
+    }
 
     // MARK: - Disk
 

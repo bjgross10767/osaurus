@@ -181,6 +181,9 @@ struct ClaudeCodeHarnessAdapter: HarnessAdapter {
                 promptParts.append(routing)
             }
         }
+        if let note = ClaudeCodeFastMode.systemPromptNote(enabled: context.fastMode) {
+            promptParts.append(note)
+        }
         if !promptParts.isEmpty {
             // A file, not `--append-system-prompt`: argv is visible to every
             // process the user runs.
@@ -341,6 +344,8 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                         isError: status != "allowed_warning"
                     )
                 )
+            case .fastModeUnavailable:
+                events.append(.fastModeUnavailable)
             case .failure(let detail):
                 failure = detail
             }

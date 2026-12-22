@@ -3370,6 +3370,7 @@ private struct SessionRow: View {
                             .help(Text("Pinned", bundle: .module))
                             .accessibilityLabel(Text("Pinned", bundle: .module))
                     }
+                    FastModeSidebarBadge(chatId: session.id)
                     if session.source != .chat || isFromPairedPhone { sourceBadge }
                     if let summary = fileChanges.summary(for: session.id), summary.setCount > 0 {
                         fileChangesBadge(summary)
@@ -3565,6 +3566,8 @@ private struct SessionRow: View {
                         )
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    FastModeSidebarBadge(chatId: session.id)
+                        .padding(.leading, environmentTheme.space.s4)
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())

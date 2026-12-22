@@ -12432,7 +12432,7 @@ struct ChatView: View {
                                 // Passed through the environment rather than as
                                 // an init argument: the initializer above is at
                                 // the type-checker's limit already.
-                                .environment(\.composerGeneration, observedSession.composerGeneration)
+                                .composerSessionEnvironment(observedSession)
                                 .environment(\.composerAllowsWorkflowSelection, windowState.mainSurface != .workflows)
                                 .environment(\.privacyComposerContext, observedSession.privacyComposerContext)
                                 .modifier(WorkflowCreationComposerFrame(isActive: isCreationLayout))

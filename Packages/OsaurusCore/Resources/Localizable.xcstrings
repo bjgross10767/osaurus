@@ -383,6 +383,108 @@
         }
       }
     },
+    "Fast mode on" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Schnellmodus an"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "빠른 모드 켜짐"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Быстрый режим включен"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已开启"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已開啟"
+          }
+        }
+      }
+    },
+    "Fast mode is on: billed to usage credits. Click to turn off." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Der Schnellmodus ist an: Abrechnung über Nutzungsguthaben. Zum Ausschalten klicken."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "빠른 모드가 켜져 있습니다: 사용량 크레딧으로 청구됩니다. 끄려면 클릭하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Быстрый режим включен: оплата за счет кредитов использования. Нажмите, чтобы выключить."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已开启：按使用额度计费。点击关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已開啟：按使用額度計費。點擊關閉。"
+          }
+        }
+      }
+    },
+    "Fast mode is unavailable: usage credits are off. Fast mode was turned off for this chat." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Der Schnellmodus ist nicht verfügbar: Nutzungsguthaben ist aus. Der Schnellmodus wurde für diesen Chat ausgeschaltet."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "빠른 모드를 사용할 수 없습니다: 사용량 크레딧이 꺼져 있습니다. 이 채팅의 빠른 모드를 껐습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Быстрый режим недоступен: кредиты использования отключены. Быстрый режим выключен для этого чата."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式不可用：使用额度已关闭。已为此聊天关闭快速模式。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式不可用：使用額度已關閉。已為此聊天關閉快速模式。"
+          }
+        }
+      }
+    },
     "Fast mode OFF" : {
       "localizations" : {
         "de" : {
