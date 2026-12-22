@@ -182,6 +182,8 @@ final class HarnessGrantStore: @unchecked Sendable {
         guard grant.allowedToolNames == nil else { return true }
         let manager = AgentManager.shared
         guard manager.effectiveCapabilities(for: grant.agentId).toolsEnabled else { return false }
+        // Chat relay on for every agent: no per-agent pick is needed.
+        if ChatRelayPolicy.toolNames.contains(toolName), ChatRelayPolicy.allAgentsEnabled { return true }
         if let enabled = manager.effectiveEnabledToolNames(for: grant.agentId) {
             return enabled.contains(toolName)
         }

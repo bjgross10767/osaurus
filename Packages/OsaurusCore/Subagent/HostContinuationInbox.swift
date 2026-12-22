@@ -117,13 +117,15 @@ final class HostContinuationInbox {
     // MARK: - Adding
 
     /// Keeps `text` for the chat `sessionId` and continues it as soon as
-    /// nothing else is running it.
-    func add(text: String, sessionId: UUID, agentId: UUID?) {
+    /// nothing else is running it. False when it was dropped instead: the
+    /// chat has had `maxChain` continuations in a row with no other turn.
+    @discardableResult
+    func add(text: String, sessionId: UUID, agentId: UUID?) -> Bool {
         let key = sessionId.uuidString.lowercased()
         let chain = (state.chains[key] ?? 0) + 1
         guard chain <= Self.maxChain else {
             Self.log.notice("dropped a result for \(key, privacy: .public): \(chain - 1) continuations in a row")
-            return
+            return false
         }
         let entry = Entry(
             id: UUID(),
@@ -137,6 +139,7 @@ final class HostContinuationInbox {
         Store.save(state)
         Self.log.info("kept a result for \(key, privacy: .public)")
         drain()
+        return true
     }
 
     /// The user (or any surface other than the inbox) gave the chat a turn:

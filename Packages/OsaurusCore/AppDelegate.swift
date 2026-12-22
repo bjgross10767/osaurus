@@ -1904,6 +1904,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             { WorkflowDraftStore.flushPendingWrites(timeout: 2.5) },
             { WorkflowRunStore.flushPendingWrites(timeout: 2.5) },
             { HostContinuationInbox.Store.flushSync(timeout: 2.5) },
+            { ChatRelayStore.flushSync(timeout: 2.5) },
             { Keychain.flushPendingWrites(timeout: 2.5) },
             {
                 try? SyncConversationStore.shared.performWrite { SyncAgentDirectory.writePresence(.quitting, core: $0) }

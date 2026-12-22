@@ -5479,6 +5479,14 @@ final class ChatSession: ObservableObject {
             speculativeDecoding: settledInference?.speculativeDecoding)
         rebuildVisibleBlocks()
         save()
+        // Chat messages this turn received and left unanswered are
+        // acknowledged to their senders; notes waiting for it are written.
+        if hadLiveRun, let sid = sessionId {
+            let ended = turns
+            ChatRelayService.shared.turnEnded(chatId: sid) { text in
+                ended.contains { $0.role == .user && $0.content.contains(text) }
+            }
+        }
         OnboardingFirstRun.shared.runEnded(in: self)
         if let sid = sessionId, let sessionState {
             // A new chat gets its id in `save()`; the next turn's
@@ -7638,6 +7646,8 @@ final class ChatSession: ObservableObject {
         // continue it again (`HostContinuationInbox.maxChain`).
         if taskIntent != .hostContinuation, let sessionId {
             HostContinuationInbox.shared.noteTurn(sessionId: sessionId)
+            // Chats messaging each other may do so again (`ChatRelayEngine.maxAutomaticExchanges`).
+            ChatRelayService.shared.noteHumanTurn(chatId: sessionId)
         }
         // Another Mac runs this chat's agent: the turn goes to it. It can't
         // regenerate a turn it already answered.

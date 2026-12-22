@@ -90,6 +90,30 @@ enum BuiltinToolOutputSchemas {
             "unix_seconds": S.integer("Seconds since 1970."),
         ], required: ["iso8601", "timezone"])
 
+    static let chatList = S.object(
+        [
+            "chats": S.array(
+                S.object(
+                    [
+                        "id": S.string("Chat id (lowercase UUID); pass it as `to` to `chat_send`."),
+                        "title": S.string("Chat title."),
+                        "last_active": S.string("Last activity, ISO 8601."),
+                        "is_open": S.boolean("The chat is open or live."),
+                        "is_harness_agent": S.boolean("Its agent is a harness (Claude Code) agent."),
+                    ], required: ["id", "title", "last_active", "is_open", "is_harness_agent"]),
+                "Matching chats, newest activity first."),
+            "total_matching": S.integer("Chats that matched before `limit`."),
+            "truncated": S.boolean("More chats matched than were returned."),
+        ], required: ["chats", "total_matching", "truncated"])
+
+    static let chatSend = S.object(
+        [
+            "message_id": S.string("Id of the delivered message; a reply cites it as `in_reply_to`."),
+            "to_chat_id": S.string("Id of the receiving chat."),
+            "to_title": S.string("Title of the receiving chat."),
+            "note": S.string("What happens next."),
+        ], required: ["message_id", "to_chat_id", "to_title", "note"])
+
     static let calculate = S.object(
         [
             "expression": S.string("The expression."),
@@ -280,6 +304,8 @@ enum BuiltinToolOutputSchemas {
 extension WebSearchTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.webSearch } }
 extension SearchAndExtractTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.searchAndExtract } }
 extension CurrentTimeTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.currentTime } }
+extension ChatListTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatList } }
+extension ChatSendTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatSend } }
 extension CalculatorTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.calculate } }
 extension AskOwnerTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.askOwner } }
 extension ImageTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.image } }

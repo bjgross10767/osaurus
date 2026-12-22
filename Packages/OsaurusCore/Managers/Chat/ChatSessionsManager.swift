@@ -108,6 +108,7 @@ final class ChatSessionsManager: ObservableObject {
             SyncAgentDirectory.shared.start()
             SyncHostRunner.shared.start()
             HostContinuationInbox.shared.start()
+            ChatRelayService.shared.start()
             SyncAttentionFeed.shared.start()
             SyncManageFeed.shared.start()
             SyncManageDetail.shared.start()

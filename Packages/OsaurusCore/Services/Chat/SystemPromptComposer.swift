@@ -2963,6 +2963,14 @@ public struct SystemPromptComposer: Sendable {
                     byName.removeValue(forKey: name)
                 }
             }
+            // Chat relay: in the baseline only when the global setting lets
+            // every agent message other chats; otherwise an explicit pick or
+            // `capabilities_load` brings them in.
+            if !ChatRelayPolicy.allAgentsEnabled {
+                for name in ChatRelayPolicy.toolNames where !keep.contains(name) {
+                    byName.removeValue(forKey: name)
+                }
+            }
             if !snapshot.knowledgeEnabled {
                 for name in knowledgeToolNames where !keep.contains(name) {
                     byName.removeValue(forKey: name)
@@ -3102,6 +3110,8 @@ public struct SystemPromptComposer: Sendable {
             // Default agent (spawn was subtracted above; image when the global
             // switch is on). The first actual call prompts for permission.
             allowed.formUnion(visibleDelegation)
+            // The chat relay tools, when the setting gives them to every agent.
+            if ChatRelayPolicy.allAgentsEnabled { allowed.formUnion(ChatRelayPolicy.toolNames) }
             // The Default agent may own destination bindings too; the narrow
             // publish tool follows them (never the broad channel catalog).
             if snapshot.hasChannelPublishDestinations {
@@ -3330,6 +3340,7 @@ public struct SystemPromptComposer: Sendable {
             }
             if snapshot.selfSchedulingEnabled { allowed.formUnion(schedulerToolNames) }
             if callsOnItsOwn { allowed.insert(CallUserTool.toolName) }
+            if ChatRelayPolicy.allAgentsEnabled { allowed.formUnion(ChatRelayPolicy.toolNames) }
             if snapshot.knowledgeEnabled { allowed.formUnion(knowledgeToolNames) }
             if snapshot.knowledgeCuratorEnabled {
                 allowed.formUnion(knowledgeCuratorToolNames)
@@ -3387,6 +3398,7 @@ public struct SystemPromptComposer: Sendable {
                     .union(visibleDelegation)
                     .union(additionalToolNames)
                 if snapshot.hasChannelPublishDestinations { routing.insert(AgentChannelPublishTool.toolName) }
+                if ChatRelayPolicy.allAgentsEnabled { routing.formUnion(ChatRelayPolicy.toolNames) }
                 allowed.formIntersection(routing)
             }
             // The Architect's surface is fixed; a folder chip or a manual

@@ -18243,7 +18243,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             // chat agent bound, which only a live harness token provides.
             let entries = await MainActor.run {
                 ToolRegistry.shared.listTools().filter { entry in
-                    guard entry.enabled, !ToolRegistry.externallyDeniedToolNames.contains(entry.name) else {
+                    // The chat tools reach only a live harness token's chat.
+                    let denied =
+                        ToolRegistry.externallyDeniedToolNames.contains(entry.name)
+                        && !(harnessGrant?.chatId != nil && ChatRelayPolicy.toolNames.contains(entry.name))
+                    guard entry.enabled, !denied else {
                         return false
                     }
                     guard let harnessGrant else {
@@ -18395,7 +18399,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         // External deny list: app-only tool classes are never invocable
         // through the MCP bridge (they're also hidden from `/mcp/tools`).
         // Refuse before any schema validation or gating.
-        if ToolRegistry.externallyDeniedToolNames.contains(req.name) {
+        // The chat relay tools are the one exception, and only for a live
+        // harness token: the bridge then binds that token's chat as sender.
+        let relayHarnessCall =
+            ChatRelayPolicy.toolNames.contains(req.name) && resolvedHarnessGrant(head: head)?.chatId != nil
+        if ToolRegistry.externallyDeniedToolNames.contains(req.name), !relayHarnessCall {
             let message =
                 "'\(req.name)' is not available to external callers. App-only tools can only run from the Osaurus app."
             let bodyJSON = #"{"error":"tool_not_exposable","message":"\#(message)"}"#
