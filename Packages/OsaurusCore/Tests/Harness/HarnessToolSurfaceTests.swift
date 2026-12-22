@@ -31,7 +31,8 @@ struct HarnessToolSurfaceTests {
         #expect(names.contains("osaurus_inspect"))
         #expect(names.contains("osaurus_help"))
         #expect(!names.contains("osaurus_config"))
-        for denied in ["clarify", "configurator_handoff", "architect_handoff", "spawn_agent", "share_artifact"] {
+        #expect(names.contains("clarify"))
+        for denied in ["configurator_handoff", "architect_handoff", "spawn_agent", "share_artifact"] {
             #expect(!names.contains(denied), "\(denied) must not reach a harness")
         }
         #expect(names.isDisjoint(with: ToolRegistry.externallyDeniedToolNames))
@@ -68,7 +69,8 @@ struct HarnessToolSurfaceTests {
                 SystemPromptComposer.resolveTools(agentId: agent.id, executionMode: .none).map(\.function.name))
             #expect(HarnessToolSurface.filtered(builtIn).isSubset(of: names))
             #expect(names.contains("osaurus_inspect"))
-            for denied in ["todo", "complete", "clarify", "capabilities", "share_artifact", "run_workflow", "status"] {
+            #expect(names.contains("clarify"))
+            for denied in ["todo", "complete", "capabilities", "share_artifact", "run_workflow", "status"] {
                 #expect(!names.contains(denied), "\(denied) must not reach a custom agent's harness")
             }
             _ = await manager.delete(id: agent.id)

@@ -42,7 +42,6 @@ enum HarnessToolSurface {
         names
             .subtracting(HarnessGrantStore.deniedToolNames)
             .subtracting(HarnessGrantStore.builtInLoopToolNames)
-            .subtracting(HarnessGrantStore.architectOnlyToolNames)
             .subtracting(ToolRegistry.externallyDeniedToolNames)
             .subtracting(ToolRegistry.capabilityToolNames)
             .subtracting(handoffToolNames)
