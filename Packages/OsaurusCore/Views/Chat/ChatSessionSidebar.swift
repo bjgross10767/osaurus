@@ -48,13 +48,26 @@ struct ChatSessionSidebar: View {
     @State private var visibleChatOrder: [UUID] = []
     @State private var navigatorRenameId: UUID?
     @ObservedObject private var conversations = ChatSessionsManager.shared
-    @State private var agentExpansion: [UUID: Bool] = [:]
+    /// Each agent's open or folded choice ("<id>:1,<id>:0"), remembered
+    /// across launches. An agent absent here keeps the default (the active
+    /// agent open).
+    @AppStorage("chatSidebar.agentExpansion") private var agentExpansionStorage = ""
+    /// Agents whose full chat list is open in the rail (comma-separated ids),
+    /// remembered across launches.
+    @AppStorage("chatSidebar.agentsShowingAll") private var agentsShowingAllStorage = ""
     @State private var visibleChatCounts: [UUID: Int] = [:]
     /// The local Agents section folded to its header. Remembered across
     /// launches; a search ignores it so matches are never hidden.
     @AppStorage("chatSidebar.agentsCollapsed") private var agentsCollapsed = false
     /// The Pinned group folded to its header, remembered the same way.
     @AppStorage("chatSidebar.pinnedCollapsed") private var pinnedCollapsed = false
+    /// The Pinned group's own order (comma-separated chat ids), remembered
+    /// across launches. Chats pinned since are not in it and list on top.
+    @AppStorage("chatSidebar.pinnedOrder") private var pinnedOrderStorage = ""
+    /// The pinned row being dragged and the row it hovers, for the
+    /// insertion line.
+    @State private var pinnedDragSourceId: UUID?
+    @State private var pinnedDropTargetId: UUID?
     /// Projects folded to their headers (comma-separated ids), remembered
     /// the same way.
     @AppStorage("chatSidebar.collapsedProjects") private var collapsedProjectsStorage = ""
@@ -282,14 +295,14 @@ struct ChatSessionSidebar: View {
                             unshare(SharedAgentIdentity.resolve(address: address, workspaceId: workspace.id), from: workspace)
                         },
                         isNew: newAgentHighlight.isNew(localAgentId: agent.id),
-                        onToggleExpansion: { agentExpansion[agent.id] = !isAgentExpanded(agent) },
+                        onToggleExpansion: { setAgentExpanded(agent.id, !isAgentExpanded(agent)) },
                         onSelect: {
                             newAgentHighlight.markSeen(localAgentId: agent.id)
                             switch Self.agentRowClick(isOpen: isAgentExpanded(agent)) {
                             case .close:
-                                agentExpansion[agent.id] = false
+                                setAgentExpanded(agent.id, false)
                             case .openToNewChat:
-                                agentExpansion[agent.id] = true
+                                setAgentExpanded(agent.id, true)
                                 showNewChat(with: agent)
                             }
                         },
@@ -341,13 +354,19 @@ struct ChatSessionSidebar: View {
                 .accessibilityLabel(Text(verbatim: L("New chat with \(agent.displayName)")))
             }
             let recent = navigatorChats(for: agent.id)
-            let visible = Self.navigatorVisibleChats(
-                recent, cap: Self.chatsPerAgent, activeIds: Set(activityMonitor.statuses.keys))
+            let showingAll = agentsShowingAll.contains(agent.id)
+            let live = Set(activityMonitor.statuses.keys)
+            let visible = Self.agentVisibleChats(recent, showAll: showingAll, activeIds: live)
             ForEach(visible) { chat in
                 navigatorConversationRow(chat, agent: agent)
             }
+            if showingAll || recent.count > visible.count {
+                agentShowAllToggleRow(agent, showingAll: showingAll, count: recent.count)
+            }
             let total = Self.allChatsCount(conversations.sessions, agentId: agent.id)
-            if let onShowAllChats, recent.count > visible.count || (!isFilteringNavigator && total > visible.count) {
+            if let onShowAllChats,
+                showingAll || recent.count > visible.count || (!isFilteringNavigator && total > visible.count)
+            {
                 Button {
                     onShowAllChats(AllChatsRequest(agentId: agent.id, query: trimmedNavigatorQuery))
                 } label: {
@@ -373,8 +392,94 @@ struct ChatSessionSidebar: View {
         onNewChatWithAgent?(agent.id)
     }
 
-    /// Chats listed under an open agent; the rest are on the All chats page.
+    /// Chats listed under an open agent before "Show all"; the rest are one
+    /// click away inline, or on the All chats page.
     static let chatsPerAgent = 5
+
+    /// Pure rule (testable): the chats an open agent lists. Show all lists
+    /// every chat; otherwise the first `chatsPerAgent` plus any live chat
+    /// past the cap.
+    nonisolated static func agentVisibleChats<Item: Identifiable>(
+        _ items: [Item],
+        showAll: Bool,
+        activeIds: Set<UUID>
+    ) -> [Item] where Item.ID == UUID {
+        showAll ? items : navigatorVisibleChats(items, cap: chatsPerAgent, activeIds: activeIds)
+    }
+
+    /// Pure codec (testable): "<id>:1,<id>:0" for the agents' open or folded
+    /// choices, sorted so the stored text is stable. Unreadable entries are
+    /// dropped on decode.
+    nonisolated static func encodeAgentExpansion(_ expansion: [UUID: Bool]) -> String {
+        expansion.map { "\($0.key.uuidString):\($0.value ? 1 : 0)" }.sorted().joined(separator: ",")
+    }
+
+    nonisolated static func decodeAgentExpansion(_ text: String) -> [UUID: Bool] {
+        var result: [UUID: Bool] = [:]
+        for entry in text.split(separator: ",") {
+            let parts = entry.split(separator: ":")
+            guard parts.count == 2, let id = UUID(uuidString: String(parts[0])),
+                parts[1] == "1" || parts[1] == "0"
+            else { continue }
+            result[id] = parts[1] == "1"
+        }
+        return result
+    }
+
+    /// Pure codec (testable): a set of ids as sorted comma-separated text,
+    /// in the style of `collapsedProjects`.
+    nonisolated static func encodeIdSet(_ ids: Set<UUID>) -> String {
+        ids.map(\.uuidString).sorted().joined(separator: ",")
+    }
+
+    nonisolated static func decodeIdSet(_ text: String) -> Set<UUID> {
+        Set(text.split(separator: ",").compactMap { UUID(uuidString: String($0)) })
+    }
+
+    private var agentExpansion: [UUID: Bool] { Self.decodeAgentExpansion(agentExpansionStorage) }
+
+    private var agentsShowingAll: Set<UUID> { Self.decodeIdSet(agentsShowingAllStorage) }
+
+    private func setAgentExpanded(_ id: UUID, _ expanded: Bool) {
+        var all = agentExpansion
+        all[id] = expanded
+        agentExpansionStorage = Self.encodeAgentExpansion(all)
+    }
+
+    private func setAgentShowingAll(_ id: UUID, _ showAll: Bool) {
+        var ids = agentsShowingAll
+        if showAll { ids.insert(id) } else { ids.remove(id) }
+        agentsShowingAllStorage = Self.encodeIdSet(ids)
+    }
+
+    /// The row under an open agent's chats that opens its whole list in the
+    /// rail, or folds it back to the first few.
+    private func agentShowAllToggleRow(_ agent: Agent, showingAll: Bool, count: Int) -> some View {
+        let toggleLabel =
+            showingAll
+            ? L("Show fewer chats for \(agent.displayName)")
+            : L("Show all \(count) chats for \(agent.displayName)")
+        return Button {
+            setAgentShowingAll(agent.id, !showingAll)
+        } label: {
+            HStack(spacing: theme.space.s4) {
+                Text(verbatim: showingAll ? L("Show less") : L("Show all \(count)"))
+                    .textStyle(.label)
+                    .monospacedDigit()
+                Image(systemName: "chevron.right")
+                    .glyphSize(.tiny, weight: .semibold)
+                    .rotationEffect(.degrees(showingAll ? -90 : 90))
+            }
+            .foregroundStyle(theme.text.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, NavigatorRowMetrics.textLeading)
+            .frame(height: NavigatorRowMetrics.rowHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: toggleLabel))
+        .accessibilityValue(Text(verbatim: showingAll ? L("Expanded") : L("Collapsed")))
+    }
 
     /// Every saved chat of the agent, archived included: what deleting the
     /// agent removes.
@@ -399,9 +504,11 @@ struct ChatSessionSidebar: View {
     /// default (the active agent open). Fixing the agents' current state
     /// first means a chat pick never folds or unfolds anything.
     private func keepAgentExpansion(for ids: [UUID]) {
-        for id in ids where agentExpansion[id] == nil {
-            agentExpansion[id] = id == agentId
+        var all = agentExpansion
+        for id in ids where all[id] == nil {
+            all[id] = id == agentId
         }
+        agentExpansionStorage = Self.encodeAgentExpansion(all)
     }
 
     /// While searching, an agent opens on its matching chats and stays
@@ -705,9 +812,11 @@ struct ChatSessionSidebar: View {
     /// with the agent its row shows: a local agent, or a teammate's.
     private var pinnedItems: [(item: HistoryItem, agent: Agent?, shared: SharedAgentIdentity?)] {
         let highlight = navigatorHighlight
-        return Self.pinnedSessions(
-            conversations.sessions, keepingArchived: Set(activityMonitor.statuses.keys))
-            .compactMap { data in
+        return Self.pinnedOrdered(
+            Self.pinnedSessions(conversations.sessions, keepingArchived: Set(activityMonitor.statuses.keys)),
+            saved: Self.decodeOrderedIds(pinnedOrderStorage)
+        )
+        .compactMap { data in
                 let tab = openChats.first { $0.kind == .chat && $0.session.sessionId == data.id }
                 let item = HistoryItem(
                     id: data.id, title: data.title, updatedAt: data.updatedAt,
@@ -793,11 +902,60 @@ struct ChatSessionSidebar: View {
             )
             .padding(.top, theme.space.s14)
             if !collapsed {
+                let ids = pinned.map(\.item.id)
                 ForEach(pinned, id: \.item.id) { entry in
-                    navigatorConversationRow(
-                        entry.item, agent: entry.agent, showsAgentAvatar: true, sharedAvatar: entry.shared)
+                    pinnedRow(entry, orderedIds: ids)
                 }
             }
+        }
+    }
+
+    /// A pinned row that reorders by drag (and by the Move up / Move down
+    /// actions). A search shows a filtered list, so reordering waits until
+    /// it clears.
+    @ViewBuilder
+    private func pinnedRow(
+        _ entry: (item: HistoryItem, agent: Agent?, shared: SharedAgentIdentity?),
+        orderedIds: [UUID]
+    ) -> some View {
+        let row = navigatorConversationRow(
+            entry.item, agent: entry.agent, showsAgentAvatar: true, sharedAvatar: entry.shared)
+        if isFilteringNavigator {
+            row
+        } else {
+            let id = entry.item.id
+            let dropsAbove = pinnedDragSourceId.flatMap { orderedIds.firstIndex(of: $0) }
+                .map { source in (orderedIds.firstIndex(of: id) ?? 0) < source } ?? true
+            row
+                .overlay(alignment: dropsAbove ? .top : .bottom) {
+                    if pinnedDropTargetId == id && pinnedDragSourceId != id {
+                        Capsule().fill(theme.text.link).frame(height: 2)
+                            .padding(.leading, NavigatorRowMetrics.leadingInset)
+                            .padding(.trailing, NavigatorRowMetrics.trailingInset)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onDrag {
+                    pinnedDragSourceId = id
+                    return NSItemProvider(object: (Self.pinnedDragPrefix + id.uuidString) as NSString)
+                }
+                .onDrop(
+                    of: [.plainText],
+                    delegate: PinnedRowDropDelegate(rowId: id, targetId: $pinnedDropTargetId) { dragged, target in
+                        pinnedDragSourceId = nil
+                        guard dragged != target, let index = orderedIds.firstIndex(of: target),
+                            orderedIds.contains(dragged)
+                        else { return }
+                        pinnedOrderStorage = Self.encodeOrderedIds(
+                            Self.pinnedMoving(orderedIds, id: dragged, to: index))
+                    }
+                )
+                .accessibilityAction(named: Text("Move up", bundle: .module)) {
+                    pinnedOrderStorage = Self.encodeOrderedIds(Self.pinnedMoving(orderedIds, id: id, by: -1))
+                }
+                .accessibilityAction(named: Text("Move down", bundle: .module)) {
+                    pinnedOrderStorage = Self.encodeOrderedIds(Self.pinnedMoving(orderedIds, id: id, by: 1))
+                }
         }
     }
 
