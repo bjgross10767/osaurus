@@ -78,8 +78,8 @@ final class HarnessGrantStore: @unchecked Sendable {
     ]
 
     /// Only a token that lists them by name may call these. `clarify` asks
-    /// on the open chat's question card (`HarnessClarifyBridge`), and only
-    /// while a person can answer there (`HarnessClarifyBridge.canAsk`).
+    /// on the open chat's question card (`HarnessClarifyBridge`), and a call
+    /// runs only while a person can answer there (`HarnessClarifyBridge.canAsk`).
     static let namedOnlyToolNames: Set<String> = [HarnessClarifyBridge.toolName]
 
     /// Tools that run their own Osaurus sub-loop on the agent's built-in

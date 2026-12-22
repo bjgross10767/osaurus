@@ -76,4 +76,60 @@ struct HarnessToolSurfaceTests {
             _ = await manager.delete(id: agent.id)
         }
     }
+
+    /// Manual tool mode keeps the built-in loop's lifecycle tools to the
+    /// ticked names, but `clarify` has its own switch, and Claude Code reads
+    /// its tool list once per process.
+    @Test func aManualModeAgentGetsClarifyByItsOwnSwitch() async {
+        await SandboxTestLock.runWithStoragePaths {
+            let manager = AgentManager.shared
+            var settings = AgentSettings.defaultDisabled
+            settings.clarifyEnabled = true
+            let agent = Agent(
+                name: "HarnessSurfaceManual-\(UUID().uuidString.prefix(6))",
+                agentAddress: "test-harness-surface-\(UUID().uuidString)",
+                toolSelectionMode: .manual,
+                manualToolNames: ["web_search"],
+                settings: settings
+            )
+            manager.add(agent)
+            let names = HarnessToolSurface.names(agentId: agent.id, allowsConfigWrites: false)
+            #expect(names.contains("clarify"))
+
+            // The same set becomes the token's scope, the `osaurus mcp
+            // --tools` proxy filter, and Claude Code's --allowedTools.
+            let directory = try? HarnessFixtures.temporaryDirectory("surface-clarify")
+            defer { if let directory { try? FileManager.default.removeItem(at: directory) } }
+            var context = HarnessFixtures.context(
+                runtime: .builtInClaudeCode,
+                agentId: agent.id,
+                workingDirectory: directory ?? FileManager.default.temporaryDirectory,
+                osaurusCLIPath: "/Apps/osaurus",
+                apiBase: "http://127.0.0.1:1337/v1",
+                serverReachable: true,
+                sessionMode: .forceNew
+            )
+            context.osaurusToolNames = names
+            let adapter = ClaudeCodeHarnessAdapter(runtime: .builtInClaudeCode)
+            #expect(adapter.tokenToolScope(context: context)?.contains("clarify") == true)
+            if let plan = try? adapter.launchPlan(context: context, token: "osh_token") {
+                defer { for url in plan.temporaryFiles { try? FileManager.default.removeItem(at: url) } }
+                let args = plan.spec.arguments
+                let allowedIndex = args.firstIndex(of: "--allowedTools").map { $0 + 1 }
+                let allowed = allowedIndex.map { args[$0].split(separator: ",").map(String.init) } ?? []
+                #expect(allowed.contains("mcp__osaurus__clarify"))
+                let mcpIndex = args.firstIndex(of: "--mcp-config").map { $0 + 1 }
+                let mcpJSON = mcpIndex.flatMap { try? String(contentsOfFile: args[$0], encoding: .utf8) } ?? ""
+                #expect(mcpJSON.contains("clarify"))
+            } else {
+                Issue.record("launch plan failed")
+            }
+
+            var off = agent
+            off.settings.clarifyEnabled = false
+            manager.update(off)
+            #expect(!HarnessToolSurface.names(agentId: agent.id, allowsConfigWrites: false).contains("clarify"))
+            _ = await manager.delete(id: agent.id)
+        }
+    }
 }

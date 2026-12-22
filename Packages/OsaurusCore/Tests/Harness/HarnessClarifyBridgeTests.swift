@@ -99,6 +99,10 @@ struct HarnessClarifyBridgeTests {
             // The Architect's rule is unchanged: its card reports a missing window.
             #expect(HarnessClarifyBridge.canAsk(grant: architectGrant(chatId: chatId)))
             #expect(HarnessClarifyBridge.canAsk(grant: architectGrant(chatId: nil)))
+            // Listing does not wait for a person: the process keeps its list.
+            #expect(HarnessClarifyBridge.canList(grant: agentGrant(chatId: chatId)))
+            #expect(!HarnessClarifyBridge.canList(grant: agentGrant(chatId: nil)))
+            #expect(HarnessClarifyBridge.canList(grant: architectGrant(chatId: nil)))
         }
     }
 

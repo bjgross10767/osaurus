@@ -27,10 +27,15 @@ enum HarnessToolSurface {
     /// agent's tools are off.
     static func names(agentId: UUID, allowsConfigWrites: Bool) -> Set<String> {
         let manager = AgentManager.shared
-        guard manager.effectiveCapabilities(for: agentId).toolsEnabled else { return [] }
+        let capabilities = manager.effectiveCapabilities(for: agentId)
+        guard capabilities.toolsEnabled else { return [] }
         let resolved = SystemPromptComposer.resolveTools(agentId: agentId, executionMode: .none)
             .map(\.function.name)
         var names = Set(resolved)
+        // Manual tool mode keeps the loop's lifecycle tools to the ticked
+        // names; `clarify` follows its own switch. Whether a person can
+        // answer is checked on each call (`HarnessClarifyBridge`).
+        if capabilities.clarifyEnabled { names.insert(HarnessClarifyBridge.toolName) }
         names.formUnion(ToolRegistry.shared.toolGrantSnapshot(agentId: agentId).enabledDynamicNames)
         names.formUnion(ClaudeCodeConfiguration.osaurusReadOnlyTools)
         if allowsConfigWrites { names.insert(HarnessGrantStore.configWriteToolName) }

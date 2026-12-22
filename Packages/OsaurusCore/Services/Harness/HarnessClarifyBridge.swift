@@ -61,7 +61,15 @@ enum HarnessClarifyBridge {
     /// The attention center a question is mirrored on; a seam for tests.
     @MainActor static var attention: @MainActor () -> AttentionCenter = { .shared }
 
-    /// Whether `grant`'s harness may list and call `clarify` now. The
+    /// Whether `/mcp/tools` lists `clarify` to `grant`: the Architect, or any
+    /// token bound to a chat. Not whether a person can answer now: Claude
+    /// Code reads its tool list once per process, so a process started on an
+    /// unattended turn would never get it. A call checks `canAsk`.
+    static func canList(grant: HarnessGrant) -> Bool {
+        grant.agentId == Agent.architectId || grant.chatId != nil
+    }
+
+    /// Whether `grant`'s harness may call `clarify` now. The
     /// Architect always may (its card says when no window shows the chat);
     /// any other agent only while a person can answer in its chat
     /// (`HarnessBridgeCall.personCanAnswer`).

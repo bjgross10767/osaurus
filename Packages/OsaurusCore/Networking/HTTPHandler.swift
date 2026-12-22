@@ -15259,7 +15259,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     }
                     guard entry.name != HarnessClarifyBridge.toolName else {
                         return HarnessGrantStore.agentPolicyAllows(harnessGrant, toolName: entry.name)
-                            && HarnessClarifyBridge.canAsk(grant: harnessGrant)
+                            && HarnessClarifyBridge.canList(grant: harnessGrant)
                     }
                     return HarnessGrantStore.agentPolicyAllows(harnessGrant, toolName: entry.name)
                 }
