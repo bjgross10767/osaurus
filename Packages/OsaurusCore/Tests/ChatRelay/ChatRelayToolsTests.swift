@@ -59,6 +59,17 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
         )
     }
 
+    var archiveCalls: [(UUID, Bool)] = []
+
+    func setArchived(chatId: UUID, archived: Bool) {
+        archiveCalls.append((chatId, archived))
+        stored = stored.map { info in
+            var info = info
+            if info.id == chatId { info.isArchived = archived }
+            return info
+        }
+    }
+
     func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage {
         guard let from = pending[messageId] else { throw ChatRelayHoldError.notPending(messageId) }
         held.append(Held(messageId: messageId, chatId: chatId, note: note))
@@ -78,14 +89,16 @@ private func chat(
     _ title: String,
     daysAgo: Double = 0,
     open: Bool = false,
-    harness: Bool = false
+    harness: Bool = false,
+    archived: Bool = false
 ) -> ChatRelayChatInfo {
     ChatRelayChatInfo(
         id: UUID(),
         title: title,
         lastActive: Date(timeIntervalSince1970: 1_800_000_000 - daysAgo * 86_400),
         isOpen: open,
-        isHarnessAgent: harness
+        isHarnessAgent: harness,
+        isArchived: archived
     )
 }
 
@@ -288,6 +301,7 @@ struct ChatRelayToolsTests {
             func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage {
                 throw ChatRelayHoldError.notPending(messageId)
             }
+            func setArchived(chatId: UUID, archived: Bool) {}
         }
         let target = chat("Docs")
         let tool = ChatSendTool(backend: Failing(target))
@@ -390,6 +404,182 @@ struct ChatRelayToolsTests {
         #expect(backend.held.isEmpty)
     }
 
+    // MARK: - chat_archive / chat_unarchive
+
+    private func result(_ json: String) throws -> [String: Any] {
+        try #require(try object(json)["result"] as? [String: Any])
+    }
+
+    @Test func archiveByTitleAndById() async throws {
+        let docs = chat("Docs")
+        let notes = chat("Notes")
+        let backend = FakeRelayBackend([docs, notes])
+        let tool = ChatArchiveTool(backend: backend)
+
+        let byTitle = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"to":" docs "}"#))
+        }
+        #expect(byTitle["ok"] as? Bool == true)
+        #expect(byTitle["chat_id"] as? String == docs.id.uuidString.lowercased())
+        #expect(byTitle["title"] as? String == "Docs")
+        #expect(byTitle["archived"] as? Bool == true)
+        #expect(byTitle["changed"] as? Bool == true)
+
+        let byId = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"to":"\#(notes.id.uuidString)"}"#))
+        }
+        #expect(byId["chat_id"] as? String == notes.id.uuidString.lowercased())
+        #expect(backend.archiveCalls.map(\.0) == [docs.id, notes.id])
+        #expect(backend.archiveCalls.allSatisfy { $0.1 })
+    }
+
+    @Test func aChatMayArchiveItself() async throws {
+        let me = chat("Finished work")
+        let backend = FakeRelayBackend([me, chat("Other")])
+        let tool = ChatArchiveTool(backend: backend)
+        let byId = try await asNativeChat(me.id) {
+            try result(try await tool.execute(argumentsJSON: #"{"to":"\#(me.id.uuidString)"}"#))
+        }
+        #expect(byId["changed"] as? Bool == true)
+        #expect(backend.archiveCalls.first?.0 == me.id)
+
+        // By title too, from a harness chat.
+        let other = chat("Harness work")
+        let harnessBackend = FakeRelayBackend([other])
+        let harnessTool = ChatArchiveTool(backend: harnessBackend)
+        _ = try await asHarnessChat(other.id) {
+            try await harnessTool.execute(argumentsJSON: #"{"to":"Harness work"}"#)
+        }
+        #expect(harnessBackend.archiveCalls.first?.0 == other.id)
+    }
+
+    @Test func archivingAnArchivedChatReportsNoChange() async throws {
+        let old = chat("Old", archived: true)
+        let backend = FakeRelayBackend([old])
+        let archive = ChatArchiveTool(backend: backend)
+        let json = try await asNativeChat(UUID()) {
+            try result(try await archive.execute(argumentsJSON: #"{"to":"Old"}"#))
+        }
+        #expect(json["ok"] as? Bool == true)
+        #expect(json["archived"] as? Bool == true)
+        #expect(json["changed"] as? Bool == false)
+        #expect(backend.archiveCalls.isEmpty)
+
+        let active = chat("Live")
+        let activeBackend = FakeRelayBackend([active])
+        let unarchive = ChatUnarchiveTool(backend: activeBackend)
+        let back = try await asNativeChat(UUID()) {
+            try result(try await unarchive.execute(argumentsJSON: #"{"to":"\#(active.id.uuidString)"}"#))
+        }
+        #expect(back["archived"] as? Bool == false)
+        #expect(back["changed"] as? Bool == false)
+        #expect(activeBackend.archiveCalls.isEmpty)
+    }
+
+    @Test func ambiguousArchiveChangesNothingAndListsMatches() async throws {
+        let first = chat("Build", daysAgo: 3)
+        let second = chat("build", daysAgo: 1)
+        let backend = FakeRelayBackend([first, second])
+        let tool = ChatArchiveTool(backend: backend)
+        let out = try await asNativeChat(UUID()) {
+            try await tool.execute(argumentsJSON: #"{"to":"BUILD"}"#)
+        }
+        #expect(ToolEnvelope.isError(out))
+        let message = ToolEnvelope.failureMessage(out)
+        #expect(message.contains(first.id.uuidString.lowercased()))
+        #expect(message.contains(second.id.uuidString.lowercased()))
+        #expect(message.contains("Nothing was changed"))
+        #expect(backend.archiveCalls.isEmpty)
+    }
+
+    @Test func unarchiveResolvesOnlyArchivedChats() async throws {
+        let live = chat("Report", daysAgo: 0)
+        let archived = chat("Report", daysAgo: 4, archived: true)
+        let backend = FakeRelayBackend([live, archived])
+        let tool = ChatUnarchiveTool(backend: backend)
+        // Two chats share the title, but only one is archived: no ambiguity.
+        let json = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"to":"report"}"#))
+        }
+        #expect(json["chat_id"] as? String == archived.id.uuidString.lowercased())
+        #expect(json["archived"] as? Bool == false)
+        #expect(json["changed"] as? Bool == true)
+        #expect(backend.archiveCalls.count == 1)
+        #expect(backend.archiveCalls[0].0 == archived.id)
+        #expect(backend.archiveCalls[0].1 == false)
+
+        let unknown = try await asNativeChat(UUID()) {
+            try await tool.execute(argumentsJSON: #"{"to":"Nothing like it"}"#)
+        }
+        #expect(ToolEnvelope.failureMessage(unknown).contains("No chat matches"))
+    }
+
+    @Test func archiveToolsValidateArgumentsAndNeedAChat() async throws {
+        let backend = FakeRelayBackend([chat("Docs")])
+        for tool in [ChatArchiveTool(backend: backend), ChatUnarchiveTool(backend: backend)] as [any OsaurusTool] {
+            try await asNativeChat(UUID()) {
+                for json in ["{}", #"{"to":"  "}"#, #"{"to":3}"#, "not json"] {
+                    let out = try await tool.execute(argumentsJSON: json)
+                    #expect(ToolEnvelope.isError(out), "expected a failure for \(json)")
+                }
+            }
+            let bare = try await tool.execute(argumentsJSON: #"{"to":"Docs"}"#)
+            #expect(ToolEnvelope.failureMessage(bare).contains("no chat context"))
+            let external = try await ChatExecutionContext.$isExternalSurface.withValue(true) {
+                try await ChatExecutionContext.$currentSessionId.withValue(UUID().uuidString) {
+                    try await tool.execute(argumentsJSON: #"{"to":"Docs"}"#)
+                }
+            }
+            #expect(ToolEnvelope.isError(external))
+        }
+        #expect(backend.archiveCalls.isEmpty)
+    }
+
+    @Test func listFiltersByArchivedState() async throws {
+        let active = chat("Active", daysAgo: 1)
+        let archived = chat("Shelved", daysAgo: 2, archived: true)
+        let backend = FakeRelayBackend([active, archived])
+        let tool = ChatListTool(backend: backend)
+        func titles(_ args: String) async throws -> [String] {
+            let json = try await asNativeChat(UUID()) {
+                try result(try await tool.execute(argumentsJSON: args))
+            }
+            let rows = try #require(json["chats"] as? [[String: Any]])
+            return rows.compactMap { $0["title"] as? String }
+        }
+        #expect(try await titles("{}") == ["Active"])
+        #expect(try await titles(#"{"archived":"exclude"}"#) == ["Active"])
+        #expect(try await titles(#"{"archived":"only"}"#) == ["Shelved"])
+        #expect(try await titles(#"{"archived":"include"}"#) == ["Active", "Shelved"])
+
+        let rows = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"archived":"include"}"#))
+        }
+        let flags = (rows["chats"] as? [[String: Any]])?.map { $0["archived"] as? Bool }
+        #expect(flags == [false, true])
+
+        let bad = try await asNativeChat(UUID()) {
+            try await tool.execute(argumentsJSON: #"{"archived":"all"}"#)
+        }
+        #expect(ToolEnvelope.isError(bad))
+    }
+
+    @Test func sendToAnArchivedChatSaysToUnarchiveIt() async throws {
+        let archived = chat("Shelved", archived: true)
+        let backend = FakeRelayBackend([archived, chat("Docs")])
+        let tool = ChatSendTool(backend: backend)
+        try await asNativeChat(UUID()) {
+            for to in ["Shelved", archived.id.uuidString] {
+                let out = try await tool.execute(argumentsJSON: #"{"to":"\#(to)","message":"hi"}"#)
+                #expect(ToolEnvelope.isError(out))
+                #expect(ToolEnvelope.failureMessage(out).contains("that chat is archived; unarchive it first"))
+            }
+            let unknown = try await tool.execute(argumentsJSON: #"{"to":"Nope","message":"hi"}"#)
+            #expect(!ToolEnvelope.failureMessage(unknown).contains("archived"))
+        }
+        #expect(backend.sent.isEmpty)
+    }
+
     // MARK: - Sender identity
 
     @Test func senderComesFromTheNativeChatContextNotFromArguments() async throws {
@@ -456,6 +646,11 @@ struct ChatRelayToolsTests {
         #expect(ToolRegistry.externallyDeniedToolNames.contains("chat_send"))
         #expect(ToolRegistry.externallyDeniedToolNames.contains("chat_hold"))
         #expect(ExternalMCPToolPolicy.externalMCPDenialMessage(for: "chat_hold") != nil)
+        for name in ["chat_archive", "chat_unarchive"] {
+            #expect(ToolRegistry.externallyDeniedToolNames.contains(name))
+            #expect(ExternalMCPToolPolicy.externalMCPDenialMessage(for: name) != nil)
+            #expect(!ExternalMCPToolPolicy.isToolVisibleToExternalMCP(name: name, enabled: true))
+        }
         #expect(ExternalMCPToolPolicy.externalMCPDenialMessage(for: "chat_send") != nil)
         #expect(!ExternalMCPToolPolicy.isToolVisibleToExternalMCP(name: "chat_list", enabled: true))
     }
@@ -465,9 +660,12 @@ struct ChatRelayToolsTests {
             #expect(ToolRegistry.isDeniedForCurrentSurface("chat_send"))
             #expect(ToolRegistry.isDeniedForCurrentSurface("chat_list"))
             #expect(ToolRegistry.isDeniedForCurrentSurface("chat_hold"))
+            #expect(ToolRegistry.isDeniedForCurrentSurface("chat_archive"))
+            #expect(ToolRegistry.isDeniedForCurrentSurface("chat_unarchive"))
             try await ChatExecutionContext.$harnessChatId.withValue(UUID()) {
                 #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_send"))
                 #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_hold"))
+                #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_archive"))
                 // The carve-out is only for the two chat tools.
                 #expect(ToolRegistry.isDeniedForCurrentSurface("file_write"))
             }
@@ -476,7 +674,7 @@ struct ChatRelayToolsTests {
 
     @Test func bothToolsAreRegisteredBuiltIns() {
         let names = Set(ToolRegistry.makeBuiltInToolSet().builtIns.map(\.name))
-        #expect(names.isSuperset(of: ["chat_list", "chat_send", "chat_hold"]))
+        #expect(names.isSuperset(of: ["chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive"]))
     }
 
     // MARK: - The global setting
@@ -515,11 +713,15 @@ struct ChatRelayToolsTests {
             #expect(ChatSendTool().defaultPermissionPolicy == .ask)
             #expect(ChatListTool().defaultPermissionPolicy == .ask)
             #expect(ChatHoldTool().defaultPermissionPolicy == .ask)
+            #expect(ChatArchiveTool().defaultPermissionPolicy == .ask)
+            #expect(ChatUnarchiveTool().defaultPermissionPolicy == .ask)
         }
         await withSetting(true) {
             #expect(ChatSendTool().defaultPermissionPolicy == .auto)
             #expect(ChatListTool().defaultPermissionPolicy == .auto)
             #expect(ChatHoldTool().defaultPermissionPolicy == .auto)
+            #expect(ChatArchiveTool().defaultPermissionPolicy == .auto)
+            #expect(ChatUnarchiveTool().defaultPermissionPolicy == .auto)
         }
     }
 
@@ -536,9 +738,13 @@ struct ChatRelayToolsTests {
                     SystemPromptComposer.resolveTools(agentId: agent.id, executionMode: .none)
                         .map(\.function.name)
                 )
-                #expect(resolved.isDisjoint(with: ["chat_list", "chat_send", "chat_hold"]))
+                #expect(
+                    resolved.isDisjoint(with: ["chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive"])
+                )
                 let surface = HarnessToolSurface.names(agentId: agent.id, allowsConfigWrites: false)
-                #expect(surface.isDisjoint(with: ["chat_list", "chat_send", "chat_hold"]))
+                #expect(
+                    surface.isDisjoint(with: ["chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive"])
+                )
                 _ = await manager.delete(id: agent.id)
             }
         }
@@ -557,17 +763,25 @@ struct ChatRelayToolsTests {
                     SystemPromptComposer.resolveTools(agentId: agent.id, executionMode: .none)
                         .map(\.function.name)
                 )
-                #expect(resolved.isSuperset(of: ["chat_list", "chat_send", "chat_hold"]))
+                #expect(
+                    resolved.isSuperset(of: ["chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive"])
+                )
 
                 let surface = HarnessToolSurface.names(agentId: agent.id, allowsConfigWrites: false)
-                #expect(surface.isSuperset(of: ["chat_list", "chat_send", "chat_hold"]))
+                #expect(
+                    surface.isSuperset(of: ["chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive"])
+                )
 
                 // The default agent (the Orchestrator) gets them too.
                 let defaultSurface = HarnessToolSurface.names(
                     agentId: Agent.defaultId,
                     allowsConfigWrites: false
                 )
-                #expect(defaultSurface.isSuperset(of: ["chat_list", "chat_send", "chat_hold"]))
+                #expect(
+                    defaultSurface.isSuperset(of: [
+                        "chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive",
+                    ])
+                )
 
                 // The bridge's per-token policy accepts them without a pick.
                 let grant = HarnessGrant(
@@ -579,6 +793,7 @@ struct ChatRelayToolsTests {
                 )
                 #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_send"))
                 #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_hold"))
+                #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_archive"))
                 _ = await manager.delete(id: agent.id)
             }
         }
@@ -615,6 +830,17 @@ struct ChatRelayAddressableSessionsTests {
     @Test func pinnedImportedChatIsIncluded() {
         let s = ChatSessionData(source: .imported, pinned: true)
         #expect(ids([s]) == [s.id])
+    }
+
+    @Test func archivedChatsAreListableButNotAddressable() {
+        let archived = ChatSessionData(source: .imported, archived: true)
+        let teammate = ChatSessionData(
+            source: .chat,
+            archived: true,
+            workspace: WorkspaceSessionContext(workspaceId: "ws", agentAddress: "0xabc")
+        )
+        #expect(Set(LiveChatRelayToolBackend.listableSessions([archived, teammate]).map(\.id)) == [archived.id])
+        #expect(ids([archived]).isEmpty)
     }
 
     @Test func archivedChatsAreExcludedForAnySource() {

@@ -100,8 +100,9 @@ enum BuiltinToolOutputSchemas {
                         "last_active": S.string("Last activity, ISO 8601."),
                         "is_open": S.boolean("The chat is open or live."),
                         "is_harness_agent": S.boolean("Its agent is a harness (Claude Code) agent."),
+                        "archived": S.boolean("The chat is archived; `chat_unarchive` brings it back."),
                     ],
-                    required: ["id", "title", "last_active", "is_open", "is_harness_agent"]
+                    required: ["id", "title", "last_active", "is_open", "is_harness_agent", "archived"]
                 ),
                 "Matching chats, newest activity first."
             ),
@@ -129,6 +130,17 @@ enum BuiltinToolOutputSchemas {
             "note": S.string("What happens next."),
         ],
         required: ["message_id", "from_chat_id", "deadline", "note"]
+    )
+
+    static let chatArchiveToggle = S.object(
+        [
+            "ok": S.boolean("The chat is now in the requested state."),
+            "chat_id": S.string("Id of the chat."),
+            "title": S.string("Title of the chat."),
+            "archived": S.boolean("Whether the chat is archived now."),
+            "changed": S.boolean("False when the chat was already in that state."),
+        ],
+        required: ["ok", "chat_id", "title", "archived", "changed"]
     )
 
     static let calculate = S.object(
@@ -324,6 +336,8 @@ extension CurrentTimeTool { public var outputSchema: JSONValue? { BuiltinToolOut
 extension ChatListTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatList } }
 extension ChatSendTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatSend } }
 extension ChatHoldTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatHold } }
+extension ChatArchiveTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatArchiveToggle } }
+extension ChatUnarchiveTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatArchiveToggle } }
 extension CalculatorTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.calculate } }
 extension AskOwnerTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.askOwner } }
 extension ImageTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.image } }

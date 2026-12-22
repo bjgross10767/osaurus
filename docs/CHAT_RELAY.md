@@ -1,6 +1,6 @@
 # Chat relay
 
-One chat can message another by name. Built-in tools do it: `chat_list` finds the chats, `chat_send` delivers a message, and `chat_hold` lets a receiver promise a reply it will send later. They work from native Osaurus chats and from harness chats (Claude Code and other [Agent Runtimes](HARNESS_RUNTIMES.md)).
+One chat can message another by name. Built-in tools do it: `chat_list` finds the chats, `chat_send` delivers a message, `chat_hold` lets a receiver promise a reply it will send later, and `chat_archive` / `chat_unarchive` archive and restore chats. They work from native Osaurus chats and from harness chats (Claude Code and other [Agent Runtimes](HARNESS_RUNTIMES.md)).
 
 ## What happens to a message
 
@@ -17,8 +17,9 @@ One chat can message another by name. Built-in tools do it: `chat_list` finds th
 | -------- | -------- | ------- |
 | `query`  | no | Case-insensitive substring filter on the chat title |
 | `limit`  | no | Most chats to return. Default 25, maximum 100 |
+| `archived` | no | `exclude` (default) lists active chats, `only` archived chats, `include` both |
 
-Returns chats sorted by last activity, newest first. Each entry has `id` (lowercase UUID), `title`, `last_active` (ISO 8601), `is_open` (open in a window or held by a live session) and `is_harness_agent`. The caller's own chat is left out. The result also carries `total_matching` and `truncated`.
+Returns chats sorted by last activity, newest first. Each entry has `id` (lowercase UUID), `title`, `last_active` (ISO 8601), `is_open` (open in a window or held by a live session), `is_harness_agent` and `archived`. The caller's own chat is left out. The result also carries `total_matching` and `truncated`.
 
 ### `chat_send`
 
@@ -33,6 +34,7 @@ A title matches exactly after trimming, ignoring case. On success the result has
 | Situation | Result |
 | --------- | ------ |
 | No chat matches | Error, nothing sent |
+| The only match is an archived chat | Error saying that chat is archived and must be unarchived first (`chat_unarchive`), nothing sent |
 | Two or more chats match the title | Error listing every match (id, title, last active), nothing sent. Retry with the id |
 | `to` is the caller's own chat | Error, nothing sent |
 | Empty or over-long message | Error, nothing sent |
@@ -55,6 +57,20 @@ Use it when the reply comes after the current turn ends, for example once backgr
 - Holds are saved with the rest of the relay state and survive a relaunch.
 
 The result has `message_id`, `from_chat_id` (where to send the reply), `deadline` (ISO 8601) and a note.
+
+## Archive and unarchive
+
+| Tool | Argument | Matches among |
+| ---- | -------- | ------------- |
+| `chat_archive`   | `to`: chat title or chat id | Active (not archived) chats, the calling chat included |
+| `chat_unarchive` | `to`: chat title or chat id | Archived chats only |
+
+Titles resolve the same way as for `chat_send`: exact after trimming, ignoring case. A chat may archive itself, for example when its work is done.
+
+- Both call `ChatSessionsManager.setArchived(id:archived:)`, the same flag the sidebar's Archive sets. It does not change the chat's last activity and it updates open windows. Nothing is ever deleted, and there is no delete tool.
+- The result has `ok`, `chat_id`, `title`, `archived` (the state now) and `changed`. A chat already in the requested state returns `ok` with `changed: false`.
+- A title that matches two or more chats changes nothing; the error lists every match (id, title, last active). Retry with the id.
+- An archived chat can't be messaged: `chat_send` does not find it and says it must be unarchived first.
 
 ## Loop guard
 
@@ -84,7 +100,7 @@ Harness agents reach the tools through the `osaurus mcp` bridge. With the settin
 
 | Piece | Location |
 | ----- | -------- |
-| Tools | `Tools/ChatListTool.swift`, `Tools/ChatSendTool.swift`, `Tools/ChatHoldTool.swift` |
+| Tools | `Tools/ChatListTool.swift`, `Tools/ChatSendTool.swift`, `Tools/ChatHoldTool.swift`, `Tools/ChatArchiveTool.swift`, `Tools/ChatUnarchiveTool.swift` |
 | Tool backend and sender lookup | `Services/ChatRelay/ChatRelayToolBackend.swift` |
 | Address resolution | `Services/ChatRelay/ChatAddressResolver.swift` |
 | Delivery, replies, holds, acknowledgements, loop guard | `Services/ChatRelay/ChatRelayService.swift`, `ChatRelayEngine.swift` |
