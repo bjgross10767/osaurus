@@ -97,11 +97,22 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
         let override = backendOverride
         return await MainActor.run {
             let backend: any ChatRelayToolBackend = override ?? LiveChatRelayToolBackend()
-            let candidates = backend.chats().map {
-                ChatAddressCandidate(id: $0.id, title: $0.title, lastActive: $0.lastActive)
-            }
+            let all = backend.chats()
+            let candidates = all.filter { !$0.isArchived }.map(\.addressCandidate)
             switch ChatAddressResolver.resolve(toRaw, among: candidates, senderId: senderId) {
             case .notFound:
+                let archived = all.filter(\.isArchived).map(\.addressCandidate)
+                if case .resolved = ChatAddressResolver.resolve(toRaw, among: archived, senderId: senderId) {
+                    return ToolEnvelope.failure(
+                        kind: .notFound,
+                        message:
+                            "`\(toRaw)` is not an active chat: that chat is archived; unarchive it first "
+                            + "(`chat_unarchive`). Nothing was sent.",
+                        field: "to",
+                        tool: name,
+                        retryable: false
+                    )
+                }
                 return ToolEnvelope.failure(
                     kind: .notFound,
                     message:
@@ -119,29 +130,7 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
                     retryable: false
                 )
             case .ambiguous(let matches):
-                let lines = matches.map {
-                    "- id \($0.id.uuidString.lowercased()) | \"\($0.title)\" | last active "
-                        + ChatRelayDateFormat.iso8601($0.lastActive)
-                }
-                return ToolEnvelope.failure(
-                    kind: .invalidArgs,
-                    message:
-                        "\(matches.count) chats are titled \"\(toRaw)\". Nothing was sent. "
-                        + "Retry with the id of the one you mean:\n" + lines.joined(separator: "\n"),
-                    field: "to",
-                    expected: "a chat id from the list",
-                    tool: name,
-                    retryable: true,
-                    metadata: [
-                        "matches": matches.map {
-                            [
-                                "id": $0.id.uuidString.lowercased(),
-                                "title": $0.title,
-                                "last_active": ChatRelayDateFormat.iso8601($0.lastActive),
-                            ]
-                        }
-                    ]
-                )
+                return ChatRelayToolResults.ambiguous(matches, address: toRaw, outcome: "sent", tool: name)
             case .resolved(let target):
                 let senderTitle = backend.title(of: senderId) ?? "Untitled chat"
                 do {

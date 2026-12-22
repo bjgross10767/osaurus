@@ -11,14 +11,17 @@ struct ChatRelayChatInfo: Sendable, Equatable {
     let isOpen: Bool
     /// The chat's agent runs on a harness such as Claude Code.
     let isHarnessAgent: Bool
+    /// The chat is archived: `chat_send` can't reach it until it is
+    /// unarchived.
+    var isArchived: Bool = false
 }
 
-/// What the two chat tools need from the app. The live implementation reads
+/// What the chat tools need from the app. The live implementation reads
 /// the stored chats and sends through `ChatRelayService`; tests pass a fake.
 @MainActor
 protocol ChatRelayToolBackend {
-    /// Every chat a message can be addressed to (the caller's own included;
-    /// the tools filter it).
+    /// Every chat the tools can name, archived ones included and flagged
+    /// (the caller's own included; the tools filter it).
     func chats() -> [ChatRelayChatInfo]
     /// The chat's current title, nil when unknown.
     func title(of chatId: UUID) -> String?
@@ -32,20 +35,28 @@ protocol ChatRelayToolBackend {
     /// Defers the automatic acknowledgement of `messageId`, which must be
     /// waiting for a reply from `chatId`. Returns the held message.
     func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage
+    /// Sets the chat's archive flag (reversible; nothing is deleted).
+    func setArchived(chatId: UUID, archived: Bool)
 }
 
 @MainActor
 struct LiveChatRelayToolBackend: ChatRelayToolBackend {
-    /// The stored chats a message can be addressed to: every chat the
-    /// sidebar lists for this user, whatever started it (in-app, imported,
-    /// Orchestrator, automation, ...). Archived chats and chats with a
-    /// workspace teammate's shared agent are left out.
+    /// The stored chats the tools can name: every chat the sidebar lists
+    /// for this user, whatever started it (in-app, imported, Orchestrator,
+    /// automation, ...), archived ones included. Chats with a workspace
+    /// teammate's shared agent are left out.
+    nonisolated static func listableSessions(_ sessions: [ChatSessionData]) -> [ChatSessionData] {
+        sessions.filter { !$0.isWorkspaceAgentChat }
+    }
+
+    /// The chats a message can be sent to: the listable ones that are not
+    /// archived.
     nonisolated static func addressableSessions(_ sessions: [ChatSessionData]) -> [ChatSessionData] {
-        sessions.filter { !$0.archived && !$0.isWorkspaceAgentChat }
+        listableSessions(sessions).filter { !$0.archived }
     }
 
     func chats() -> [ChatRelayChatInfo] {
-        Self.addressableSessions(ChatSessionsManager.shared.sessions)
+        Self.listableSessions(ChatSessionsManager.shared.sessions)
             .map { session in
                 let isOpen =
                     LiveChatSessionRegistry.shared.liveSession(for: session.id) != nil
@@ -56,7 +67,8 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
                     title: session.title,
                     lastActive: session.updatedAt,
                     isOpen: isOpen,
-                    isHarnessAgent: AgentManager.shared.effectiveHarness(for: agentId) != nil
+                    isHarnessAgent: AgentManager.shared.effectiveHarness(for: agentId) != nil,
+                    isArchived: session.archived
                 )
             }
     }
@@ -84,6 +96,10 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
     func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage {
         try ChatRelayService.shared.hold(messageId: messageId, chatId: chatId, note: note)
     }
+
+    func setArchived(chatId: UUID, archived: Bool) {
+        ChatSessionsManager.shared.setArchived(id: chatId, archived: archived)
+    }
 }
 
 /// The calling chat, taken only from the execution context. Nothing a model
@@ -109,5 +125,48 @@ enum ChatRelayDateFormat {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         return formatter.string(from: date)
+    }
+}
+
+/// Envelopes the chat tools share.
+enum ChatRelayToolResults {
+    /// A title matched several chats: nothing was done, and the matches are
+    /// listed so the caller can retry with an id. `outcome` completes
+    /// "Nothing was ..." ("sent", "changed").
+    static func ambiguous(
+        _ matches: [ChatAddressCandidate],
+        address: String,
+        outcome: String,
+        tool: String
+    ) -> String {
+        let lines = matches.map {
+            "- id \($0.id.uuidString.lowercased()) | \"\($0.title)\" | last active "
+                + ChatRelayDateFormat.iso8601($0.lastActive)
+        }
+        return ToolEnvelope.failure(
+            kind: .invalidArgs,
+            message:
+                "\(matches.count) chats are titled \"\(address)\". Nothing was \(outcome). "
+                + "Retry with the id of the one you mean:\n" + lines.joined(separator: "\n"),
+            field: "to",
+            expected: "a chat id from the list",
+            tool: tool,
+            retryable: true,
+            metadata: [
+                "matches": matches.map {
+                    [
+                        "id": $0.id.uuidString.lowercased(),
+                        "title": $0.title,
+                        "last_active": ChatRelayDateFormat.iso8601($0.lastActive),
+                    ]
+                }
+            ]
+        )
+    }
+}
+
+extension ChatRelayChatInfo {
+    var addressCandidate: ChatAddressCandidate {
+        ChatAddressCandidate(id: id, title: title, lastActive: lastActive)
     }
 }
