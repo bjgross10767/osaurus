@@ -33,9 +33,16 @@ protocol ChatRelayToolBackend {
 
 @MainActor
 struct LiveChatRelayToolBackend: ChatRelayToolBackend {
+    /// The stored chats a message can be addressed to: every chat the
+    /// sidebar lists for this user, whatever started it (in-app, imported,
+    /// Orchestrator, automation, ...). Archived chats and chats with a
+    /// workspace teammate's shared agent are left out.
+    nonisolated static func addressableSessions(_ sessions: [ChatSessionData]) -> [ChatSessionData] {
+        sessions.filter { !$0.archived && !$0.isWorkspaceAgentChat }
+    }
+
     func chats() -> [ChatRelayChatInfo] {
-        ChatSessionsManager.shared.sessions
-            .filter { $0.source == .chat && !$0.archived }
+        Self.addressableSessions(ChatSessionsManager.shared.sessions)
             .map { session in
                 let isOpen =
                     LiveChatSessionRegistry.shared.liveSession(for: session.id) != nil
