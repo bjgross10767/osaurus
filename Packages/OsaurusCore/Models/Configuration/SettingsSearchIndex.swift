@@ -1694,6 +1694,22 @@ public enum SettingsSearchIndex {
             ],
             disambiguation: "General → Notifications. On (default), macOS notifications for requests that have a card in the chat are skipped while Osaurus is frontmost; the card and the toast (Show Notifications) show it. Off, Desktop notifications post even while you're in the app."
         ),
+            .init(
+                id: "settings.notifications.chatStatus",
+                tab: .settings,
+                section: "Notifications",
+                title: "Notify When a Chat Fails or Needs You",
+                keywords: [
+                    "chat failed", "failed chat", "red x", "needs your input", "chat notification",
+                    "notify when chat fails", "background chat", "error notification",
+                ],
+                disambiguation:
+                    "General → Notifications. On (default), a macOS notification when a chat you aren't looking "
+                    + "at fails (the red X on its row and tab) or starts waiting on you (the question mark), once "
+                    + "per change; clicking it opens the chat. Nothing for an ordinary finished turn, and nothing "
+                    + "while that chat is the visible tab of the frontmost window. A question that already reached "
+                    + "the desktop through Questions from Agents or Approvals is not notified twice."
+            ),
         .init(
             id: "settings.legal",
             tab: .settings,

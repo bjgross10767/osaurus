@@ -304,6 +304,27 @@ included when its subagent asks) and `.finished` (work ended without a
 failure). It is the single hook for anything that reacts to a chat changing
 state while you look elsewhere.
 
+`ChatStatusNotifier` (`Managers/Chat/ChatStatusNotifier.swift`) turns those
+events into macOS notifications, deciding with `ChatStatusNotificationPolicy`
+(`Models/Chat/ChatStatusNotificationPolicy.swift`):
+
+- Only **Failed** and **Needs your input**; an ordinary finished turn never
+  notifies.
+- Never for the chat you are looking at (Osaurus frontmost and the chat the
+  visible tab of the key window). Another chat in the frontmost app still
+  notifies; **Desktop Notifications Only in the Background** does not apply.
+- At most one per chat per state: while the chat stays failed, or stays
+  waiting, nothing repeats. Leaving the state (opened, answered, a new turn)
+  removes the delivered notification and lets the next change notify.
+- A question whose attention item already went to the desktop channel (with
+  its Allow, Deny or Reply actions) is not notified again, and a subagent
+  chat its parent waits on is reported through the parent.
+- The title is the chat's title; the body is "Needs your input" or
+  "Failed: <reason>". Clicking it opens the chat.
+- Permission is requested the first time a notification is due.
+- General → Notifications → **Notify When a Chat Fails or Needs You** turns
+  it off (`NotificationPreferences.chatStatusDesktop`, on by default).
+
 ## 9. Source map
 
 | Concern                         | File                                                                 |
@@ -316,6 +337,7 @@ state while you look elsewhere.
 | Calling side                    | `Services/Attention/SharedAgentCallerClient.swift`, `SharedConversationPoller.swift`, `Services/Provider/RemoteProviderService.swift` |
 | `ask_owner`, Inbox              | `Tools/AskOwnerTool.swift`, `Views/Approvals/ApprovalsView.swift`, `Services/Attention/AttentionOpener.swift` |
 | Chat status marks               | `Managers/Chat/SessionActivityMonitor.swift`, `Models/Chat/ChatTurnFailure.swift`, `Services/Chat/ChatTurnFailureStore.swift` |
+| Chat status notifications       | `Managers/Chat/ChatStatusNotifier.swift`, `Models/Chat/ChatStatusNotificationPolicy.swift` |
 | Logging                         | `Services/Attention/AttentionActivityLogger.swift`, `AttentionLog.swift`, `ConversationEventLog.swift` |
 | iPhone feed (Sync)              | `Services/Sync/SyncAttentionFeed.swift`, `SyncDeviceFeedContract.swift` |
 | HTTP routes                     | `Networking/HTTPHandler.swift` (`/conversations/{id}/events`, and the 6-digit phone's prompt routes) |

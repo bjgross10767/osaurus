@@ -399,6 +399,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         // Configure local notifications
         NotificationService.shared.configureOnLaunch()
         AttentionCenter.shared.installDefaultChannels()
+        // Desktop notifications for chats that fail or need you elsewhere.
+        ChatStatusNotifier.shared.start()
 
         // Store review decisions arrive while a submission is pending.
         RegistryReviewWatcher.shared.start()
