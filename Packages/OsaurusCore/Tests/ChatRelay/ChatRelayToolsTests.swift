@@ -254,7 +254,11 @@ struct ChatRelayToolsTests {
             func chats() -> [ChatRelayChatInfo] { [target] }
             func title(of chatId: UUID) -> String? { "Me" }
             func send(
-                fromChatId: UUID, fromTitle: String, toChatId: UUID, body: String, inReplyTo: UUID?
+                fromChatId: UUID,
+                fromTitle: String,
+                toChatId: UUID,
+                body: String,
+                inReplyTo: UUID?
             ) throws -> ChatRelayMessage {
                 throw ChatRelaySendError.loopGuard(limit: 3)
             }
@@ -406,7 +410,8 @@ struct ChatRelayToolsTests {
                 manager.add(agent)
                 let resolved = Set(
                     SystemPromptComposer.resolveTools(agentId: agent.id, executionMode: .none)
-                        .map(\.function.name))
+                        .map(\.function.name)
+                )
                 #expect(resolved.isDisjoint(with: ["chat_list", "chat_send"]))
                 let surface = HarnessToolSurface.names(agentId: agent.id, allowsConfigWrites: false)
                 #expect(surface.isDisjoint(with: ["chat_list", "chat_send"]))
@@ -426,7 +431,8 @@ struct ChatRelayToolsTests {
                 manager.add(agent)
                 let resolved = Set(
                     SystemPromptComposer.resolveTools(agentId: agent.id, executionMode: .none)
-                        .map(\.function.name))
+                        .map(\.function.name)
+                )
                 #expect(resolved.isSuperset(of: ["chat_list", "chat_send"]))
 
                 let surface = HarnessToolSurface.names(agentId: agent.id, allowsConfigWrites: false)
@@ -434,13 +440,19 @@ struct ChatRelayToolsTests {
 
                 // The default agent (the Orchestrator) gets them too.
                 let defaultSurface = HarnessToolSurface.names(
-                    agentId: Agent.defaultId, allowsConfigWrites: false)
+                    agentId: Agent.defaultId,
+                    allowsConfigWrites: false
+                )
                 #expect(defaultSurface.isSuperset(of: ["chat_list", "chat_send"]))
 
                 // The bridge's per-token policy accepts them without a pick.
                 let grant = HarnessGrant(
-                    agentId: agent.id, chatId: UUID(), allowsConfigWrites: false, allowedToolNames: nil,
-                    expiresAt: nil)
+                    agentId: agent.id,
+                    chatId: UUID(),
+                    allowsConfigWrites: false,
+                    allowedToolNames: nil,
+                    expiresAt: nil
+                )
                 #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_send"))
                 _ = await manager.delete(id: agent.id)
             }

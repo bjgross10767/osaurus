@@ -459,12 +459,6 @@ public final class ToolRegistry: ObservableObject {
             // `capabilities_discover` / `capabilities_load`.
             OsaurusInspectTool(),
             OsaurusHelpTool(),
-            // Chat-to-chat messaging. Always registered; the composer strips
-            // them unless the chat relay setting is on or the agent opts in,
-            // and they are never reachable from an external surface (a
-            // verified harness bridge call is the one carve-out).
-            ChatListTool(),
-            ChatSendTool(),
             // The Architect's draft tools. Always loaded so its schema is
             // stable; the composer strips them from every other agent
             // (`architectToolNames`) and each refuses outside an Architect
@@ -518,7 +512,15 @@ public final class ToolRegistry: ObservableObject {
         // Readability extraction), which is dynamic so its large
         // schema/results stay out of the always-loaded baseline.
         let nativeDynamic: [OsaurusTool] = agentChannelTools + [SearchAndExtractTool()]
-        return BuiltInToolSet(builtIns: builtIns, nativeDynamic: nativeDynamic)
+        return BuiltInToolSet(builtIns: builtIns + chatRelayTools, nativeDynamic: nativeDynamic)
+    }
+
+    /// Chat-to-chat messaging. Always registered; the composer strips them
+    /// unless the chat relay setting is on or the agent opts in, and they are
+    /// never reachable from an external surface (a verified harness bridge
+    /// call is the one carve-out).
+    nonisolated private static var chatRelayTools: [OsaurusTool] {
+        [ChatListTool(), ChatSendTool()]
     }
 
     /// Register built-in tools that are always available.

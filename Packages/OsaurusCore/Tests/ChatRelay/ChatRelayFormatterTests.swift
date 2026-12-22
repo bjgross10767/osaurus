@@ -14,7 +14,11 @@ struct ChatRelayFormatterTests {
 
     @Test func rendersNewMessage() {
         let m = ChatRelayMessage(
-            id: msgId, fromChatId: fromId, fromTitle: "Planner", toChatId: toId, body: "Hello there"
+            id: msgId,
+            fromChatId: fromId,
+            fromTitle: "Planner",
+            toChatId: toId,
+            body: "Hello there"
         )
         let expected = [
             "📨 Message from \"Planner\" (chat id 11111111-1111-1111-1111-111111111111, message id 33333333-3333-3333-3333-333333333333):",
@@ -29,8 +33,12 @@ struct ChatRelayFormatterTests {
 
     @Test func rendersReplyWithContent() {
         let m = ChatRelayMessage(
-            id: msgId, fromChatId: fromId, fromTitle: "Planner", toChatId: toId,
-            body: "Done.", inReplyTo: replyToId
+            id: msgId,
+            fromChatId: fromId,
+            fromTitle: "Planner",
+            toChatId: toId,
+            body: "Done.",
+            inReplyTo: replyToId
         )
         let expected = [
             "📨 Reply from \"Planner\" (chat id 11111111-1111-1111-1111-111111111111) to your message 44444444-4444-4444-4444-444444444444:",
@@ -45,8 +53,13 @@ struct ChatRelayFormatterTests {
 
     @Test func rendersAutoAck() {
         let m = ChatRelayMessage(
-            id: msgId, fromChatId: fromId, fromTitle: "Planner", toChatId: toId,
-            body: "ignored", inReplyTo: replyToId, isAutoAck: true
+            id: msgId,
+            fromChatId: fromId,
+            fromTitle: "Planner",
+            toChatId: toId,
+            body: "ignored",
+            inReplyTo: replyToId,
+            isAutoAck: true
         )
         let expected =
             "📨 \"Planner\" received your message 44444444-4444-4444-4444-444444444444 (automatic acknowledgement). No reply needed."
@@ -100,8 +113,14 @@ struct ChatRelayFormatterTests {
 
     @Test func codableRoundTrip() throws {
         let m = ChatRelayMessage(
-            id: msgId, fromChatId: fromId, fromTitle: "A", toChatId: toId, body: "x",
-            inReplyTo: replyToId, isAutoAck: true, createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+            id: msgId,
+            fromChatId: fromId,
+            fromTitle: "A",
+            toChatId: toId,
+            body: "x",
+            inReplyTo: replyToId,
+            isAutoAck: true,
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000)
         )
         let data = try JSONEncoder().encode(m)
         let back = try JSONDecoder().decode(ChatRelayMessage.self, from: data)

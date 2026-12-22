@@ -12,7 +12,9 @@ struct ChatAddressResolverTests {
     let thirdId = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
     let fourthId = UUID(uuidString: "00000000-0000-0000-0000-000000000004")!
 
-    func candidate(_ id: UUID, _ title: String, _ lastActive: Date = Date(timeIntervalSince1970: 1_000)) -> ChatAddressCandidate {
+    func candidate(_ id: UUID, _ title: String, _ lastActive: Date = Date(timeIntervalSince1970: 1_000))
+        -> ChatAddressCandidate
+    {
         ChatAddressCandidate(id: id, title: title, lastActive: lastActive)
     }
 
@@ -32,7 +34,9 @@ struct ChatAddressResolverTests {
 
     @Test func idEqualToSenderReturnsIsSender() {
         let senderCandidate = candidate(senderId, "Me")
-        #expect(ChatAddressResolver.resolve(senderId.uuidString, among: [senderCandidate], senderId: senderId) == .isSender)
+        #expect(
+            ChatAddressResolver.resolve(senderId.uuidString, among: [senderCandidate], senderId: senderId) == .isSender
+        )
     }
 
     @Test func unknownIdReturnsNotFound() {
@@ -67,7 +71,10 @@ struct ChatAddressResolverTests {
     @Test func senderExcludedFromTitleMatches() {
         let senderCandidate = candidate(senderId, "Daily Brief", Date(timeIntervalSince1970: 3_000))
         let other = candidate(otherId, "daily brief", Date(timeIntervalSince1970: 1_000))
-        #expect(ChatAddressResolver.resolve("daily brief", among: [senderCandidate, other], senderId: senderId) == .resolved(other))
+        #expect(
+            ChatAddressResolver.resolve("daily brief", among: [senderCandidate, other], senderId: senderId)
+                == .resolved(other)
+        )
     }
 
     @Test func senderAsOnlyTitleMatchReturnsIsSender() {
