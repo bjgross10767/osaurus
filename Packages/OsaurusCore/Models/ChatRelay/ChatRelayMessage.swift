@@ -2,6 +2,31 @@
 
 import Foundation
 
+/// A receiving chat's promise to answer a message later (`chat_hold`). While
+/// it stands, the turn-end automatic acknowledgement is not sent.
+public struct ChatRelayHold: Codable, Sendable, Equatable {
+    public let heldAt: Date
+    /// What the holder told the sender, if anything.
+    public let note: String?
+    /// When the sender gets an automatic acknowledgement instead.
+    public let deadline: Date
+
+    public init(heldAt: Date, note: String?, deadline: Date) {
+        self.heldAt = heldAt
+        self.note = note
+        self.deadline = deadline
+    }
+}
+
+/// A non-waking note the relay writes into a sender's chat about one of its
+/// messages, other than the plain automatic acknowledgement.
+public enum ChatRelayNotice: Codable, Sendable, Equatable {
+    /// The receiver called `chat_hold`: it will reply later.
+    case working(note: String?)
+    /// The receiver held the message and did not reply before the deadline.
+    case holdExpired
+}
+
 public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public let fromChatId: UUID
@@ -11,6 +36,10 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
     public let inReplyTo: UUID?
     public let isAutoAck: Bool
     public let createdAt: Date
+    /// Set on a non-waking note that is not a plain acknowledgement.
+    public let notice: ChatRelayNotice?
+    /// Set on a pending message its receiver has promised to answer later.
+    public var hold: ChatRelayHold?
 
     public init(
         id: UUID = UUID(),
@@ -20,7 +49,9 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         body: String,
         inReplyTo: UUID? = nil,
         isAutoAck: Bool = false,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        notice: ChatRelayNotice? = nil,
+        hold: ChatRelayHold? = nil
     ) {
         self.id = id
         self.fromChatId = fromChatId
@@ -30,6 +61,8 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         self.inReplyTo = inReplyTo
         self.isAutoAck = isAutoAck
         self.createdAt = createdAt
+        self.notice = notice
+        self.hold = hold
     }
 
     /// A new message needs a reply; a reply never does.

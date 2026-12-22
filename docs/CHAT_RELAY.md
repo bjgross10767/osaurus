@@ -1,12 +1,12 @@
 # Chat relay
 
-One chat can message another by name. Two built-in tools do it: `chat_list` finds the chats, `chat_send` delivers a message. They work from native Osaurus chats and from harness chats (Claude Code and other [Agent Runtimes](HARNESS_RUNTIMES.md)).
+One chat can message another by name. Built-in tools do it: `chat_list` finds the chats, `chat_send` delivers a message, and `chat_hold` lets a receiver promise a reply it will send later. They work from native Osaurus chats and from harness chats (Claude Code and other [Agent Runtimes](HARNESS_RUNTIMES.md)).
 
 ## What happens to a message
 
 1. The sender calls `chat_send`. The message becomes a new user turn in the target chat and wakes it. A chat that is busy gets the message when it is free. A closed chat is resumed in the background. Delivery reuses the host-continuation path that returns a finished background process to its chat (`Subagent/HostContinuationInbox.swift`), so it survives a relaunch.
-2. The text the receiver sees names the sender and tells it to answer with `chat_send` (`to` = the sender's chat id, `in_reply_to` = the message id).
-3. A reply is always expected for a new message. If the receiver's turn ends without one, the service sends an automatic acknowledgement back. A bare acknowledgement is written into the sender's transcript without waking it. A reply with content wakes the sender.
+2. The text the receiver sees names the sender and tells it to answer with `chat_send` (`to` = the sender's chat id, `in_reply_to` = the message id), or to call `chat_hold` first when it will answer later.
+3. A reply is always expected for a new message. If the receiver's turn ends without one, and it did not hold the message, the service sends an automatic acknowledgement back. A bare acknowledgement is written into the sender's transcript without waking it. A reply with content wakes the sender.
 4. A message sent with `in_reply_to` is a reply and never asks for another reply.
 
 ## Tools
@@ -38,9 +38,29 @@ A title matches exactly after trimming, ignoring case. On success the result has
 | Empty or over-long message | Error, nothing sent |
 | Loop guard (below) | Error, nothing sent |
 
+### `chat_hold`
+
+| Argument | Required | Meaning |
+| -------- | -------- | ------- |
+| `message_id` | yes | Id of a message another chat sent to this one that is still waiting for its reply |
+| `note`       | no  | Short note for the sender, up to 500 characters |
+
+Use it when the reply comes after the current turn ends, for example once background work finishes. It works only for a message that is waiting for a reply from the calling chat; anything else (an unknown id, a message already answered, a message sent to another chat, the caller's own message) is refused and nothing changes.
+
+- The turn-end automatic acknowledgement is skipped for a held message.
+- The sender gets one note in its transcript, without being woken: `📨 "T" is working on your message R and will reply later. Note: <note> No reply needed.` (the `Note:` part only when a note was given).
+- The real reply is an ordinary `chat_send` with `in_reply_to`. It clears the hold and wakes the sender.
+- If no reply is sent within 24 hours, the sender gets an automatic acknowledgement then, without being woken: `📨 "T" did not reply to your message R within 24 hours (automatic acknowledgement). No reply needed.` Deadlines are checked when the relay starts, every 10 minutes, and at the end of any chat's turn.
+- Holding again resets the 24 hours, replaces the note and sends the sender a fresh note.
+- Holds are saved with the rest of the relay state and survive a relaunch.
+
+The result has `message_id`, `from_chat_id` (where to send the reply), `deadline` (ISO 8601) and a note.
+
 ## Loop guard
 
-At most 3 automatic exchanges (waking messages in either direction) are allowed between the same two chats without a person typing in either of them. After that `chat_send` between the pair is refused with a clear error until someone types in one of the chats.
+At most 3 automatic exchanges (new messages in either direction) are allowed between the same two chats without a person typing in either of them. After that a new message between the pair is refused with a clear error until someone types in one of the chats.
+
+Replies are exempt. A `chat_send` whose `in_reply_to` names a message the target sent to the caller, and that is still waiting for the caller's reply, is never refused by the guard and does not count. A reply never asks for another reply, so answering what is owed cannot start a loop. A `chat_send` whose `in_reply_to` names anything else (an unknown id, a message already answered, a message between other chats) counts like a new message and can be refused; if allowed it is still delivered as a reply.
 
 ## Setting
 
@@ -49,25 +69,25 @@ At most 3 automatic exchanges (waking messages in either direction) are allowed 
 | Setting | Availability | Approval |
 | ------- | ------------ | -------- |
 | Off (default) | Opt-in built-in tools. An agent has them only when it loads them with `capabilities` or has them picked in manual tool mode | Each call asks for approval (`.ask`), unless the per-tool policy says otherwise |
-| On | Every agent has both tools, native and harness, including the Orchestrator | No approval prompt (`.auto`) |
+| On | Every agent has all the chat tools, native and harness, including the Orchestrator | No approval prompt (`.auto`) |
 
 Harness agents reach the tools through the `osaurus mcp` bridge. With the setting on, `HarnessToolSurface.names` lists them for every agent and `HarnessGrantStore.agentPolicyAllows` accepts them without a per-agent pick.
 
 ## Security
 
-- Both tools are in `ToolRegistry.externallyDeniedToolNames`. The HTTP API, the `/agents/{id}/run` loop, agent channels and external MCP callers cannot list or call them.
-- One exception: a call that carries a live harness token bound to a chat. The bridge verifies the token and binds that chat as `ChatExecutionContext.harnessChatId` (`HTTPHandler.executeBridgeCall`); `/mcp/tools` and `/mcp/call` let the two chat tools through only for such a call.
-- The sender is never an argument. `chat_send` takes the sender's chat id and title from the execution context: `harnessChatId` for a harness call, the current session id for a native chat turn. A call with no chat context, or an external call with no verified harness chat, is refused. Extra arguments such as `from` are not in the schema and are ignored.
-- Messages are limited to 8000 characters, and pending replies expire after 7 days.
+- Every chat tool is in `ToolRegistry.externallyDeniedToolNames`. The HTTP API, the `/agents/{id}/run` loop, agent channels and external MCP callers cannot list or call them.
+- One exception: a call that carries a live harness token bound to a chat. The bridge verifies the token and binds that chat as `ChatExecutionContext.harnessChatId` (`HTTPHandler.executeBridgeCall`); `/mcp/tools` and `/mcp/call` let the chat tools through only for such a call.
+- The sender is never an argument. `chat_send` and `chat_hold` take the calling chat's id and title from the execution context: `harnessChatId` for a harness call, the current session id for a native chat turn. A call with no chat context, or an external call with no verified harness chat, is refused. Extra arguments such as `from` are not in the schema and are ignored.
+- Messages are limited to 8000 characters, and pending replies expire after 7 days (a held message is settled by its 24-hour deadline instead).
 
 ## Code
 
 | Piece | Location |
 | ----- | -------- |
-| Tools | `Tools/ChatListTool.swift`, `Tools/ChatSendTool.swift` |
+| Tools | `Tools/ChatListTool.swift`, `Tools/ChatSendTool.swift`, `Tools/ChatHoldTool.swift` |
 | Tool backend and sender lookup | `Services/ChatRelay/ChatRelayToolBackend.swift` |
 | Address resolution | `Services/ChatRelay/ChatAddressResolver.swift` |
-| Delivery, replies, acknowledgements, loop guard | `Services/ChatRelay/ChatRelayService.swift`, `ChatRelayEngine.swift` |
+| Delivery, replies, holds, acknowledgements, loop guard | `Services/ChatRelay/ChatRelayService.swift`, `ChatRelayEngine.swift` |
 | Message type and rendering | `Models/ChatRelay/ChatRelayMessage.swift`, `Services/ChatRelay/ChatRelayFormatter.swift` |
 | Setting | `Models/ChatRelay/ChatRelayConfiguration.swift` |
 | Tests | `Tests/ChatRelay/` |

@@ -121,6 +121,16 @@ enum BuiltinToolOutputSchemas {
         required: ["message_id", "to_chat_id", "to_title", "note"]
     )
 
+    static let chatHold = S.object(
+        [
+            "message_id": S.string("Id of the held message."),
+            "from_chat_id": S.string("Id of the chat that sent it; send the reply there."),
+            "deadline": S.string("When the sender gets an automatic acknowledgement instead, ISO 8601."),
+            "note": S.string("What happens next."),
+        ],
+        required: ["message_id", "from_chat_id", "deadline", "note"]
+    )
+
     static let calculate = S.object(
         [
             "expression": S.string("The expression."),
@@ -313,6 +323,7 @@ extension SearchAndExtractTool { public var outputSchema: JSONValue? { BuiltinTo
 extension CurrentTimeTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.currentTime } }
 extension ChatListTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatList } }
 extension ChatSendTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatSend } }
+extension ChatHoldTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatHold } }
 extension CalculatorTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.calculate } }
 extension AskOwnerTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.askOwner } }
 extension ImageTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.image } }

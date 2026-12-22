@@ -2,7 +2,7 @@
 //  ChatListTool.swift
 //  osaurus
 //
-//  `chat_list` — the chats another chat can message with `chat_send`, newest
+//  `chat_list`: the chats another chat can message with `chat_send`, newest
 //  activity first. The caller's own chat is left out.
 //
 

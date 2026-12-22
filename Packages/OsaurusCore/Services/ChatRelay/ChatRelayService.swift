@@ -13,8 +13,8 @@ import os
 ///     without starting a run;
 ///   - `ChatSession` reports human-typed turns (`noteHumanTurn`) and turn
 ///     ends (`turnEnded`).
-/// Pending replies, loop-guard counts and unwritten acknowledgements are
-/// kept in `chat-history/chat-relay.json`.
+/// Pending replies (with any `chat_hold`), loop-guard counts and unwritten
+/// acknowledgements are kept in `chat-history/chat-relay.json`.
 @MainActor
 final class ChatRelayService {
     static let shared = ChatRelayService()
@@ -28,16 +28,28 @@ final class ChatRelayService {
         persist: { ChatRelayStore.save($0) }
     )
     private var started = false
+    private var holdTimer: Task<Void, Never>?
+    /// How often held messages are checked for a passed deadline.
+    static let holdCheckInterval: Duration = .seconds(600)
 
     private init() {}
 
-    /// Loads saved state, drops what expired, and writes acknowledgements
-    /// left over from the last launch. Idempotent.
+    /// Loads saved state, drops what expired, settles holds past their
+    /// deadline, writes acknowledgements left over from the last launch, and
+    /// starts the periodic hold check. Idempotent.
     func start() {
         guard !started else { return }
         started = true
         engine.prune()
+        engine.expireHolds()
         engine.flushNotes(for: nil)
+        holdTimer = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.holdCheckInterval)
+                guard let self, !Task.isCancelled else { return }
+                self.engine.expireHolds()
+            }
+        }
     }
 
     // MARK: - API for the chat tools
@@ -68,6 +80,18 @@ final class ChatRelayService {
             "relayed \(message.id, privacy: .public) from \(fromChatId, privacy: .public) to \(toChatId, privacy: .public)"
         )
         return message
+    }
+
+    /// `chatId` will answer `messageId` later: its automatic acknowledgement
+    /// waits up to 24 hours and the sender is told a reply is coming.
+    /// `chatId` must be the calling chat as bound by the host. Throws
+    /// `ChatRelayHoldError`.
+    @discardableResult
+    func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage {
+        start()
+        let held = try engine.hold(messageId: messageId, chatId: chatId, note: note)
+        Self.log.info("\(chatId, privacy: .public) held \(messageId, privacy: .public)")
+        return held
     }
 
     // MARK: - Hooks from ChatSession

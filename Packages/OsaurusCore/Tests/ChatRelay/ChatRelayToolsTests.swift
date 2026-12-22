@@ -22,8 +22,17 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
         let inReplyTo: UUID?
     }
 
+    struct Held: Equatable {
+        let messageId: UUID
+        let chatId: UUID
+        let note: String?
+    }
+
     var stored: [ChatRelayChatInfo]
     var sent: [Sent] = []
+    var held: [Held] = []
+    /// Message id -> the chat that sent it, for messages a hold may name.
+    var pending: [UUID: UUID] = [:]
     var senderTitle: String? = "Sender chat"
 
     init(_ stored: [ChatRelayChatInfo]) { self.stored = stored }
@@ -47,6 +56,20 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
             toChatId: toChatId,
             body: body,
             inReplyTo: inReplyTo
+        )
+    }
+
+    func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage {
+        guard let from = pending[messageId] else { throw ChatRelayHoldError.notPending(messageId) }
+        held.append(Held(messageId: messageId, chatId: chatId, note: note))
+        let now = Date()
+        return ChatRelayMessage(
+            id: messageId,
+            fromChatId: from,
+            fromTitle: "Sender",
+            toChatId: chatId,
+            body: "hi",
+            hold: ChatRelayHold(heldAt: now, note: note, deadline: now.addingTimeInterval(24 * 3600))
         )
     }
 }
@@ -262,6 +285,9 @@ struct ChatRelayToolsTests {
             ) throws -> ChatRelayMessage {
                 throw ChatRelaySendError.loopGuard(limit: 3)
             }
+            func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage {
+                throw ChatRelayHoldError.notPending(messageId)
+            }
         }
         let target = chat("Docs")
         let tool = ChatSendTool(backend: Failing(target))
@@ -270,6 +296,98 @@ struct ChatRelayToolsTests {
         }
         #expect(ToolEnvelope.isError(result))
         #expect(ToolEnvelope.failureMessage(result).contains("3 messages"))
+    }
+
+    // MARK: - chat_hold
+
+    @Test func holdValidatesItsArguments() async throws {
+        let backend = FakeRelayBackend([])
+        let id = UUID()
+        backend.pending[id] = UUID()
+        let tool = ChatHoldTool(backend: backend)
+        let longNote = String(repeating: "n", count: 501)
+        try await asNativeChat(UUID()) {
+            for json in [
+                "{}",
+                #"{"message_id":""}"#,
+                #"{"message_id":"not-a-uuid"}"#,
+                #"{"message_id":42}"#,
+                #"{"message_id":"\#(id.uuidString)","note":7}"#,
+                #"{"message_id":"\#(id.uuidString)","note":"\#(longNote)"}"#,
+                "not json",
+            ] {
+                let result = try await tool.execute(argumentsJSON: json)
+                #expect(ToolEnvelope.isError(result), "expected a failure for \(json)")
+            }
+        }
+        #expect(backend.held.isEmpty)
+    }
+
+    @Test func holdParametersDeclareRequiredAndRejectExtraProperties() throws {
+        let hold = try #require(ChatHoldTool().parameters)
+        let schema = try #require(hold.anyValue as? [String: Any])
+        #expect(schema["additionalProperties"] as? Bool == false)
+        #expect((schema["required"] as? [String]).map(Set.init) == ["message_id"])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        #expect(Set(properties.keys) == ["message_id", "note"])
+    }
+
+    @Test func holdUsesTheCallingChatAndReportsTheDeadline() async throws {
+        let me = UUID()
+        let sender = UUID()
+        let id = UUID()
+        let backend = FakeRelayBackend([])
+        backend.pending[id] = sender
+        let tool = ChatHoldTool(backend: backend)
+
+        let json = try await asNativeChat(me) {
+            try object(
+                try await tool.execute(
+                    argumentsJSON: #"{"message_id":" \#(id.uuidString) ","note":"  after the build  "}"#
+                )
+            )
+        }
+        #expect(backend.held == [.init(messageId: id, chatId: me, note: "after the build")])
+        let result = try #require(json["result"] as? [String: Any])
+        #expect(result["message_id"] as? String == id.uuidString.lowercased())
+        #expect(result["from_chat_id"] as? String == sender.uuidString.lowercased())
+        #expect((result["deadline"] as? String)?.hasSuffix("Z") == true)
+        #expect((result["note"] as? String)?.contains("in_reply_to") == true)
+
+        // A harness call holds as the token's chat.
+        let harnessChat = UUID()
+        _ = try await asHarnessChat(harnessChat) {
+            try await tool.execute(argumentsJSON: #"{"message_id":"\#(id.uuidString)"}"#)
+        }
+        #expect(backend.held.last?.chatId == harnessChat)
+    }
+
+    @Test func holdOfAMessageNotPendingIsRefused() async throws {
+        let backend = FakeRelayBackend([])
+        let tool = ChatHoldTool(backend: backend)
+        let id = UUID()
+        let result = try await asNativeChat(UUID()) {
+            try await tool.execute(argumentsJSON: #"{"message_id":"\#(id.uuidString)"}"#)
+        }
+        #expect(ToolEnvelope.isError(result))
+        #expect(ToolEnvelope.failureMessage(result).contains("not waiting for a reply from this chat"))
+    }
+
+    @Test func holdRefusesWithoutChatContext() async throws {
+        let backend = FakeRelayBackend([])
+        let id = UUID()
+        backend.pending[id] = UUID()
+        let tool = ChatHoldTool(backend: backend)
+        let bare = try await tool.execute(argumentsJSON: #"{"message_id":"\#(id.uuidString)"}"#)
+        #expect(ToolEnvelope.isError(bare))
+        #expect(ToolEnvelope.failureMessage(bare).contains("no chat context"))
+        let external = try await ChatExecutionContext.$isExternalSurface.withValue(true) {
+            try await ChatExecutionContext.$currentSessionId.withValue(UUID().uuidString) {
+                try await tool.execute(argumentsJSON: #"{"message_id":"\#(id.uuidString)"}"#)
+            }
+        }
+        #expect(ToolEnvelope.isError(external))
+        #expect(backend.held.isEmpty)
     }
 
     // MARK: - Sender identity
@@ -336,6 +454,8 @@ struct ChatRelayToolsTests {
     @Test func bothToolsAreOnTheExternalDenyList() {
         #expect(ToolRegistry.externallyDeniedToolNames.contains("chat_list"))
         #expect(ToolRegistry.externallyDeniedToolNames.contains("chat_send"))
+        #expect(ToolRegistry.externallyDeniedToolNames.contains("chat_hold"))
+        #expect(ExternalMCPToolPolicy.externalMCPDenialMessage(for: "chat_hold") != nil)
         #expect(ExternalMCPToolPolicy.externalMCPDenialMessage(for: "chat_send") != nil)
         #expect(!ExternalMCPToolPolicy.isToolVisibleToExternalMCP(name: "chat_list", enabled: true))
     }
@@ -344,8 +464,10 @@ struct ChatRelayToolsTests {
         try await ChatExecutionContext.$isExternalSurface.withValue(true) {
             #expect(ToolRegistry.isDeniedForCurrentSurface("chat_send"))
             #expect(ToolRegistry.isDeniedForCurrentSurface("chat_list"))
+            #expect(ToolRegistry.isDeniedForCurrentSurface("chat_hold"))
             try await ChatExecutionContext.$harnessChatId.withValue(UUID()) {
                 #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_send"))
+                #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_hold"))
                 // The carve-out is only for the two chat tools.
                 #expect(ToolRegistry.isDeniedForCurrentSurface("file_write"))
             }
@@ -354,7 +476,7 @@ struct ChatRelayToolsTests {
 
     @Test func bothToolsAreRegisteredBuiltIns() {
         let names = Set(ToolRegistry.makeBuiltInToolSet().builtIns.map(\.name))
-        #expect(names.isSuperset(of: ["chat_list", "chat_send"]))
+        #expect(names.isSuperset(of: ["chat_list", "chat_send", "chat_hold"]))
     }
 
     // MARK: - The global setting
@@ -392,10 +514,12 @@ struct ChatRelayToolsTests {
         await withSetting(false) {
             #expect(ChatSendTool().defaultPermissionPolicy == .ask)
             #expect(ChatListTool().defaultPermissionPolicy == .ask)
+            #expect(ChatHoldTool().defaultPermissionPolicy == .ask)
         }
         await withSetting(true) {
             #expect(ChatSendTool().defaultPermissionPolicy == .auto)
             #expect(ChatListTool().defaultPermissionPolicy == .auto)
+            #expect(ChatHoldTool().defaultPermissionPolicy == .auto)
         }
     }
 
@@ -412,9 +536,9 @@ struct ChatRelayToolsTests {
                     SystemPromptComposer.resolveTools(agentId: agent.id, executionMode: .none)
                         .map(\.function.name)
                 )
-                #expect(resolved.isDisjoint(with: ["chat_list", "chat_send"]))
+                #expect(resolved.isDisjoint(with: ["chat_list", "chat_send", "chat_hold"]))
                 let surface = HarnessToolSurface.names(agentId: agent.id, allowsConfigWrites: false)
-                #expect(surface.isDisjoint(with: ["chat_list", "chat_send"]))
+                #expect(surface.isDisjoint(with: ["chat_list", "chat_send", "chat_hold"]))
                 _ = await manager.delete(id: agent.id)
             }
         }
@@ -433,17 +557,17 @@ struct ChatRelayToolsTests {
                     SystemPromptComposer.resolveTools(agentId: agent.id, executionMode: .none)
                         .map(\.function.name)
                 )
-                #expect(resolved.isSuperset(of: ["chat_list", "chat_send"]))
+                #expect(resolved.isSuperset(of: ["chat_list", "chat_send", "chat_hold"]))
 
                 let surface = HarnessToolSurface.names(agentId: agent.id, allowsConfigWrites: false)
-                #expect(surface.isSuperset(of: ["chat_list", "chat_send"]))
+                #expect(surface.isSuperset(of: ["chat_list", "chat_send", "chat_hold"]))
 
                 // The default agent (the Orchestrator) gets them too.
                 let defaultSurface = HarnessToolSurface.names(
                     agentId: Agent.defaultId,
                     allowsConfigWrites: false
                 )
-                #expect(defaultSurface.isSuperset(of: ["chat_list", "chat_send"]))
+                #expect(defaultSurface.isSuperset(of: ["chat_list", "chat_send", "chat_hold"]))
 
                 // The bridge's per-token policy accepts them without a pick.
                 let grant = HarnessGrant(
@@ -454,13 +578,14 @@ struct ChatRelayToolsTests {
                     expiresAt: nil
                 )
                 #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_send"))
+                #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_hold"))
                 _ = await manager.delete(id: agent.id)
             }
         }
     }
 
     @Test func harnessFilterStillStripsOtherDeniedTools() {
-        let filtered = HarnessToolSurface.filtered(["chat_send", "file_write", "osaurus_inspect"])
+        let filtered = HarnessToolSurface.filtered(["chat_send", "chat_hold", "file_write", "osaurus_inspect"])
         #expect(filtered == ["osaurus_inspect"])
     }
 }

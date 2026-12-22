@@ -10,6 +10,8 @@ public enum ChatRelayError: Error, Equatable, Sendable {
 public enum ChatRelayFormatter {
     public static let maxBodyLength = 8000
     public static let maxTitleLength = 80
+    /// Longest note `chat_hold` passes on to the sender.
+    public static let maxHoldNoteLength = 500
 
     /// Trims whitespace/newlines; throws .emptyBody if empty, .bodyTooLong if
     /// the trimmed body has more than maxBodyLength Characters. Returns the trimmed body.
@@ -63,6 +65,16 @@ public enum ChatRelayFormatter {
         let m = message.id.uuidString.lowercased()
         let r = message.inReplyTo?.uuidString.lowercased()
 
+        switch message.notice {
+        case .working(let note):
+            let said = note.map { " Note: \($0)" } ?? ""
+            return "📨 \"\(t)\" is working on your message \(r ?? m) and will reply later.\(said) No reply needed."
+        case .holdExpired:
+            return "📨 \"\(t)\" did not reply to your message \(r ?? m) within 24 hours "
+                + "(automatic acknowledgement). No reply needed."
+        case nil:
+            break
+        }
         if message.isAutoAck {
             return "📨 \"\(t)\" received your message \(r ?? m) (automatic acknowledgement). No reply needed."
         }
@@ -82,7 +94,10 @@ public enum ChatRelayFormatter {
             message.body,
             "",
             "---",
-            "A reply is required. Answer with chat_send using to: \"\(f)\" and in_reply_to: \"\(m)\". If you have nothing to add, send a short acknowledgement.",
+            "A reply is required. Answer with chat_send using to: \"\(f)\" and in_reply_to: \"\(m)\". "
+                + "If you will answer later (for example after background work), call chat_hold with "
+                + "message_id: \"\(m)\" first, then reply when ready. "
+                + "If you have nothing to add, send a short acknowledgement.",
         ].joined(separator: "\n")
     }
 }

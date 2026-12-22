@@ -26,7 +26,11 @@ struct ChatRelayFormatterTests {
             "Hello there",
             "",
             "---",
-            "A reply is required. Answer with chat_send using to: \"11111111-1111-1111-1111-111111111111\" and in_reply_to: \"33333333-3333-3333-3333-333333333333\". If you have nothing to add, send a short acknowledgement.",
+            "A reply is required. Answer with chat_send using to: \"11111111-1111-1111-1111-111111111111\" "
+                + "and in_reply_to: \"33333333-3333-3333-3333-333333333333\". If you will answer later "
+                + "(for example after background work), call chat_hold with message_id: "
+                + "\"33333333-3333-3333-3333-333333333333\" first, then reply when ready. "
+                + "If you have nothing to add, send a short acknowledgement.",
         ].joined(separator: "\n")
         #expect(ChatRelayFormatter.render(m) == expected)
     }
@@ -125,5 +129,86 @@ struct ChatRelayFormatterTests {
         let data = try JSONEncoder().encode(m)
         let back = try JSONDecoder().decode(ChatRelayMessage.self, from: data)
         #expect(back == m)
+    }
+
+    @Test func rendersWorkingOnItNote() {
+        let m = ChatRelayMessage(
+            id: msgId,
+            fromChatId: fromId,
+            fromTitle: "Planner",
+            toChatId: toId,
+            body: "",
+            inReplyTo: replyToId,
+            notice: .working(note: "Waiting on the build.")
+        )
+        #expect(
+            ChatRelayFormatter.render(m)
+                == "📨 \"Planner\" is working on your message 44444444-4444-4444-4444-444444444444 "
+                + "and will reply later. Note: Waiting on the build. No reply needed."
+        )
+    }
+
+    @Test func rendersWorkingOnItNoteWithoutANote() {
+        let m = ChatRelayMessage(
+            id: msgId,
+            fromChatId: fromId,
+            fromTitle: "Planner",
+            toChatId: toId,
+            body: "",
+            inReplyTo: replyToId,
+            notice: .working(note: nil)
+        )
+        #expect(
+            ChatRelayFormatter.render(m)
+                == "📨 \"Planner\" is working on your message 44444444-4444-4444-4444-444444444444 "
+                + "and will reply later. No reply needed."
+        )
+    }
+
+    @Test func rendersHoldExpiredAcknowledgement() {
+        let m = ChatRelayMessage(
+            id: msgId,
+            fromChatId: fromId,
+            fromTitle: "Planner",
+            toChatId: toId,
+            body: "",
+            inReplyTo: replyToId,
+            isAutoAck: true,
+            notice: .holdExpired
+        )
+        #expect(
+            ChatRelayFormatter.render(m)
+                == "📨 \"Planner\" did not reply to your message 44444444-4444-4444-4444-444444444444 "
+                + "within 24 hours (automatic acknowledgement). No reply needed."
+        )
+    }
+
+    @Test func codableRoundTripWithHoldAndNotice() throws {
+        let held = ChatRelayMessage(
+            id: msgId,
+            fromChatId: fromId,
+            fromTitle: "A",
+            toChatId: toId,
+            body: "x",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            hold: ChatRelayHold(
+                heldAt: Date(timeIntervalSince1970: 1_700_000_100),
+                note: "soon",
+                deadline: Date(timeIntervalSince1970: 1_700_086_500)
+            )
+        )
+        let notice = ChatRelayMessage(
+            fromChatId: fromId,
+            fromTitle: "A",
+            toChatId: toId,
+            body: "",
+            inReplyTo: msgId,
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            notice: .working(note: nil)
+        )
+        for m in [held, notice] {
+            let back = try JSONDecoder().decode(ChatRelayMessage.self, from: JSONEncoder().encode(m))
+            #expect(back == m)
+        }
     }
 }
