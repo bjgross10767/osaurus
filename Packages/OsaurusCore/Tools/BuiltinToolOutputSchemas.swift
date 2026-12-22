@@ -120,6 +120,7 @@ enum BuiltinToolOutputSchemas {
             "to_chat_id": S.string("Id of the receiving chat."),
             "to_title": S.string("Title of the receiving chat."),
             "is_reply": S.boolean("The message was delivered as the reply to `in_reply_to`."),
+            "reply_needed": S.boolean("The receiver was asked to reply."),
             "regarding": S.string(
                 "Set when `in_reply_to` was given but this chat may not answer it: the message was sent as a "
                     + "new message about that one."

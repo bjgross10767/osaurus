@@ -20,7 +20,9 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
         + "chat nothing is sent; retry with the id. To answer a message sent to this chat, pass its id as "
         + "`in_reply_to` and send to the sender's id. Only the chat a message was sent to can reply to it, "
         + "once; any other send naming `in_reply_to` arrives as a new message about that one, which "
-        + "needs its own reply."
+        + "needs its own reply. Pass `reply_needed: false` for a message that needs no answer (a status "
+        + "update, a result): the other chat is told no reply is needed and no automatic "
+        + "acknowledgement comes back, though a reply it sends anyway still arrives."
 
     public let parameters: JSONValue? = .object([
         "type": .string("object"),
@@ -38,6 +40,13 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
                 "type": .string("string"),
                 "description": .string(
                     "Optional. The id of a message sent to this chat that you are answering."
+                ),
+            ]),
+            "reply_needed": .object([
+                "type": .string("boolean"),
+                "description": .string(
+                    "Optional. Default true. False: the other chat is told no reply is needed and no automatic "
+                        + "acknowledgement is sent; a reply it sends anyway still arrives."
                 ),
             ]),
         ]),
@@ -86,6 +95,19 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
                 )
             }
             inReplyTo = parsed
+        }
+        var replyNeeded = true
+        if let raw = args["reply_needed"], !(raw is NSNull) {
+            guard let value = raw as? Bool else {
+                return ToolEnvelope.failure(
+                    kind: .invalidArgs,
+                    message: "Argument `reply_needed` must be true or false.",
+                    field: "reply_needed",
+                    expected: "a boolean",
+                    tool: name
+                )
+            }
+            replyNeeded = value
         }
 
         // The sender comes from the execution context and nowhere else.
@@ -143,12 +165,21 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
                         fromTitle: senderTitle,
                         toChatId: target.id,
                         body: body,
-                        inReplyTo: inReplyTo
+                        inReplyTo: inReplyTo,
+                        replyNeeded: replyNeeded
                     )
-                    var note =
-                        sent.inReplyTo == nil
-                        ? "Delivered. A reply will arrive in this chat as a new turn; end your turn instead of waiting."
-                        : "Delivered as a reply. No answer is required."
+                    var note: String
+                    if sent.inReplyTo != nil {
+                        note = "Delivered as a reply. No answer is required."
+                    } else if sent.replyNeeded {
+                        note =
+                            "Delivered. A reply will arrive in this chat as a new turn; end your turn instead "
+                            + "of waiting."
+                    } else {
+                        note =
+                            "Delivered. No reply was asked for and no automatic acknowledgement will come; if "
+                            + "the other chat replies anyway, it arrives in this chat as a new turn."
+                    }
                     if let about = sent.regarding?.uuidString.lowercased() {
                         note =
                             "Delivered as a new message about \(about), not as a reply: only the chat that "
@@ -160,6 +191,7 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
                         "to_chat_id": target.id.uuidString.lowercased(),
                         "to_title": target.title,
                         "is_reply": sent.inReplyTo != nil,
+                        "reply_needed": sent.requiresReply,
                         "note": note,
                     ]
                     if let about = sent.regarding { result["regarding"] = about.uuidString.lowercased() }

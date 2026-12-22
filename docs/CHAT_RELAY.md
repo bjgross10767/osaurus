@@ -6,8 +6,18 @@ One chat can message another by name. Built-in tools do it: `chat_list` finds th
 
 1. The sender calls `chat_send`. The message becomes a new user turn in the target chat and wakes it. A chat that is busy gets the message when it is free. A closed chat is resumed in the background. Delivery reuses the host-continuation path that returns a finished background process to its chat (`Subagent/HostContinuationInbox.swift`), so it survives a relaunch.
 2. The text the receiver sees names the sender and tells it to answer with `chat_send` (`to` = the sender's chat id, `in_reply_to` = the message id), or to call `chat_hold` first when it will answer later.
-3. A reply is always expected for a new message. If the receiver's turn ends without one, and it did not hold the message, the service sends an automatic acknowledgement back. A bare acknowledgement is written into the sender's transcript without waking it. A reply with content wakes the sender.
+3. A reply is expected for a new message unless the sender passed `reply_needed: false` (see [No reply needed](#no-reply-needed)). If the receiver's turn ends without one, and it did not hold the message, the service sends an automatic acknowledgement back. A bare acknowledgement is written into the sender's transcript without waking it. A reply with content wakes the sender.
 4. A message sent with `in_reply_to` is a reply, and never asks for another reply, only when the sending chat is the one that message was sent to, it goes back to the message's sender, and the message is still waiting for a reply. Any other `chat_send` naming `in_reply_to` is delivered as a new message about that one (below).
+
+### No reply needed
+
+`chat_send` with `reply_needed: false` sends a message that asks for no answer, such as a status update or a finished result.
+
+- The receiver's wake text ends with `No reply needed. If you want to answer anyway, use chat_send with to: "F" and in_reply_to: "M".` instead of the reply request.
+- No automatic acknowledgement is sent at the receiver's turn end, so the sender is never woken or written to by one.
+- The receiver may still reply. Its `chat_send` with `in_reply_to` is delivered as an ordinary reply (wakes the sender, exempt from the loop guard) for as long as the message is open: until it is answered or pruned after 7 days.
+- The message itself is a new message: it wakes the receiver and counts toward the loop guard.
+- `chat_hold` on such a message is refused with a clear error and changes nothing: there is no acknowledgement to defer. The receiver can reply whenever it likes instead.
 
 ### Replies only from the receiver
 
@@ -35,8 +45,9 @@ Returns chats sorted by last activity, newest first. Each entry has `id` (lowerc
 | `to`          | yes | Chat title or chat id |
 | `message`     | yes | Message text, 1 to 8000 characters |
 | `in_reply_to` | no  | Id of a message sent to this chat that is being answered (see [Replies only from the receiver](#replies-only-from-the-receiver)) |
+| `reply_needed` | no | Default `true`. `false`: the receiver is told no reply is needed and no automatic acknowledgement is sent (see [No reply needed](#no-reply-needed)) |
 
-A title matches exactly after trimming, ignoring case. On success the result has `message_id`, `to_chat_id`, `to_title`, `is_reply` (whether it was delivered as the reply to `in_reply_to`), `regarding` (the referenced id, when `in_reply_to` was given but the send was not a reply) and a note on what happens next.
+A title matches exactly after trimming, ignoring case. On success the result has `message_id`, `to_chat_id`, `to_title`, `is_reply` (whether it was delivered as the reply to `in_reply_to`), `reply_needed` (whether the receiver was asked to reply), `regarding` (the referenced id, when `in_reply_to` was given but the send was not a reply) and a note on what happens next.
 
 | Situation | Result |
 | --------- | ------ |
@@ -54,7 +65,7 @@ A title matches exactly after trimming, ignoring case. On success the result has
 | `message_id` | yes | Id of a message another chat sent to this one that is still waiting for its reply |
 | `note`       | no  | Short note for the sender, up to 500 characters |
 
-Use it when the reply comes after the current turn ends, for example once background work finishes. It works only for a message that is waiting for a reply from the calling chat; anything else (an unknown id, a message already answered, a message sent to another chat, the caller's own message) is refused and nothing changes.
+Use it when the reply comes after the current turn ends, for example once background work finishes. It works only for a message that is waiting for a reply from the calling chat; anything else (an unknown id, a message already answered, a message sent to another chat, the caller's own message, a message sent with `reply_needed: false`) is refused and nothing changes.
 
 - The turn-end automatic acknowledgement is skipped for a held message.
 - The sender gets one note in its transcript, without being woken: `📨 "T" is working on your message R and will reply later. Note: <note> No reply needed.` (the `Note:` part only when a note was given).
@@ -121,7 +132,7 @@ A [project](PROJECTS.md) groups chats that share instructions, knowledge and mem
 
 At most 3 automatic exchanges (new messages in either direction) are allowed between the same two chats without a person typing in either of them. After that a new message between the pair is refused with a clear error until someone types in one of the chats.
 
-Replies are exempt. A `chat_send` whose `in_reply_to` names a message the target sent to the caller, and that is still waiting for the caller's reply, is never refused by the guard and does not count. A reply never asks for another reply, so answering what is owed cannot start a loop. A `chat_send` whose `in_reply_to` names anything else (an unknown id, a message already answered, a message sent to another chat) counts like a new message and can be refused; if allowed it is delivered as a new message about the referenced one, which needs its own reply.
+Replies are exempt. A `chat_send` whose `in_reply_to` names a message the target sent to the caller, and that is still open for the caller's reply (including one sent with `reply_needed: false`), is never refused by the guard and does not count. A reply never asks for another reply, so answering what is owed cannot start a loop. A `chat_send` whose `in_reply_to` names anything else (an unknown id, a message already answered, a message sent to another chat) counts like a new message and can be refused; if allowed it is delivered as a new message about the referenced one, which needs its own reply.
 
 ## Setting
 

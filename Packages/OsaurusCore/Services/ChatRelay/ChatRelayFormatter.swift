@@ -95,6 +95,17 @@ public enum ChatRelayFormatter {
             heading += regardsReceiversMessage ? " about your message \(about)" : " about message \(about)"
             heading += " (a new message, not the reply to it)"
         }
+        guard message.replyNeeded else {
+            return [
+                heading + ":",
+                "",
+                message.body,
+                "",
+                "---",
+                "No reply needed. If you want to answer anyway, use chat_send with to: \"\(f)\" and "
+                    + "in_reply_to: \"\(m)\".",
+            ].joined(separator: "\n")
+        }
         return [
             heading + ":",
             "",

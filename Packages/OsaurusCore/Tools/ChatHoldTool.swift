@@ -21,7 +21,8 @@ public final class ChatHoldTool: OsaurusTool, PermissionedTool, @unchecked Senda
         + "the sender gets an automatic acknowledgement when your turn ends. The sender is told you are "
         + "working on it, without being woken. Then answer with `chat_send` (`in_reply_to` = the message "
         + "id) when ready. If you have not replied within 24 hours, the sender gets an automatic "
-        + "acknowledgement. Holding again resets the 24 hours and replaces the note."
+        + "acknowledgement. Holding again resets the 24 hours and replaces the note. A message sent "
+        + "with no reply needed can't be held (there is nothing to defer); reply to it any time."
 
     public let parameters: JSONValue? = .object([
         "type": .string("object"),

@@ -20,7 +20,8 @@ public struct ChatRelayCreatedChat: Codable, Equatable, Sendable {
 /// chat to be idle, and the chats other chats created. Pure data;
 /// `ChatRelayEngine` changes it.
 public struct ChatRelayState: Codable, Equatable, Sendable {
-    /// New messages (`requiresReply`) whose receiver has not replied yet.
+    /// New messages (`acceptsReply`) whose receiver has not replied yet:
+    /// those that need a reply, and those that don't but may still get one.
     public var pendingReplies: [ChatRelayMessage]
     /// Pair key (`ChatRelayState.pairKey`) → automatic exchanges between
     /// the two chats since a human-typed turn in either.

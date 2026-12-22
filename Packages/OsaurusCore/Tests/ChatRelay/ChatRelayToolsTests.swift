@@ -20,6 +20,7 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
         let to: UUID
         let body: String
         let inReplyTo: UUID?
+        var replyNeeded = true
     }
 
     struct Held: Equatable {
@@ -48,10 +49,18 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
         fromTitle: String,
         toChatId: UUID,
         body: String,
-        inReplyTo: UUID?
+        inReplyTo: UUID?,
+        replyNeeded: Bool
     ) throws -> ChatRelayMessage {
         sent.append(
-            Sent(from: fromChatId, fromTitle: fromTitle, to: toChatId, body: body, inReplyTo: inReplyTo)
+            Sent(
+                from: fromChatId,
+                fromTitle: fromTitle,
+                to: toChatId,
+                body: body,
+                inReplyTo: inReplyTo,
+                replyNeeded: replyNeeded
+            )
         )
         let isReply = inReplyTo.map { answerable?.contains($0) ?? true } ?? false
         return ChatRelayMessage(
@@ -60,7 +69,8 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
             toChatId: toChatId,
             body: body,
             inReplyTo: isReply ? inReplyTo : nil,
-            regarding: isReply ? nil : inReplyTo
+            regarding: isReply ? nil : inReplyTo,
+            replyNeeded: replyNeeded
         )
     }
 
@@ -206,6 +216,7 @@ struct ChatRelayToolsTests {
                 #"{"to":"   ","message":"hi"}"#,
                 #"{"to":"Docs","message":""}"#,
                 #"{"to":"Docs","message":"hi","in_reply_to":"not-a-uuid"}"#,
+                #"{"to":"Docs","message":"hi","reply_needed":"no"}"#,
                 #"{"to":42,"message":"hi"}"#,
                 "not json",
             ] {
@@ -371,6 +382,31 @@ struct ChatRelayToolsTests {
         #expect(note.contains("reply will arrive"))
     }
 
+    @Test func sendWithNoReplyNeededPassesItOnAndSaysSo() async throws {
+        let docs = chat("Docs")
+        let backend = FakeRelayBackend([docs])
+        let tool = ChatSendTool(backend: backend)
+
+        let response = try await asNativeChat(UUID()) {
+            try object(
+                try await tool.execute(argumentsJSON: #"{"to":"Docs","message":"done","reply_needed":false}"#)
+            )
+        }
+        let result = try #require(response["result"] as? [String: Any])
+        #expect(result["reply_needed"] as? Bool == false)
+        #expect(result["is_reply"] as? Bool == false)
+        #expect((result["note"] as? String)?.contains("No reply was asked for") == true)
+        _ = try await asNativeChat(UUID()) {
+            try await tool.execute(argumentsJSON: #"{"to":"Docs","message":"q","reply_needed":null}"#)
+        }
+        #expect(backend.sent.map(\.replyNeeded) == [false, true])
+
+        let schema = try #require(ChatSendTool().parameters?.anyValue as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let replyNeeded = try #require(properties["reply_needed"] as? [String: Any])
+        #expect(replyNeeded["type"] as? String == "boolean")
+    }
+
     @Test func sendFailuresFromTheServiceAreReported() async throws {
         final class Failing: ChatRelayToolBackend {
             let target: ChatRelayChatInfo
@@ -382,7 +418,8 @@ struct ChatRelayToolsTests {
                 fromTitle: String,
                 toChatId: UUID,
                 body: String,
-                inReplyTo: UUID?
+                inReplyTo: UUID?,
+                replyNeeded: Bool
             ) throws -> ChatRelayMessage {
                 throw ChatRelaySendError.loopGuard(limit: 3)
             }

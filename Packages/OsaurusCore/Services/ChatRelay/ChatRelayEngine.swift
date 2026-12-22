@@ -59,6 +59,9 @@ public enum ChatRelaySendError: Error, Equatable, Sendable, LocalizedError {
 public enum ChatRelayHoldError: Error, Equatable, Sendable, LocalizedError {
     /// No message with this id is waiting for a reply from the calling chat.
     case notPending(UUID)
+    /// The message's sender said no reply is needed: there is nothing to
+    /// defer.
+    case noReplyNeeded(UUID)
     case noteTooLong(count: Int, limit: Int)
 
     public var errorDescription: String? {
@@ -67,6 +70,10 @@ public enum ChatRelayHoldError: Error, Equatable, Sendable, LocalizedError {
             return "Message \(id.uuidString.lowercased()) is not waiting for a reply from this chat. "
                 + "chat_hold only works for a message another chat sent here that has not been answered yet. "
                 + "Nothing was changed."
+        case .noReplyNeeded(let id):
+            return "Message \(id.uuidString.lowercased()) said no reply is needed, so there is nothing to hold "
+                + "and no automatic acknowledgement to defer. You can still reply with chat_send and "
+                + "in_reply_to whenever you like. Nothing was changed."
         case .noteTooLong(let count, let limit):
             return "The note is \(count) characters; the limit is \(limit). Nothing was changed."
         }
@@ -131,14 +138,18 @@ final class ChatRelayEngine {
     /// message, owed a reply and counted by the guard; one that names an
     /// `inReplyTo` it may not answer (for example a chat a person pasted the
     /// message into) is delivered as a new message about that one, and the
-    /// named message is left as it was. Returns the message delivered.
+    /// named message is left as it was. `replyNeeded` false (a new message
+    /// only): the receiver is told no reply is needed, and gets no automatic
+    /// acknowledgement, but a reply it sends anyway is still a reply.
+    /// Returns the message delivered.
     @discardableResult
     func send(
         fromChatId: UUID,
         fromTitle: String,
         toChatId: UUID,
         body: String,
-        inReplyTo: UUID?
+        inReplyTo: UUID?,
+        replyNeeded: Bool = true
     ) throws -> ChatRelayMessage {
         let validated: String
         do {
@@ -165,6 +176,7 @@ final class ChatRelayEngine {
             body: validated,
             inReplyTo: answered?.id,
             regarding: regarding,
+            replyNeeded: answered == nil ? replyNeeded : false,
             createdAt: now()
         )
         // "your message" only when the relay knows the receiver sent it.
@@ -181,7 +193,7 @@ final class ChatRelayEngine {
         } else {
             state.exchangeCounts[key] = count + 1
         }
-        if message.requiresReply {
+        if message.acceptsReply {
             state.pendingReplies.append(message)
         }
         persist(state)
@@ -226,6 +238,7 @@ final class ChatRelayEngine {
         }
         guard let index = state.pendingReplies.firstIndex(where: { $0.id == messageId && $0.toChatId == chatId })
         else { throw ChatRelayHoldError.notPending(messageId) }
+        guard state.pendingReplies[index].replyNeeded else { throw ChatRelayHoldError.noReplyNeeded(messageId) }
         let heldAt = now()
         let holdNote = trimmed.isEmpty ? nil : trimmed
         state.pendingReplies[index].hold = ChatRelayHold(
@@ -295,14 +308,17 @@ final class ChatRelayEngine {
     }
 
     /// `chatId` finished a turn. Each message it was sent, that is in its
-    /// transcript (`delivered`), that it did not answer and did not hold,
-    /// gets an automatic acknowledgement back to its sender, recorded without
-    /// waking it. Notes waiting for this chat to be idle are written now, and
+    /// transcript (`delivered`), that needs a reply, and that it did not
+    /// answer and did not hold, gets an automatic acknowledgement back to its
+    /// sender, recorded without waking it. A message that needs no reply
+    /// stays open for one until it is answered or pruned. Notes waiting for this chat to be idle are written now, and
     /// expired holds (any chat) are settled.
     func turnEnded(chatId: UUID, delivered: (ChatRelayMessage) -> Bool) {
         expireHolds()
         var changed = flushNotes(for: chatId)
-        let unanswered = state.pendingReplies.filter { $0.toChatId == chatId && $0.hold == nil && delivered($0) }
+        let unanswered = state.pendingReplies.filter {
+            $0.toChatId == chatId && $0.replyNeeded && $0.hold == nil && delivered($0)
+        }
         if !unanswered.isEmpty {
             changed = true
             let ids = Set(unanswered.map(\.id))

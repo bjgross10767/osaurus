@@ -45,12 +45,14 @@ protocol ChatRelayToolBackend {
     func chats() -> [ChatRelayChatInfo]
     /// The chat's current title, nil when unknown.
     func title(of chatId: UUID) -> String?
+    /// Delivers through the relay; `replyNeeded` false asks for no reply.
     func send(
         fromChatId: UUID,
         fromTitle: String,
         toChatId: UUID,
         body: String,
-        inReplyTo: UUID?
+        inReplyTo: UUID?,
+        replyNeeded: Bool
     ) throws -> ChatRelayMessage
     /// Defers the automatic acknowledgement of `messageId`, which must be
     /// waiting for a reply from `chatId`. Returns the held message.
@@ -118,14 +120,16 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
         fromTitle: String,
         toChatId: UUID,
         body: String,
-        inReplyTo: UUID?
+        inReplyTo: UUID?,
+        replyNeeded: Bool
     ) throws -> ChatRelayMessage {
         try ChatRelayService.shared.send(
             fromChatId: fromChatId,
             fromTitle: fromTitle,
             toChatId: toChatId,
             body: body,
-            inReplyTo: inReplyTo
+            inReplyTo: inReplyTo,
+            replyNeeded: replyNeeded
         )
     }
 

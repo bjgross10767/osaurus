@@ -226,7 +226,8 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
                         fromTitle: backend.title(of: callerId) ?? "Untitled chat",
                         toChatId: chatId,
                         body: messageRaw,
-                        inReplyTo: nil
+                        inReplyTo: nil,
+                        replyNeeded: true
                     )
                     result["message_id"] = sent.id.uuidString.lowercased()
                     result["note"] =

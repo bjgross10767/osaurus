@@ -61,14 +61,16 @@ final class ChatRelayService {
     /// doesn't. Set: a reply to that message, which needs none, when
     /// `fromChatId` is its receiver and it is still waiting for a reply;
     /// otherwise a new message about it (see `ChatRelayEngine.send`).
-    /// Throws `ChatRelaySendError`.
+    /// `replyNeeded` false: a new message that asks for no reply and gets no
+    /// automatic acknowledgement. Throws `ChatRelaySendError`.
     @discardableResult
     func send(
         fromChatId: UUID,
         fromTitle: String,
         toChatId: UUID,
         body: String,
-        inReplyTo: UUID?
+        inReplyTo: UUID?,
+        replyNeeded: Bool = true
     ) throws -> ChatRelayMessage {
         start()
         let message = try engine.send(
@@ -76,7 +78,8 @@ final class ChatRelayService {
             fromTitle: fromTitle,
             toChatId: toChatId,
             body: body,
-            inReplyTo: inReplyTo
+            inReplyTo: inReplyTo,
+            replyNeeded: replyNeeded
         )
         Self.log.info(
             "relayed \(message.id, privacy: .public) from \(fromChatId, privacy: .public) to \(toChatId, privacy: .public)"

@@ -39,6 +39,9 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
     /// Set on a new message that names another message without answering it
     /// (`chat_send` with an `in_reply_to` the sending chat may not answer).
     public let regarding: UUID?
+    /// False on a new message its sender said needs no reply: the receiver
+    /// may still answer it, but no automatic acknowledgement is sent.
+    public let replyNeeded: Bool
     public let isAutoAck: Bool
     public let createdAt: Date
     /// Set on a non-waking note that is not a plain acknowledgement.
@@ -54,6 +57,7 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         body: String,
         inReplyTo: UUID? = nil,
         regarding: UUID? = nil,
+        replyNeeded: Bool = true,
         isAutoAck: Bool = false,
         createdAt: Date = Date(),
         notice: ChatRelayNotice? = nil,
@@ -66,6 +70,7 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         self.body = body
         self.inReplyTo = inReplyTo
         self.regarding = regarding
+        self.replyNeeded = replyNeeded
         self.isAutoAck = isAutoAck
         self.createdAt = createdAt
         self.notice = notice
@@ -83,12 +88,17 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         body = try container.decode(String.self, forKey: .body)
         inReplyTo = try container.decodeIfPresent(UUID.self, forKey: .inReplyTo)
         regarding = try container.decodeIfPresent(UUID.self, forKey: .regarding)
+        replyNeeded = try container.decodeIfPresent(Bool.self, forKey: .replyNeeded) ?? true
         isAutoAck = try container.decode(Bool.self, forKey: .isAutoAck)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         notice = try container.decodeIfPresent(ChatRelayNotice.self, forKey: .notice)
         hold = try container.decodeIfPresent(ChatRelayHold.self, forKey: .hold)
     }
 
-    /// A new message needs a reply; a reply never does.
-    public var requiresReply: Bool { inReplyTo == nil }
+    /// A new message needs a reply unless its sender said none is needed; a
+    /// reply never does.
+    public var requiresReply: Bool { inReplyTo == nil && replyNeeded }
+
+    /// A new message can be answered, whether or not it needs a reply.
+    public var acceptsReply: Bool { inReplyTo == nil }
 }

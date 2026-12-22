@@ -58,6 +58,28 @@ struct ChatRelayFormatterTests {
         )
     }
 
+    @Test func rendersANewMessageThatNeedsNoReply() {
+        let m = ChatRelayMessage(
+            id: msgId,
+            fromChatId: fromId,
+            fromTitle: "Planner",
+            toChatId: toId,
+            body: "Build finished.",
+            replyNeeded: false
+        )
+        let expected = [
+            "📨 Message from \"Planner\" (chat id 11111111-1111-1111-1111-111111111111, message id 33333333-3333-3333-3333-333333333333):",
+            "",
+            "Build finished.",
+            "",
+            "---",
+            "No reply needed. If you want to answer anyway, use chat_send with to: "
+                + "\"11111111-1111-1111-1111-111111111111\" and in_reply_to: \"33333333-3333-3333-3333-333333333333\".",
+        ].joined(separator: "\n")
+        #expect(ChatRelayFormatter.render(m) == expected)
+        #expect(!m.requiresReply)
+    }
+
     @Test func rendersReplyWithContent() {
         let m = ChatRelayMessage(
             id: msgId,

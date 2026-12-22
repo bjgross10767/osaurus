@@ -258,6 +258,86 @@ struct ChatRelayServiceTests {
             """
         let message = try JSONDecoder().decode(ChatRelayMessage.self, from: Data(json.utf8))
         #expect(message.regarding == nil && message.inReplyTo == nil && message.hold == nil)
+        #expect(message.replyNeeded && message.requiresReply)
+    }
+
+    // MARK: - No reply needed
+
+    @Test("a message with no reply needed says so, gets no acknowledgement and does not wake the sender")
+    func noReplyNeededHasNoAutoAck() throws {
+        let sink = FakeSink()
+        let engine = makeEngine(sink)
+        let message = try engine.send(
+            fromChatId: a,
+            fromTitle: "A",
+            toChatId: b,
+            body: "build done",
+            inReplyTo: nil,
+            replyNeeded: false
+        )
+        #expect(!message.requiresReply && message.acceptsReply)
+        #expect(sink.woken.count == 1)
+        #expect(sink.woken[0].chatId == b)
+        #expect(sink.woken[0].text.contains("No reply needed."))
+        #expect(!sink.woken[0].text.contains("A reply is required"))
+        // It still counts as an automatic exchange.
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 1)
+
+        engine.turnEnded(chatId: b) { _ in true }
+        engine.turnEnded(chatId: b) { _ in true }
+        #expect(sink.recorded.isEmpty)
+        #expect(sink.woken.count == 1)
+        #expect(engine.state.unrecordedNotes.isEmpty)
+    }
+
+    @Test("a reply to a message with no reply needed is still delivered as a reply")
+    func optionalReplyIsDelivered() throws {
+        let sink = FakeSink()
+        sink.titles[b] = "Bee"
+        let engine = makeEngine(sink)
+        let message = try engine.send(
+            fromChatId: a,
+            fromTitle: "A",
+            toChatId: b,
+            body: "fyi",
+            inReplyTo: nil,
+            replyNeeded: false
+        )
+        // B's turn ends without replying; it answers on a later turn.
+        engine.turnEnded(chatId: b) { _ in true }
+        let reply = try engine.send(fromChatId: b, fromTitle: "Bee", toChatId: a, body: "thanks", inReplyTo: message.id)
+        #expect(reply.inReplyTo == message.id && reply.regarding == nil)
+        #expect(sink.woken.count == 2)
+        #expect(sink.woken[1].chatId == a)
+        #expect(sink.woken[1].text.hasPrefix("📨 Reply from \"Bee\""))
+        // A reply: no count, nothing left open, no acknowledgement either way.
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 1)
+        #expect(engine.state.pendingReplies.isEmpty)
+        engine.turnEnded(chatId: a) { _ in true }
+        #expect(sink.recorded.isEmpty)
+    }
+
+    @Test("holding a message with no reply needed is refused and changes nothing")
+    func holdOfANoReplyMessageIsRefused() throws {
+        let sink = FakeSink()
+        let engine = makeEngine(sink)
+        let message = try engine.send(
+            fromChatId: a,
+            fromTitle: "A",
+            toChatId: b,
+            body: "fyi",
+            inReplyTo: nil,
+            replyNeeded: false
+        )
+        let before = engine.state
+        #expect(throws: ChatRelayHoldError.noReplyNeeded(message.id)) {
+            try engine.hold(messageId: message.id, chatId: b, note: "later")
+        }
+        #expect(engine.state == before)
+        #expect(sink.recorded.isEmpty)
+        #expect(
+            ChatRelayHoldError.noReplyNeeded(message.id).localizedDescription.contains("no reply is needed")
+        )
     }
 
     // MARK: - chat_hold
