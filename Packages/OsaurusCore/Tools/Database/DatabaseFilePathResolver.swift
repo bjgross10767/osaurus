@@ -103,7 +103,7 @@ enum DatabaseFilePathResolver {
 
         if let root = await hostWorkingFolderRoot() {
             rootsChecked.append("host working folder `\(root.path)`")
-            if let url = try? FolderToolHelpers.resolvePath(path, rootPath: root) {
+            if let url = try? FolderToolHelpers.resolvePath(path, rootPath: root, intent: .write) {
                 candidates.append((url, .hostFolder))
             }
         }
@@ -132,6 +132,18 @@ enum DatabaseFilePathResolver {
                     message:
                         "Path `\(path)` is outside every checked root "
                         + "(\(rootsChecked.joined(separator: "; "))).",
+                    field: "path",
+                    tool: tool,
+                    retryable: false
+                )
+            )
+        }
+
+        if HookFileGuard.isProtected(url) {
+            return .failed(
+                envelope: ToolEnvelope.failure(
+                    kind: .rejected,
+                    message: HookFileProtectedError.message,
                     field: "path",
                     tool: tool,
                     retryable: false

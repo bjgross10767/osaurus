@@ -32,7 +32,7 @@ The file is local to this Mac and is edited by hand:
 
 - It is plain JSON, never synced to other devices, and not part of the encrypted backup export (which only carries `.osec` files).
 - `osaurus_config` cannot change it: hooks are not one of its sections.
-- Agents' file tools cannot reach it unless you pick `~/.osaurus` (or a folder above it) as a working folder. Don't.
+- No agent can write it, even when `~/.osaurus` or a folder above it is the working folder. Every agent write path (`file_write`, `file_edit`, `file_copy` destinations, redaction, database exports) refuses the file and every folder above it, after resolving `..`, symlinks and letter case, with "hooks.json can only be edited by you, outside Osaurus." `shell_run` refuses a command that names the file, the config folder or the data folder, and its Seatbelt profile denies writing, deleting or renaming the file and the folders above it at the kernel level, so a path built at run time is refused too. Reading the file stays allowed.
 - Osaurus re-reads it whenever it changes on disk, so you don't need to restart.
 
 A broken entry (bad JSON type, unknown event, unsupported field) is skipped with a warning in the settings pane; the rest of the file still loads.
