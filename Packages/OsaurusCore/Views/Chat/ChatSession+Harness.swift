@@ -63,6 +63,7 @@ extension ChatSession {
         var lastNotice: String?
         var openDialogs: [String: ClarifyPromptState] = [:]
         var textFollowsTool = false
+        var sawContextUsage = false
 
         func noteOutput(_ text: String) {
             let now = Date()
@@ -150,6 +151,10 @@ extension ChatSession {
                     if outputTokens > 0 { turn.generationTokenCount = outputTokens }
                     if tokensPerSecond.isFinite, tokensPerSecond > 0 { authoritativeRate = tokensPerSecond }
                     if let stopReason { turn.terminalStopReason = stopReason }
+                case .contextUsage(let usage):
+                    // Live in memory while the turn runs; written once below.
+                    sawContextUsage = true
+                    HarnessContextUsageStore.shared.update(chatId: chatId, reading: usage, persist: false)
                 case .turnCompleted, .turnFailed:
                     // The session ends the stream for these.
                     break
@@ -162,6 +167,8 @@ extension ChatSession {
                 failHarnessTurn(error, on: turn)
             }
         }
+
+        if sawContextUsage { HarnessContextUsageStore.shared.flush() }
 
         // Nothing waits for an Osaurus tool call once the turn is over
         // (Stop, a failure, or a harness that exited mid-call).

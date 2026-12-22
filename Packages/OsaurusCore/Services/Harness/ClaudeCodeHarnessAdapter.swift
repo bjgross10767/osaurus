@@ -335,6 +335,8 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                         outputTokens: outputTokens, tokensPerSecond: tokensPerSecond, stopReason: stopReason,
                         promptTokens: promptTokens))
                 turnEnded = true
+            case .contextUsage(let usage):
+                events.append(.contextUsage(usage))
             case .rateLimit(let status, let utilization, _):
                 guard status != "allowed" else { continue }
                 let percent = Int((utilization * 100).rounded())

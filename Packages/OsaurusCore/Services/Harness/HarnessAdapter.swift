@@ -26,6 +26,8 @@ public enum HarnessEvent: Sendable, Equatable {
     case dialog(HarnessDialogRequest)
     /// `promptTokens` is nil when the harness doesn't report it.
     case stats(outputTokens: Int, tokensPerSecond: Double, stopReason: String?, promptTokens: Int? = nil)
+    /// How full the harness's own context is, as it reports it.
+    case contextUsage(HarnessContextUsage)
     case turnCompleted
     case turnFailed(HarnessError)
 }

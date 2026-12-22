@@ -13,7 +13,9 @@
 //    {"type":"system","subtype":"status", ...}        "requesting", ...
 //    {"type":"rate_limit_event","rate_limit_info":{...}}
 //    {"type":"stream_event","event":{ <raw Anthropic SSE event> }}
-//    {"type":"assistant","message":{...}}             COMPLETE message — ignored
+//    {"type":"assistant","message":{...}}             COMPLETE message; only its
+//                                                     `usage` is read (context size)
+//    {"type":"system","subtype":"compact_boundary", ...}
 //    {"type":"user","message":{"content":[{"type":"tool_result",...}]}}
 //    {"type":"result","subtype":"success", ...}       final usage + stop reason
 //    {"type":"control_request","request_id":..., "request":{"subtype":...}}
@@ -50,6 +52,10 @@ public enum ClaudeCodeStreamEvent: Sendable, Equatable {
     /// Terminal usage frame. `promptTokens` is the turn's input, cached
     /// reads included, summed over its API calls.
     case stats(outputTokens: Int, tokensPerSecond: Double, stopReason: String?, promptTokens: Int? = nil)
+    /// How full Claude Code's own context is: from each new main-loop API
+    /// call's `usage`, and again at `result` once `modelUsage` names the
+    /// context window.
+    case contextUsage(HarnessContextUsage)
     /// Subscription rate-limit notice. Surfaced verbatim rather than retried.
     case rateLimit(status: String, utilization: Double, resetsAt: Date?)
     /// The CLI reported it is out of usage credits and dropped fast mode.
@@ -71,6 +77,15 @@ public struct ClaudeCodeStreamDecoder: Sendable {
     private var lastStopReason: String?
     /// Session id from the `init` frame; diagnostics only.
     private(set) public var sessionId: String?
+    /// Model id from the `init` frame.
+    private var initModel: String?
+    /// The newest main-loop API call's usage, and the message id it came
+    /// from (parallel tool calls repeat one message with identical usage).
+    private var lastContext: HarnessContextUsage?
+    private var lastContextMessageId: String?
+    /// The window `modelUsage` reported for the main model on an earlier
+    /// `result` of this process.
+    private var reportedWindow: Int?
 
     public init() {}
 
@@ -106,14 +121,24 @@ public struct ClaudeCodeStreamDecoder: Sendable {
             return [.controlRequest(requestId: requestId, subtype: subtype)]
 
         case "system":
-            if (root["subtype"] as? String) == "init", let id = root["session_id"] as? String {
-                sessionId = id
+            switch root["subtype"] as? String {
+            case "init":
+                if let id = root["session_id"] as? String { sessionId = id }
+                if let model = root["model"] as? String, !model.isEmpty { initModel = model }
+            case "compact_boundary":
+                return decodeCompactBoundary(root)
+            default:
+                break
             }
             if ClaudeCodeFastMode.isOutOfCreditsNotification(root) { return [.fastModeUnavailable] }
             return []
 
         // `assistant` is the assembled duplicate of the deltas we already
-        // emitted. Dropping it is load-bearing, not an omission.
+        // emitted. Its text is dropped (load-bearing, not an omission); only
+        // its `usage` is read.
+        case "assistant":
+            return decodeAssistantUsage(root)
+
         default:
             return []
         }
@@ -270,6 +295,8 @@ public struct ClaudeCodeStreamDecoder: Sendable {
                 promptTokens: promptParts.isEmpty ? nil : promptParts.reduce(0, +))
         )
 
+        events.append(contentsOf: resultContextUsage(root))
+
         if (root["is_error"] as? Bool) == true {
             let detail =
                 (root["result"] as? String)
@@ -280,6 +307,115 @@ public struct ClaudeCodeStreamDecoder: Sendable {
         }
 
         return events
+    }
+
+    // MARK: - context usage
+
+    /// Per-step usage on a main-loop `assistant` message is accurate for
+    /// input and cache tokens (Claude Code docs, "Track cost and usage").
+    /// Subagent messages carry `parent_tool_use_id` and have their own
+    /// context, so they are skipped.
+    private mutating func decodeAssistantUsage(_ root: [String: Any]) -> [ClaudeCodeStreamEvent] {
+        if let parent = root["parent_tool_use_id"] as? String, !parent.isEmpty { return [] }
+        guard let message = root["message"] as? [String: Any],
+            let usage = message["usage"] as? [String: Any]
+        else { return [] }
+        let input = Self.int(usage["input_tokens"])
+        let cacheRead = Self.int(usage["cache_read_input_tokens"])
+        let cacheCreation = Self.int(usage["cache_creation_input_tokens"])
+        guard input != nil || cacheRead != nil || cacheCreation != nil else { return [] }
+
+        let messageId = message["id"] as? String
+        let model = (message["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? initModel
+        var reading = HarnessContextUsage(
+            usedTokens: (input ?? 0) + (cacheRead ?? 0) + (cacheCreation ?? 0),
+            inputTokens: input ?? 0,
+            cacheReadTokens: cacheRead ?? 0,
+            cacheCreationTokens: cacheCreation ?? 0,
+            model: model
+        )
+        applyWindow(to: &reading)
+        if let messageId, messageId == lastContextMessageId, reading == lastContext { return [] }
+        lastContextMessageId = messageId
+        lastContext = reading
+        return [.contextUsage(reading)]
+    }
+
+    /// After a compaction the old size is gone. When the boundary reports
+    /// the compacted size, show it; otherwise the next call's usage will.
+    private mutating func decodeCompactBoundary(_ root: [String: Any]) -> [ClaudeCodeStreamEvent] {
+        let metadata = (root["compact_metadata"] ?? root["compactMetadata"]) as? [String: Any]
+        guard let post = Self.int(metadata?["post_tokens"] ?? metadata?["postTokens"]) else { return [] }
+        var reading = HarnessContextUsage(usedTokens: post, model: lastContext?.model ?? initModel)
+        applyWindow(to: &reading)
+        lastContext = reading
+        lastContextMessageId = nil
+        return [.contextUsage(reading)]
+    }
+
+    /// The `result` frame's `modelUsage` carries each model's
+    /// `contextWindow`; pick the main model's and re-emit the turn's last
+    /// reading with it. `result.usage` itself is summed over the turn's
+    /// calls, so it is never a context size.
+    private mutating func resultContextUsage(_ root: [String: Any]) -> [ClaudeCodeStreamEvent] {
+        if let window = Self.contextWindow(
+            modelUsage: root["modelUsage"] as? [String: Any],
+            preferring: [lastContext?.model, initModel]
+        ) {
+            reportedWindow = window
+        }
+        guard var reading = lastContext else { return [] }
+        applyWindow(to: &reading)
+        lastContext = reading
+        return [.contextUsage(reading)]
+    }
+
+    private func applyWindow(to reading: inout HarnessContextUsage) {
+        if let reportedWindow {
+            reading.contextWindow = reportedWindow
+            reading.windowIsEstimated = false
+        } else if let estimate = HarnessContextUsage.estimatedContextWindow(model: reading.model) {
+            reading.contextWindow = estimate
+            reading.windowIsEstimated = true
+        } else {
+            reading.contextWindow = nil
+            reading.windowIsEstimated = false
+        }
+    }
+
+    /// The main model's `contextWindow` from `modelUsage`: an exact key
+    /// match first, then a key that differs only by a variant suffix, then
+    /// the only entry when there is just one.
+    static func contextWindow(modelUsage: [String: Any]?, preferring models: [String?]) -> Int? {
+        guard let modelUsage, !modelUsage.isEmpty else { return nil }
+        func window(_ key: String) -> Int? {
+            guard let value = int((modelUsage[key] as? [String: Any])?["contextWindow"]), value > 0 else {
+                return nil
+            }
+            return value
+        }
+        let wanted = models.compactMap { $0?.lowercased() }.filter { !$0.isEmpty }
+        for model in wanted {
+            if let key = modelUsage.keys.first(where: { $0.lowercased() == model }), let value = window(key) {
+                return value
+            }
+        }
+        for model in wanted {
+            if let key = modelUsage.keys.first(where: {
+                let lowered = $0.lowercased()
+                return lowered.hasPrefix(model) || model.hasPrefix(lowered)
+            }), let value = window(key) {
+                return value
+            }
+        }
+        if modelUsage.count == 1, let key = modelUsage.keys.first { return window(key) }
+        return nil
+    }
+
+    private static func int(_ value: Any?) -> Int? {
+        if let value = value as? Int { return value }
+        if let value = value as? Double, value.isFinite { return Int(value) }
+        return nil
     }
 
     // MARK: - rate limit
