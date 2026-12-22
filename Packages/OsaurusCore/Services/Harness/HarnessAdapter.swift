@@ -110,6 +110,9 @@ struct HarnessLaunchContext: Sendable {
     /// The Default agent's teammate routing note, appended once its Osaurus
     /// tools attach.
     var teammateRoutingNote: String?
+    /// The chat's Claude Code fast mode (`/fast`). Part of the fingerprint:
+    /// a non-interactive session reads it only at launch.
+    var fastMode = false
 
     struct Fingerprint: Hashable {
         let runtime: HarnessRuntime
@@ -120,6 +123,7 @@ struct HarnessLaunchContext: Sendable {
         let serverReachable: Bool
         let osaurusToolNames: Set<String>
         let teammateRoutingNote: String?
+        let fastMode: Bool
     }
 
     /// The Architect keeps its fixed persona and tool surface on every
@@ -135,7 +139,8 @@ struct HarnessLaunchContext: Sendable {
             claudeCode: claudeCode,
             serverReachable: serverReachable,
             osaurusToolNames: osaurusToolNames,
-            teammateRoutingNote: teammateRoutingNote
+            teammateRoutingNote: teammateRoutingNote,
+            fastMode: fastMode
         )
     }
 }

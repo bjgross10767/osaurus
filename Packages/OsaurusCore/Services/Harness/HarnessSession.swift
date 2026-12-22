@@ -68,6 +68,17 @@ actor HarnessSession {
         stale = true
     }
 
+    /// Stop the process now when no turn is running, so the next send
+    /// relaunches (resuming the conversation) with new launch settings. A
+    /// busy session keeps going; its next send relaunches on the changed
+    /// fingerprint instead. Returns true when a process was stopped.
+    @discardableResult
+    func endProcessIfIdle(grace: TimeInterval = 5) async -> Bool {
+        guard turn == nil, let process, process.isRunning else { return false }
+        await shutdownProcess(grace: grace)
+        return true
+    }
+
     // MARK: - Turns
 
     /// Send the newest user message. Throws for launch failures; failures
@@ -386,6 +397,13 @@ actor HarnessSessionManager {
 
     func markStale(chatId: UUID) async {
         await sessions[chatId]?.markStale()
+    }
+
+    /// See `HarnessSession.endProcessIfIdle`.
+    @discardableResult
+    func endProcessIfIdle(chatId: UUID) async -> Bool {
+        guard let session = sessions[chatId] else { return false }
+        return await session.endProcessIfIdle()
     }
 
     func close(chatId: UUID) async {

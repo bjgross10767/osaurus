@@ -198,6 +198,23 @@ struct ClaudeCodeHarnessAdapter: HarnessAdapter {
             agentId: context.agentId,
             workingDirectory: context.workingDirectory
         )
+        if context.fastMode {
+            // Non-interactive sessions take fast mode only from `--settings`
+            // at start; merged so a runtime's own settings are kept.
+            let merge = ClaudeCodeFastMode.mergingSettings(into: arguments)
+            arguments = merge.arguments
+            if let json = merge.privateSettingsJSON {
+                let url = try HarnessScratch.writePrivateFile(
+                    named: "settings-\(UUID().uuidString).json",
+                    contents: json,
+                    in: privateDirectory
+                )
+                temporaryFiles.append(url)
+                arguments = arguments.map {
+                    $0.replacingOccurrences(of: ClaudeCodeFastMode.pathPlaceholder, with: url.path)
+                }
+            }
+        }
 
         var environment = runtime.environment
         if environment["MCP_TOOL_TIMEOUT"] == nil {

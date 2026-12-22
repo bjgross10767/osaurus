@@ -3132,6 +3132,10 @@ final class ChatSession: ObservableObject {
     }
 
     func sendCurrent(directUserSend: Bool = false) {
+        if handleClaudeCodeFastModeCommand(input, attachments: pendingAttachments) {
+            input = ""
+            return
+        }
         do { try nextTurnOverrides.validate(); turnParametersError = nil }
         catch { turnParametersError = error.localizedDescription; return }
         // A normal UI send can arrive before SwiftUI has redrawn the composer
@@ -3317,6 +3321,11 @@ final class ChatSession: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasContent = !trimmed.isEmpty || !attachments.isEmpty
         guard hasContent else { return }
+        // `/fast` applies now, even mid-reply; it is never queued as a turn.
+        if handleClaudeCodeFastModeCommand(trimmed, attachments: attachments) {
+            input = ""
+            return
+        }
         do { try nextTurnOverrides.validate(); turnParametersError = nil }
         catch { turnParametersError = error.localizedDescription; return }
         if let replaced = queuedSend {
@@ -7640,6 +7649,13 @@ final class ChatSession: ObservableObject {
         // risk overwriting the stored turns on save.
         guard !isHydratingTranscript else {
             restoreTurnsRollbackAfterAbortedRegeneration()
+            return
+        }
+        // `/fast` in a Claude Code chat is a local setting, never a turn.
+        // Host continuations (relay and inbox deliveries) never toggle it.
+        if hasContent, taskIntent != .hostContinuation,
+            handleClaudeCodeFastModeCommand(trimmed, attachments: attachments)
+        {
             return
         }
         // A turn from anyone but the host: results kept for this chat may
