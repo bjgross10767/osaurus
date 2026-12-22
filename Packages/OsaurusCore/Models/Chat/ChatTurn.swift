@@ -693,6 +693,14 @@ final class ChatTurn: ObservableObject, Identifiable {
             geminiThoughtSignature: call.geminiThoughtSignature)
         remoteToolUnobservedResults.removeValue(forKey: callId)
         remoteToolResults[callId] = result
+        // A sub-loop the call ran (Computer Use) keeps its step log on the
+        // row after the live feed's grace tail ends, as in a native chat.
+        if toolCallLogs[callId] == nil,
+            let log = SubagentFeedRegistry.shared.feed(for: callId)?.finishedRunLog()
+        {
+            toolCallLogs[callId] = log
+            SubagentRunLogArchive.shared.store(log, for: callId)
+        }
         remoteToolActivityTick &+= 1
     }
 

@@ -28,7 +28,7 @@ struct HarnessGrant: Sendable, Equatable {
     /// separately by `HarnessGrantStore.agentPolicyAllows`.
     func permitsTool(_ name: String) -> Bool {
         if HarnessGrantStore.deniedToolNames.contains(name)
-            || HarnessGrantStore.builtInLoopToolNames.contains(name)
+            || HarnessGrantStore.refusedLoopToolNames.contains(name)
         {
             return false
         }
@@ -83,11 +83,28 @@ final class HarnessGrantStore: @unchecked Sendable {
     static let architectOnlyToolNames: Set<String> = [HarnessClarifyBridge.toolName]
 
     /// Tools that run their own Osaurus sub-loop on the agent's built-in
-    /// model. A harness agent has no such model, so these are refused with
-    /// `HarnessError.unsupportedPath` instead of running on defaults.
+    /// model. A harness agent has no such model.
     static let builtInLoopToolNames: Set<String> = [
         ComputerUseTool.toolName, BrowserUseTool.toolName,
     ]
+
+    /// Of those, the ones a harness agent may still call when the tool's own
+    /// model is set (`HarnessComputerUse`), never on the harness's model.
+    static let ownModelLoopToolNames: Set<String> = [ComputerUseTool.toolName]
+
+    /// Always refused with `HarnessError.unsupportedPath`.
+    static let refusedLoopToolNames: Set<String> = builtInLoopToolNames.subtracting(ownModelLoopToolNames)
+
+    /// The refusal for a sub-loop tool under `grant`, or nil when it may run.
+    @MainActor
+    static func loopToolRefusal(_ grant: HarnessGrant, toolName: String) -> String? {
+        guard builtInLoopToolNames.contains(toolName) else { return nil }
+        if toolName == ComputerUseTool.toolName {
+            return HarnessComputerUse.callRefusal(grant: grant)?.message
+        }
+        return AgentManager.shared.harnessUnsupportedError(for: grant.agentId)?.localizedDescription
+            ?? "Tool '\(toolName)' runs Osaurus's own agent loop and can't be called with an agent token."
+    }
 
     /// The Architect's fixed surface on any harness: its draft tools, the
     /// read-only `osaurus_inspect`, and `clarify`. Never widened by the
@@ -179,6 +196,9 @@ final class HarnessGrantStore: @unchecked Sendable {
     @MainActor
     static func agentPolicyAllows(_ grant: HarnessGrant, toolName: String) -> Bool {
         guard grant.permitsTool(toolName) else { return false }
+        if toolName == ComputerUseTool.toolName, HarnessComputerUse.availabilityRefusal(agentId: grant.agentId) != nil {
+            return false
+        }
         guard grant.allowedToolNames == nil else { return true }
         let manager = AgentManager.shared
         guard manager.effectiveCapabilities(for: grant.agentId).toolsEnabled else { return false }

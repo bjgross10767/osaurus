@@ -15570,14 +15570,16 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                         tool: toolName,
                         retryable: false
                     )
-                } else if let bridgeGrant, HarnessGrantStore.builtInLoopToolNames.contains(toolName) {
-                    let refusal = await MainActor.run {
-                        AgentManager.shared.harnessUnsupportedError(for: bridgeGrant.agentId)
-                    }
+                } else if let bridgeGrant,
+                    let refusal = await MainActor.run(body: {
+                        HarnessGrantStore.loopToolRefusal(bridgeGrant, toolName: toolName)
+                    })
+                {
+                    // Browser Use never runs for a harness agent; Computer
+                    // Use runs on its own model, from a chat open here.
                     result = ToolEnvelope.failure(
                         kind: .unavailable,
-                        message: refusal?.localizedDescription
-                            ?? "Tool '\(toolName)' runs Osaurus's own agent loop and can't be called with an agent token.",
+                        message: refusal,
                         tool: toolName,
                         retryable: false
                     )
