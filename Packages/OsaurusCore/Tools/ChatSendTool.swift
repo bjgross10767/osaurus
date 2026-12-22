@@ -2,7 +2,7 @@
 //  ChatSendTool.swift
 //  osaurus
 //
-//  `chat_send` — message another chat by title or id. The message wakes the
+//  `chat_send`: message another chat by title or id. The message wakes the
 //  other chat as a new turn and a reply is expected. The sender is always the
 //  calling chat as bound in the execution context; no argument can set it.
 //

@@ -28,6 +28,13 @@ private final class FakeSink: ChatRelayDeliverySink {
     func title(of chatId: UUID) -> String? { titles[chatId] }
 }
 
+/// A clock the test moves by hand.
+@MainActor
+private final class RelayTestClock {
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
+    func advance(_ seconds: TimeInterval) { now = now.addingTimeInterval(seconds) }
+}
+
 @MainActor
 @Suite("Chat relay service")
 struct ChatRelayServiceTests {
@@ -38,9 +45,11 @@ struct ChatRelayServiceTests {
     private func makeEngine(
         _ sink: FakeSink,
         state: ChatRelayState = ChatRelayState(),
-        saved: ((ChatRelayState) -> Void)? = nil
+        saved: ((ChatRelayState) -> Void)? = nil,
+        clock: RelayTestClock? = nil
     ) -> ChatRelayEngine {
-        ChatRelayEngine(state: state, sink: sink, persist: { saved?($0) })
+        guard let clock else { return ChatRelayEngine(state: state, sink: sink, persist: { saved?($0) }) }
+        return ChatRelayEngine(state: state, sink: sink, persist: { saved?($0) }, now: { clock.now })
     }
 
     @Test("sending to your own chat is refused and delivers nothing")
@@ -98,13 +107,13 @@ struct ChatRelayServiceTests {
         #expect(engine.state == ChatRelayState())
     }
 
-    @Test("the loop guard trips on the 4th automatic exchange and resets after a human turn")
+    @Test("the loop guard trips on the 4th new message and resets after a human turn")
     func loopGuard() throws {
         let sink = FakeSink()
         let engine = makeEngine(sink)
-        let first = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "1", inReplyTo: nil)
-        let second = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "2", inReplyTo: first.id)
-        try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "3", inReplyTo: second.id)
+        try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "1", inReplyTo: nil)
+        try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "2", inReplyTo: nil)
+        try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "3", inReplyTo: nil)
         #expect(throws: ChatRelaySendError.loopGuard(limit: 3)) {
             try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "4", inReplyTo: nil)
         }
@@ -117,6 +126,295 @@ struct ChatRelayServiceTests {
         #expect(sink.woken.count == 5)
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 1)
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(c, a)] == 1)
+    }
+
+    @Test("a reply to a pending message goes through after 3 new messages (live round 2, T3)")
+    func replyAfterThreeNewMessagesIsAllowed() throws {
+        let sink = FakeSink()
+        let engine = makeEngine(sink)
+        let first = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "1", inReplyTo: nil)
+        try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "2", inReplyTo: nil)
+        try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "3", inReplyTo: nil)
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 3)
+
+        let reply = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "done", inReplyTo: first.id)
+        #expect(sink.woken.count == 4)
+        #expect(sink.woken[3].text == ChatRelayFormatter.render(reply))
+        #expect(!engine.state.pendingReplies.contains { $0.id == first.id })
+        // The reply did not count.
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 3)
+    }
+
+    @Test("a reply to a pending message does not count toward the guard")
+    func replyDoesNotCount() throws {
+        let sink = FakeSink()
+        let engine = makeEngine(sink)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "1", inReplyTo: nil)
+        try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "ok", inReplyTo: message.id)
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 1)
+    }
+
+    @Test("in_reply_to naming no pending message counts and can be refused")
+    func inReplyToIsNoGuardBypass() throws {
+        let sink = FakeSink()
+        let engine = makeEngine(sink)
+        let first = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "1", inReplyTo: nil)
+        // Unknown id: counts, and is still delivered as a reply.
+        let unknown = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "x", inReplyTo: UUID())
+        #expect(!unknown.requiresReply)
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 2)
+        // Wrong direction: A citing its own message to B is not answering anything owed.
+        try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "y", inReplyTo: first.id)
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 3)
+        #expect(engine.state.pendingReplies.map { $0.id } == [first.id])
+        // Limit reached: a non-pending in_reply_to is refused like any new message.
+        #expect(throws: ChatRelaySendError.loopGuard(limit: 3)) {
+            try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "z", inReplyTo: UUID())
+        }
+        // The real reply still goes through, and an already-answered id is refused after it.
+        try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "done", inReplyTo: first.id)
+        #expect(throws: ChatRelaySendError.loopGuard(limit: 3)) {
+            try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "again", inReplyTo: first.id)
+        }
+    }
+
+    @Test("a reply from another chat does not settle or bypass for a different pair")
+    func replyFromWrongPair() throws {
+        let sink = FakeSink()
+        let engine = makeEngine(sink)
+        let toB = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "1", inReplyTo: nil)
+        try engine.send(fromChatId: c, fromTitle: "C", toChatId: a, body: "re", inReplyTo: toB.id)
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(c, a)] == 1)
+        #expect(engine.state.pendingReplies.map { $0.id }.contains(toB.id))
+    }
+
+    // MARK: - chat_hold
+
+    @Test("a hold suppresses the turn-end acknowledgement and records one non-waking working note")
+    func holdSuppressesAutoAck() throws {
+        let sink = FakeSink()
+        sink.titles[b] = "Bee"
+        let clock = RelayTestClock()
+        let engine = makeEngine(sink, clock: clock)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
+
+        let held = try engine.hold(messageId: message.id, chatId: b, note: "  building  ")
+        #expect(held.hold?.note == "building")
+        #expect(held.hold?.deadline == clock.now.addingTimeInterval(24 * 3600))
+        #expect(sink.recorded.count == 1)
+        #expect(sink.recorded[0].chatId == a)
+        #expect(
+            sink.recorded[0].text
+                == "📨 \"Bee\" is working on your message \(message.id.uuidString.lowercased()) "
+                + "and will reply later. Note: building No reply needed."
+        )
+
+        engine.turnEnded(chatId: b) { _ in true }
+        engine.turnEnded(chatId: b) { _ in true }
+        #expect(sink.recorded.count == 1)
+        #expect(sink.woken.count == 1)
+        #expect(engine.state.pendingReplies.first?.id == message.id)
+    }
+
+    @Test("a hold is refused for a message not pending from the caller")
+    func holdRefusedWhenNotPending() throws {
+        let sink = FakeSink()
+        let engine = makeEngine(sink)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
+        // The sender can't hold its own message, nor can a third chat.
+        #expect(throws: ChatRelayHoldError.notPending(message.id)) {
+            try engine.hold(messageId: message.id, chatId: a, note: nil)
+        }
+        #expect(throws: ChatRelayHoldError.notPending(message.id)) {
+            try engine.hold(messageId: message.id, chatId: c, note: nil)
+        }
+        let unknown = UUID()
+        #expect(throws: ChatRelayHoldError.notPending(unknown)) {
+            try engine.hold(messageId: unknown, chatId: b, note: nil)
+        }
+        // Already answered.
+        try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "ok", inReplyTo: message.id)
+        #expect(throws: ChatRelayHoldError.notPending(message.id)) {
+            try engine.hold(messageId: message.id, chatId: b, note: nil)
+        }
+        #expect(sink.recorded.isEmpty)
+    }
+
+    @Test("a hold note over 500 characters is refused")
+    func holdNoteTooLong() throws {
+        let sink = FakeSink()
+        let engine = makeEngine(sink)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
+        #expect(throws: ChatRelayHoldError.noteTooLong(count: 501, limit: 500)) {
+            try engine.hold(messageId: message.id, chatId: b, note: String(repeating: "n", count: 501))
+        }
+        #expect(engine.state.pendingReplies.first?.hold == nil)
+        #expect(sink.recorded.isEmpty)
+    }
+
+    @Test("a held message with no reply is acknowledged once after 24 hours")
+    func holdExpires() throws {
+        let sink = FakeSink()
+        sink.titles[b] = "Bee"
+        let clock = RelayTestClock()
+        let engine = makeEngine(sink, clock: clock)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
+        try engine.hold(messageId: message.id, chatId: b, note: nil)
+        #expect(sink.recorded.count == 1)
+
+        clock.advance(24 * 3600 - 1)
+        engine.expireHolds()
+        engine.turnEnded(chatId: c) { _ in true }
+        #expect(sink.recorded.count == 1)
+
+        clock.advance(1)
+        engine.expireHolds()
+        #expect(sink.recorded.count == 2)
+        #expect(sink.recorded[1].chatId == a)
+        #expect(
+            sink.recorded[1].text
+                == "📨 \"Bee\" did not reply to your message \(message.id.uuidString.lowercased()) "
+                + "within 24 hours (automatic acknowledgement). No reply needed."
+        )
+        #expect(engine.state.pendingReplies.isEmpty)
+
+        engine.expireHolds()
+        engine.turnEnded(chatId: b) { _ in true }
+        #expect(sink.recorded.count == 2)
+        #expect(sink.woken.count == 1)
+    }
+
+    @Test("an expired hold is settled at any chat's turn end")
+    func holdExpiresAtTurnEnd() throws {
+        let sink = FakeSink()
+        let clock = RelayTestClock()
+        let engine = makeEngine(sink, clock: clock)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
+        try engine.hold(messageId: message.id, chatId: b, note: nil)
+        clock.advance(25 * 3600)
+        engine.turnEnded(chatId: c) { _ in false }
+        #expect(sink.recorded.count == 2)
+        #expect(engine.state.pendingReplies.isEmpty)
+    }
+
+    @Test("the real reply after a hold clears it, with no later acknowledgement")
+    func replyAfterHold() throws {
+        let sink = FakeSink()
+        let clock = RelayTestClock()
+        let engine = makeEngine(sink, clock: clock)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
+        try engine.hold(messageId: message.id, chatId: b, note: nil)
+        engine.turnEnded(chatId: b) { _ in true }
+
+        let reply = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "done", inReplyTo: message.id)
+        #expect(sink.woken.count == 2)
+        #expect(sink.woken[1].text == ChatRelayFormatter.render(reply))
+        #expect(engine.state.pendingReplies.isEmpty)
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 1)
+
+        clock.advance(48 * 3600)
+        engine.expireHolds()
+        engine.turnEnded(chatId: b) { _ in true }
+        #expect(sink.recorded.count == 1)
+    }
+
+    @Test("holding twice refreshes the deadline and the note")
+    func doubleHoldRefreshes() throws {
+        let sink = FakeSink()
+        let clock = RelayTestClock()
+        let engine = makeEngine(sink, clock: clock)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
+        try engine.hold(messageId: message.id, chatId: b, note: "first")
+        clock.advance(20 * 3600)
+        let again = try engine.hold(messageId: message.id, chatId: b, note: "second")
+        #expect(again.hold?.note == "second")
+        #expect(again.hold?.deadline == clock.now.addingTimeInterval(24 * 3600))
+        #expect(engine.state.pendingReplies.first?.hold == again.hold)
+
+        // Past the first deadline, before the second: still held.
+        clock.advance(10 * 3600)
+        engine.expireHolds()
+        #expect(engine.state.pendingReplies.count == 1)
+        clock.advance(14 * 3600)
+        engine.expireHolds()
+        #expect(engine.state.pendingReplies.isEmpty)
+    }
+
+    @Test("a working note for a busy sender waits for its turn end")
+    func workingNoteWaitsForBusySender() throws {
+        let sink = FakeSink()
+        sink.busy = [a]
+        let engine = makeEngine(sink)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
+        try engine.hold(messageId: message.id, chatId: b, note: nil)
+        #expect(engine.state.unrecordedNotes.count == 1)
+        sink.busy = []
+        engine.turnEnded(chatId: a) { _ in false }
+        #expect(sink.recorded.count == 1)
+        #expect(sink.recorded[0].text.contains("is working on your message"))
+    }
+
+    @Test("a held message outlives the 7-day prune until its deadline")
+    func heldMessageIsNotPruned() throws {
+        let sink = FakeSink()
+        let clock = RelayTestClock()
+        let old = clock.now.addingTimeInterval(-ChatRelayEngine.maxAge - 60)
+        let held = ChatRelayMessage(
+            fromChatId: a,
+            fromTitle: "A",
+            toChatId: b,
+            body: "x",
+            createdAt: old,
+            hold: ChatRelayHold(heldAt: clock.now, note: nil, deadline: clock.now.addingTimeInterval(3600))
+        )
+        let engine = makeEngine(sink, state: ChatRelayState(pendingReplies: [held]), clock: clock)
+        engine.prune()
+        #expect(engine.state.pendingReplies == [held])
+    }
+
+    @Test("state saved before holds existed still loads")
+    func oldStateWithoutHoldFieldsDecodes() throws {
+        let json = """
+            {"pendingReplies":[{"id":"33333333-3333-3333-3333-333333333333",\
+            "fromChatId":"AAAAAAAA-0000-0000-0000-000000000001","fromTitle":"A",\
+            "toChatId":"BBBBBBBB-0000-0000-0000-000000000002","body":"hi","isAutoAck":false,\
+            "createdAt":700000000}],\
+            "exchangeCounts":{"x|y":2},"unrecordedNotes":[]}
+            """
+        let state = try JSONDecoder().decode(ChatRelayState.self, from: Data(json.utf8))
+        #expect(state.pendingReplies.count == 1)
+        #expect(state.pendingReplies[0].hold == nil)
+        #expect(state.pendingReplies[0].notice == nil)
+        #expect(state.exchangeCounts["x|y"] == 2)
+
+        // And a file on disk in that shape loads through the store.
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chat-relay-old-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(json.utf8).write(to: url)
+        #expect(ChatRelayStore.load(from: url) == state)
+    }
+
+    @Test("hold state survives a save and reload")
+    func holdPersists() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chat-relay-hold-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("chat-relay.json")
+        let sink = FakeSink()
+        let clock = RelayTestClock()
+        let engine = makeEngine(sink, saved: { ChatRelayStore.save($0, to: url) }, clock: clock)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
+        try engine.hold(messageId: message.id, chatId: b, note: "later")
+        ChatRelayStore.flushSync(timeout: 5)
+
+        let loaded = ChatRelayStore.load(from: url)
+        #expect(loaded == engine.state)
+        #expect(loaded.pendingReplies.first?.hold?.note == "later")
+        let sink2 = FakeSink()
+        let relaunched = makeEngine(sink2, state: loaded, clock: clock)
+        relaunched.turnEnded(chatId: b) { _ in true }
+        #expect(sink2.recorded.isEmpty)
     }
 
     @Test("a turn end without a reply sends one automatic acknowledgement, recorded without waking")

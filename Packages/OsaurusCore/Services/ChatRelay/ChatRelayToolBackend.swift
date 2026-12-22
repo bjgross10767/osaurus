@@ -29,6 +29,9 @@ protocol ChatRelayToolBackend {
         body: String,
         inReplyTo: UUID?
     ) throws -> ChatRelayMessage
+    /// Defers the automatic acknowledgement of `messageId`, which must be
+    /// waiting for a reply from `chatId`. Returns the held message.
+    func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage
 }
 
 @MainActor
@@ -77,6 +80,10 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
             inReplyTo: inReplyTo
         )
     }
+
+    func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage {
+        try ChatRelayService.shared.hold(messageId: messageId, chatId: chatId, note: note)
+    }
 }
 
 /// The calling chat, taken only from the execution context. Nothing a model
@@ -93,7 +100,8 @@ enum ChatRelayCaller {
     }
 
     static let noChatContextMessage =
-        "chat_list and chat_send only work from inside a chat. This call has no chat context, so nothing was done."
+        "The chat tools (chat_list, chat_send and the rest) only work from inside a chat. "
+        + "This call has no chat context, so nothing was done."
 }
 
 enum ChatRelayDateFormat {

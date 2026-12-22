@@ -520,7 +520,7 @@ public final class ToolRegistry: ObservableObject {
     /// never reachable from an external surface (a verified harness bridge
     /// call is the one carve-out).
     nonisolated private static var chatRelayTools: [OsaurusTool] {
-        [ChatListTool(), ChatSendTool()]
+        [ChatListTool(), ChatSendTool(), ChatHoldTool()]
     }
 
     /// Register built-in tools that are always available.
@@ -746,7 +746,7 @@ public final class ToolRegistry: ObservableObject {
         // Chat-to-chat messaging acts as the calling chat, which an external
         // surface has none of. A verified harness bridge call is the one
         // exception (`ChatRelayPolicy.isVerifiedHarnessCall`).
-        ChatListTool.toolName, ChatSendTool.toolName,
+        ChatListTool.toolName, ChatSendTool.toolName, ChatHoldTool.toolName,
         // Writes long-term memory that every later chat is primed with; an
         // unauthenticated loopback caller must not be able to plant facts.
         "remember",
@@ -3931,7 +3931,7 @@ public final class ToolRegistry: ObservableObject {
         // Few chats ask for a phone call.
         CallUserTool.toolName, ArrangeCallbackTool.toolName,
         // Opt-in unless the chat relay setting gives them to every agent.
-        ChatListTool.toolName, ChatSendTool.toolName,
+        ChatListTool.toolName, ChatSendTool.toolName, ChatHoldTool.toolName,
     ]
 
     /// Built-in tools deferred behind `capabilities` in a code-only working

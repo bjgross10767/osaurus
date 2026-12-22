@@ -55,6 +55,24 @@ public enum ChatRelaySendError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
+/// Why `hold` changed nothing.
+public enum ChatRelayHoldError: Error, Equatable, Sendable, LocalizedError {
+    /// No message with this id is waiting for a reply from the calling chat.
+    case notPending(UUID)
+    case noteTooLong(count: Int, limit: Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notPending(let id):
+            return "Message \(id.uuidString.lowercased()) is not waiting for a reply from this chat. "
+                + "chat_hold only works for a message another chat sent here that has not been answered yet. "
+                + "Nothing was changed."
+        case .noteTooLong(let count, let limit):
+            return "The note is \(count) characters; the limit is \(limit). Nothing was changed."
+        }
+    }
+}
+
 /// The relay's decisions, with no UI: the loop guard, which messages are
 /// owed a reply, and what happens when a chat's turn ends. Every change is
 /// handed to `persist`; deliveries go to the injected sink.
@@ -63,8 +81,11 @@ final class ChatRelayEngine {
     /// Automatic exchanges (waking messages, either direction) allowed
     /// between two chats with no human-typed turn in either.
     static let maxAutomaticExchanges = 3
-    /// Pending replies and unrecorded notes older than this are dropped.
+    /// Pending replies and unrecorded notes older than this are dropped
+    /// (a held message is settled by its hold deadline instead).
     static let maxAge: TimeInterval = 7 * 24 * 3600
+    /// How long `chat_hold` defers the automatic acknowledgement.
+    static let holdDuration: TimeInterval = 24 * 3600
 
     private(set) var state: ChatRelayState
     private let sink: ChatRelayDeliverySink
@@ -87,7 +108,9 @@ final class ChatRelayEngine {
 
     /// Validates and delivers a message that wakes `toChatId`. A new message
     /// (`inReplyTo` nil) is owed a reply; a reply settles the message it
-    /// answers. Returns the message delivered.
+    /// answers. A reply to a message `toChatId` sent here and is still owed
+    /// an answer is exempt from the loop guard; any other send counts, even
+    /// one that names an `inReplyTo`. Returns the message delivered.
     @discardableResult
     func send(
         fromChatId: UUID,
@@ -105,7 +128,15 @@ final class ChatRelayEngine {
         guard fromChatId != toChatId else { throw ChatRelaySendError.isSender }
         let key = ChatRelayState.pairKey(fromChatId, toChatId)
         let count = state.exchangeCounts[key] ?? 0
-        guard count < Self.maxAutomaticExchanges else {
+        // A reply never asks for another, so answering what is owed can't
+        // start a loop.
+        let answersPending =
+            inReplyTo.map { answered in
+                state.pendingReplies.contains {
+                    $0.id == answered && $0.toChatId == fromChatId && $0.fromChatId == toChatId
+                }
+            } ?? false
+        guard answersPending || count < Self.maxAutomaticExchanges else {
             throw ChatRelaySendError.loopGuard(limit: Self.maxAutomaticExchanges)
         }
         let message = ChatRelayMessage(
@@ -119,8 +150,8 @@ final class ChatRelayEngine {
         guard sink.wake(chatId: toChatId, text: ChatRelayFormatter.render(message)) else {
             throw ChatRelaySendError.notDelivered
         }
-        state.exchangeCounts[key] = count + 1
-        if let answered = inReplyTo {
+        if !answersPending { state.exchangeCounts[key] = count + 1 }
+        if answersPending, let answered = inReplyTo {
             state.pendingReplies.removeAll {
                 $0.id == answered && $0.toChatId == fromChatId && $0.fromChatId == toChatId
             }
@@ -130,6 +161,77 @@ final class ChatRelayEngine {
         }
         persist(state)
         return message
+    }
+
+    // MARK: - Holding
+
+    /// `chatId` promises to answer `messageId` later. The message must be
+    /// waiting for a reply from `chatId`. Its turn-end acknowledgement is
+    /// deferred until `holdDuration` from now (holding again refreshes the
+    /// deadline and note), and the sender gets a non-waking note saying a
+    /// reply is coming. Returns the held message.
+    @discardableResult
+    func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage {
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard trimmed.count <= ChatRelayFormatter.maxHoldNoteLength else {
+            throw ChatRelayHoldError.noteTooLong(count: trimmed.count, limit: ChatRelayFormatter.maxHoldNoteLength)
+        }
+        guard let index = state.pendingReplies.firstIndex(where: { $0.id == messageId && $0.toChatId == chatId })
+        else { throw ChatRelayHoldError.notPending(messageId) }
+        let heldAt = now()
+        let holdNote = trimmed.isEmpty ? nil : trimmed
+        state.pendingReplies[index].hold = ChatRelayHold(
+            heldAt: heldAt,
+            note: holdNote,
+            deadline: heldAt.addingTimeInterval(Self.holdDuration)
+        )
+        let held = state.pendingReplies[index]
+        recordNote(
+            ChatRelayMessage(
+                fromChatId: chatId,
+                fromTitle: sink.title(of: chatId) ?? "",
+                toChatId: held.fromChatId,
+                body: "",
+                inReplyTo: held.id,
+                createdAt: heldAt,
+                notice: .working(note: holdNote)
+            )
+        )
+        persist(state)
+        return held
+    }
+
+    /// Held messages past their deadline get the automatic acknowledgement
+    /// they were spared at turn end, worded for the missed hold.
+    func expireHolds() {
+        let current = now()
+        let expired = state.pendingReplies.filter { ($0.hold?.deadline).map { $0 <= current } ?? false }
+        guard !expired.isEmpty else { return }
+        let ids = Set(expired.map(\.id))
+        state.pendingReplies.removeAll { ids.contains($0.id) }
+        for message in expired {
+            recordNote(
+                ChatRelayMessage(
+                    fromChatId: message.toChatId,
+                    fromTitle: sink.title(of: message.toChatId) ?? "",
+                    toChatId: message.fromChatId,
+                    body: "",
+                    inReplyTo: message.id,
+                    isAutoAck: true,
+                    createdAt: current,
+                    notice: .holdExpired
+                )
+            )
+        }
+        persist(state)
+    }
+
+    /// Writes `note` into its chat without waking it, or keeps it for the
+    /// chat's next turn end when the chat is busy.
+    private func recordNote(_ note: ChatRelayMessage) {
+        if sink.record(chatId: note.toChatId, text: ChatRelayFormatter.render(note)) == .busy {
+            state.unrecordedNotes.append(note)
+        }
     }
 
     // MARK: - Turns
@@ -145,12 +247,14 @@ final class ChatRelayEngine {
     }
 
     /// `chatId` finished a turn. Each message it was sent, that is in its
-    /// transcript (`delivered`) and that it did not answer, gets an automatic
-    /// acknowledgement back to its sender, recorded without waking it. Notes
-    /// waiting for this chat to be idle are written now.
+    /// transcript (`delivered`), that it did not answer and did not hold,
+    /// gets an automatic acknowledgement back to its sender, recorded without
+    /// waking it. Notes waiting for this chat to be idle are written now, and
+    /// expired holds (any chat) are settled.
     func turnEnded(chatId: UUID, delivered: (ChatRelayMessage) -> Bool) {
+        expireHolds()
         var changed = flushNotes(for: chatId)
-        let unanswered = state.pendingReplies.filter { $0.toChatId == chatId && delivered($0) }
+        let unanswered = state.pendingReplies.filter { $0.toChatId == chatId && $0.hold == nil && delivered($0) }
         if !unanswered.isEmpty {
             changed = true
             let ids = Set(unanswered.map(\.id))
@@ -166,9 +270,7 @@ final class ChatRelayEngine {
                     isAutoAck: true,
                     createdAt: now()
                 )
-                if sink.record(chatId: ack.toChatId, text: ChatRelayFormatter.render(ack)) == .busy {
-                    state.unrecordedNotes.append(ack)
-                }
+                recordNote(ack)
             }
         }
         if changed { persist(state) }
@@ -196,11 +298,11 @@ final class ChatRelayEngine {
         return changed
     }
 
-    /// Drops pending replies and notes older than `maxAge`.
+    /// Drops unheld pending replies and notes older than `maxAge`.
     func prune() {
         let cutoff = now().addingTimeInterval(-Self.maxAge)
         let before = state
-        state.pendingReplies.removeAll { $0.createdAt < cutoff }
+        state.pendingReplies.removeAll { $0.hold == nil && $0.createdAt < cutoff }
         state.unrecordedNotes.removeAll { $0.createdAt < cutoff }
         if state != before { persist(state) }
     }

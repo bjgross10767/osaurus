@@ -2,7 +2,7 @@
 
 import Foundation
 
-/// Global switches for the chat relay (`chat_list` / `chat_send`).
+/// Global switches for the chat relay (`chat_list`, `chat_send`, `chat_hold`).
 public struct ChatRelayConfiguration: Codable, Equatable, Sendable {
     /// "Chat relay: let every agent message other chats". Off (the upstream
     /// default): the two tools behave like any opt-in built-in, so only an
@@ -103,9 +103,10 @@ public final class ChatRelayConfigurationStore: @unchecked Sendable {
 enum ChatRelayPolicy {
     static let listToolName = "chat_list"
     static let sendToolName = "chat_send"
-    static let toolNames: Set<String> = [listToolName, sendToolName]
+    static let holdToolName = "chat_hold"
+    static let toolNames: Set<String> = [listToolName, sendToolName, holdToolName]
 
-    /// True when every agent gets both tools with no approval prompt.
+    /// True when every agent gets the chat tools with no approval prompt.
     static var allAgentsEnabled: Bool { ChatRelayConfigurationStore.shared.allAgentsEnabled }
 
     /// A harness token's chat (`ChatExecutionContext.harnessChatId`) is
