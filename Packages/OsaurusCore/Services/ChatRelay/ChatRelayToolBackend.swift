@@ -16,6 +16,16 @@ struct ChatRelayChatInfo: Sendable, Equatable {
     var isArchived: Bool = false
     /// The chat that started this one with `chat_create`, if one did.
     var createdBy: UUID? = nil
+    /// The project the chat belongs to, if any.
+    var projectId: UUID? = nil
+    /// That project's name, when the project still exists.
+    var projectName: String? = nil
+}
+
+/// A project the chat tools can name.
+struct ChatRelayProjectInfo: Sendable, Equatable {
+    let id: UUID
+    let name: String
 }
 
 /// An agent `chat_create` can start a chat with.
@@ -51,8 +61,15 @@ protocol ChatRelayToolBackend {
     func agents() -> [ChatRelayAgentInfo]
     /// The agent of an existing chat, nil when unknown.
     func agentId(ofChat chatId: UUID) -> UUID?
-    /// Starts a new, empty chat. Throws `ChatRelayCreateError`.
-    func createChat(createdBy: UUID, agentId: UUID, title: String?, open: Bool) throws -> UUID
+    /// Starts a new, empty chat, in `projectId` when given (stamped before
+    /// its first turn). Throws `ChatRelayCreateError`.
+    func createChat(createdBy: UUID, agentId: UUID, title: String?, projectId: UUID?, open: Bool) throws -> UUID
+    /// Every project the tools can name.
+    func projects() -> [ChatRelayProjectInfo]
+    /// Makes a new project with the name (no instructions, knowledge or folder).
+    func createProject(name: String) -> ChatRelayProjectInfo
+    /// Puts the chat in the project, or takes it out of its project when nil.
+    func setProject(chatId: UUID, projectId: UUID?)
 }
 
 @MainActor
@@ -85,7 +102,9 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
                     isOpen: isOpen,
                     isHarnessAgent: AgentManager.shared.effectiveHarness(for: agentId) != nil,
                     isArchived: session.archived,
-                    createdBy: ChatRelayService.shared.creator(of: session.id)
+                    createdBy: ChatRelayService.shared.creator(of: session.id),
+                    projectId: session.projectId,
+                    projectName: ProjectManager.shared.project(for: session.projectId)?.name
                 )
             }
     }
@@ -137,8 +156,27 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
         ChatRelayLiveSink.agentId(of: chatId)
     }
 
-    func createChat(createdBy: UUID, agentId: UUID, title: String?, open: Bool) throws -> UUID {
-        try ChatRelayService.shared.createChat(createdBy: createdBy, agentId: agentId, title: title, open: open)
+    func createChat(createdBy: UUID, agentId: UUID, title: String?, projectId: UUID?, open: Bool) throws -> UUID {
+        try ChatRelayService.shared.createChat(
+            createdBy: createdBy,
+            agentId: agentId,
+            title: title,
+            projectId: projectId,
+            open: open
+        )
+    }
+
+    func projects() -> [ChatRelayProjectInfo] {
+        ProjectManager.shared.projects.map { ChatRelayProjectInfo(id: $0.id, name: $0.name) }
+    }
+
+    func createProject(name: String) -> ChatRelayProjectInfo {
+        let project = ProjectManager.shared.create(name: name)
+        return ChatRelayProjectInfo(id: project.id, name: project.name)
+    }
+
+    func setProject(chatId: UUID, projectId: UUID?) {
+        ChatSessionsManager.shared.setProject(id: chatId, projectId: projectId)
     }
 }
 

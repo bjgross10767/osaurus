@@ -178,8 +178,15 @@ final class ChatSessionsManager: ObservableObject {
 
     /// Create a new session and return its ID. A `title` other than the
     /// default "New Chat" is kept: the auto-titler only replaces the default.
+    /// A `projectId` is stamped before the first turn, the way the sidebar
+    /// project group's New Chat does.
     @discardableResult
-    func createNew(selectedModel: String? = nil, agentId: UUID? = nil, title: String = "New Chat") -> UUID {
+    func createNew(
+        selectedModel: String? = nil,
+        agentId: UUID? = nil,
+        title: String = "New Chat",
+        projectId: UUID? = nil
+    ) -> UUID {
         let session = ChatSessionData(
             id: UUID(),
             title: title,
@@ -187,7 +194,8 @@ final class ChatSessionsManager: ObservableObject {
             updatedAt: Date(),
             selectedModel: selectedModel,
             turns: [],
-            agentId: agentId
+            agentId: agentId,
+            projectId: projectId
         )
         // Async write is safe for a brand-new session: `turns` is genuinely
         // empty (nothing to delete) and the in-memory upsert keeps the

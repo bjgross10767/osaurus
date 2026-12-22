@@ -23,7 +23,9 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
         + "it (kept; otherwise it is titled automatically after its first turn). Give `message` to start "
         + "it working: the message is delivered as with `chat_send`, and the reply comes back to this "
         + "chat as a new turn, so end your turn instead of waiting. Without `message` the chat is "
-        + "created empty and idle. At most 10 chats per hour from one chat."
+        + "created empty and idle. Give `project` (a project name or id) to put the chat in that project "
+        + "before its first turn; an unknown name is refused unless `create_project: true`, which makes "
+        + "the project. At most 10 chats per hour from one chat."
 
     public let parameters: JSONValue? = .object([
         "type": .string("object"),
@@ -46,6 +48,18 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
             "open": .object([
                 "type": .string("boolean"),
                 "description": .string("Optional. Open the new chat in a window. Default false (background)."),
+            ]),
+            "project": .object([
+                "type": .string("string"),
+                "description": .string(
+                    "Optional. Project name (exact, ignoring case) or id to put the new chat in."
+                ),
+            ]),
+            "create_project": .object([
+                "type": .string("boolean"),
+                "description": .string(
+                    "Optional. With `project`: create the project when no project has that name. Default false."
+                ),
             ]),
         ]),
     ])
@@ -114,6 +128,24 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
             open = value
         }
 
+        let projectReq = optionalString(args, "project", expected: "a project name or id", tool: name)
+        guard case .value(let projectRaw) = projectReq else { return projectReq.failureEnvelope ?? "" }
+        let projectAddress = projectRaw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if projectRaw != nil, projectAddress.isEmpty {
+            return ToolEnvelope.failure(
+                kind: .invalidArgs,
+                message: "Argument `project` must not be empty; leave it out for no project. No chat was created.",
+                field: "project",
+                expected: "a project name or id",
+                tool: name
+            )
+        }
+        let createFlag = ChatRelayProjectResolver.createFlag(args, tool: name)
+        guard case .success(let createProject) = createFlag else {
+            if case .failure(let failure) = createFlag { return failure.envelope }
+            return ""
+        }
+
         // The creating chat comes from the execution context and nowhere else.
         guard let callerId = ChatRelayCaller.chatId() else {
             return ToolEnvelope.failure(
@@ -137,12 +169,31 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
             case .refused(let envelope):
                 return envelope
             }
+            // Refuse an unknown or ambiguous project before anything exists.
+            var project: ChatRelayProjectInfo?
+            if !projectAddress.isEmpty {
+                switch ChatRelayProjectResolver.outcome(
+                    for: projectAddress,
+                    among: backend.projects(),
+                    createMissing: createProject,
+                    nothingDone: "No chat was created.",
+                    tool: tool
+                ) {
+                case .existing(let found):
+                    project = found
+                case .create(let name):
+                    project = backend.createProject(name: name)
+                case .refused(let envelope):
+                    return envelope
+                }
+            }
             let chatId: UUID
             do {
                 chatId = try backend.createChat(
                     createdBy: callerId,
                     agentId: agent.id,
                     title: customTitle,
+                    projectId: project?.id,
                     open: open
                 )
             } catch let error as ChatRelayCreateError {
@@ -164,6 +215,10 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
                 "agent_name": agent.name,
                 "opened": open,
             ]
+            if let project {
+                result["project_id"] = project.id.uuidString.lowercased()
+                result["project_name"] = project.name
+            }
             if let messageRaw {
                 do {
                     let sent = try backend.send(

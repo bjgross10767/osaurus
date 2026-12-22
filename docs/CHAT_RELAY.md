@@ -1,6 +1,6 @@
 # Chat relay
 
-One chat can message another by name. Built-in tools do it: `chat_list` finds the chats, `chat_send` delivers a message, `chat_hold` lets a receiver promise a reply it will send later, `chat_archive` / `chat_unarchive` archive and restore chats, and `chat_create` starts a new chat. They work from native Osaurus chats and from harness chats (Claude Code and other [Agent Runtimes](HARNESS_RUNTIMES.md)).
+One chat can message another by name. Built-in tools do it: `chat_list` finds the chats, `chat_send` delivers a message, `chat_hold` lets a receiver promise a reply it will send later, `chat_archive` / `chat_unarchive` archive and restore chats, `chat_create` starts a new chat, and `chat_set_project` puts chats in [projects](PROJECTS.md). They work from native Osaurus chats and from harness chats (Claude Code and other [Agent Runtimes](HARNESS_RUNTIMES.md)).
 
 ## What happens to a message
 
@@ -18,8 +18,9 @@ One chat can message another by name. Built-in tools do it: `chat_list` finds th
 | `query`  | no | Case-insensitive substring filter on the chat title |
 | `limit`  | no | Most chats to return. Default 25, maximum 100 |
 | `archived` | no | `exclude` (default) lists active chats, `only` archived chats, `include` both |
+| `project`  | no | Only chats in this project (name or id; see [Projects](#projects)) |
 
-Returns chats sorted by last activity, newest first. Each entry has `id` (lowercase UUID), `title`, `last_active` (ISO 8601), `is_open` (open in a window or held by a live session), `is_harness_agent`, `archived`, and `created_by` (the chat that started it with `chat_create`) when set. The caller's own chat is left out. The result also carries `total_matching` and `truncated`.
+Returns chats sorted by last activity, newest first. Each entry has `id` (lowercase UUID), `title`, `last_active` (ISO 8601), `is_open` (open in a window or held by a live session), `is_harness_agent`, `archived`, `created_by` (the chat that started it with `chat_create`) when set, and `project` (the project's name) when the chat is in one. The caller's own chat is left out. The result also carries `total_matching` and `truncated`.
 
 ### `chat_send`
 
@@ -81,14 +82,34 @@ Titles resolve the same way as for `chat_send`: exact after trimming, ignoring c
 | `agent`   | no | Agent name or id. Default: the calling chat's own agent (the Default agent when unknown) |
 | `title`   | no | Title, up to 200 characters. Kept: the automatic title only replaces the default "New Chat" |
 | `message` | no | First message, 1 to 8000 characters |
+| `project` | no | Project name or id to put the chat in (see [Projects](#projects)) |
+| `create_project` | no | With `project`: create the project when no project has that name. Default `false` |
 | `open`    | no | `true` opens the chat in a new window. Default `false`: created in the background |
 
 - Agent names match exactly after trimming, ignoring case. A name shared by several agents creates nothing and lists them (id, name); retry with the id. Hidden built-in agents and the Architect can't be named. Native and harness agents both work.
 - The chat is created through `ChatSessionsManager.createNew`, the existing headless creator: an empty chat row (source `.chat`, not archived) saved to the chat store and added to the sidebar list, so `chat_list` and `chat_send` reach it. With `open: true`, `ChatWindowManager.openSessionInNewWindow` then shows it.
 - Without `message` the chat is empty and idle. With one, the message goes through the relay exactly as a `chat_send` from the calling chat: it is labelled with the sender, wakes the new chat (run headless when it is not open), requires a reply, and the loop guard, automatic acknowledgement and `chat_hold` all apply. The reply comes back to the calling chat. A message that is empty or too long is refused before anything is created; one the relay refuses after creation is reported in `message_error`, and the chat stays.
-- The result has `ok`, `chat_id`, `title`, `agent_id`, `agent_name`, `opened`, and `message_id` when a message was delivered.
+- The result has `ok`, `chat_id`, `title`, `agent_id`, `agent_name`, `opened`, `project_id` and `project_name` when a project was given, and `message_id` when a message was delivered.
 - A chat may start at most 10 chats an hour (`ChatRelayEngine.maxChatsCreatedPerHour`); more are refused with a clear error.
 - Each created chat is recorded with the chat that created it (`createdChats` in `chat-relay.json`), which `chat_list` shows as `created_by`. Nothing is ever deleted; archive with `chat_archive`.
+
+## Projects
+
+A [project](PROJECTS.md) groups chats that share instructions, knowledge and memory. Two tools put chats in projects; neither can edit or delete a project.
+
+`chat_create` takes `project` (and `create_project`) as above. `chat_set_project` changes an existing chat:
+
+| Argument | Required | Meaning |
+| -------- | -------- | ------- |
+| `to`             | yes | Chat title or chat id. Active (not archived) chats, the calling chat included |
+| `project`        | no  | Project name or id to move the chat into. Omit it or pass `null` to take the chat out of its project |
+| `create_project` | no  | Create the project when no project has that name. Default `false` |
+
+- A project name matches exactly after trimming, ignoring case; an id works too. A name shared by several projects changes or creates nothing and lists them (id, name); retry with the id.
+- An unknown name is refused (nothing is created or changed) unless `create_project` is `true`, which makes a project with that name through `ProjectManager.create(name:)`: no instructions, knowledge or folder; set those in Settings. An id is never created. An empty `project` string is refused rather than read as "remove".
+- `chat_create` stamps the project on the new session (`ChatSessionsManager.createNew(projectId:)`) before it is shown or messaged, the same as the sidebar project group's New Chat. If `create_project` made the project and the chat then can't be created (the hourly limit), the empty project stays.
+- `chat_set_project` calls `ChatSessionsManager.setProject(id:projectId:)`, the sidebar's Move to Project: it persists the project and updates an open window so the next turn uses the new project's context. The result has `ok`, `chat_id`, `title`, `project_id` and `project_name` (both `null` when the chat has no project now) and `changed`; a chat already in that project returns `changed: false`.
+- `chat_list` shows each chat's `project` and filters with `project`. An unknown or ambiguous project there is an error; nothing is created.
 
 ## Loop guard
 
@@ -118,9 +139,9 @@ Harness agents reach the tools through the `osaurus mcp` bridge. With the settin
 
 | Piece | Location |
 | ----- | -------- |
-| Tools | `Tools/ChatListTool.swift`, `Tools/ChatSendTool.swift`, `Tools/ChatHoldTool.swift`, `Tools/ChatArchiveTool.swift`, `Tools/ChatUnarchiveTool.swift`, `Tools/ChatCreateTool.swift` |
+| Tools | `Tools/ChatListTool.swift`, `Tools/ChatSendTool.swift`, `Tools/ChatHoldTool.swift`, `Tools/ChatArchiveTool.swift`, `Tools/ChatUnarchiveTool.swift`, `Tools/ChatCreateTool.swift`, `Tools/ChatSetProjectTool.swift` |
 | Tool backend and sender lookup | `Services/ChatRelay/ChatRelayToolBackend.swift` |
-| Address resolution | `Services/ChatRelay/ChatAddressResolver.swift` |
+| Address resolution | `Services/ChatRelay/ChatAddressResolver.swift`, `ChatRelayProjectResolver.swift` (projects) |
 | Delivery, replies, holds, acknowledgements, loop guard | `Services/ChatRelay/ChatRelayService.swift`, `ChatRelayEngine.swift` |
 | Message type and rendering | `Models/ChatRelay/ChatRelayMessage.swift`, `Services/ChatRelay/ChatRelayFormatter.swift` |
 | Setting | `Models/ChatRelay/ChatRelayConfiguration.swift` |

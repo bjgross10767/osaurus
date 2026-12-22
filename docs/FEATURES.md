@@ -1478,7 +1478,7 @@ The post-scrub invariant only re-scans categories whose built-in regex toggle is
 | [ORCHESTRATOR.md](ORCHESTRATOR.md)                             | The default agent and how it routes work          |
 | [SUBAGENT_TEAM_SPEC.md](SUBAGENT_TEAM_SPEC.md)                 | Subagents, built-in helpers, and delegation       |
 | [HARNESS_RUNTIMES.md](HARNESS_RUNTIMES.md)                     | Agent Runtimes: external agent harnesses          |
-| [CHAT_RELAY.md](CHAT_RELAY.md)                                 | Chat relay: `chat_list` / `chat_send` / `chat_hold` messaging between chats; `chat_archive` / `chat_unarchive`; `chat_create` |
+| [CHAT_RELAY.md](CHAT_RELAY.md)                                 | Chat relay: `chat_list` / `chat_send` / `chat_hold` messaging between chats; `chat_archive` / `chat_unarchive`; `chat_create`; `chat_set_project` |
 | [AGENT_ATTENTION.md](AGENT_ATTENTION.md)                       | Inbox, owner approvals, and multi-party conversations |
 | [WORKFLOWS.md](WORKFLOWS.md)                                   | Workflows and the Architect                       |
 | [OSAURUS_WORKSPACES.md](OSAURUS_WORKSPACES.md)                 | Workspaces and shared agents                      |
