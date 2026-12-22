@@ -1,6 +1,181 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Failed: %@; needs your attention" : {
+      "comment" : "Chat status: a chat whose turn failed and needs the user's attention (sidebar row, tab, agent icon).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Fehlgeschlagen: %@; braucht deine Aufmerksamkeit"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "실패: %@; 확인이 필요합니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Сбой: %@; требуется ваше внимание"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "失败：%@；需要你处理"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "失敗：%@；需要你處理"
+          }
+        }
+      }
+    },
+    "The model returned an error" : {
+      "comment" : "Chat status: a chat whose turn failed and needs the user's attention (sidebar row, tab, agent icon).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Das Modell hat einen Fehler zurückgegeben"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "모델이 오류를 반환했습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Модель вернула ошибку"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "模型返回了错误"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "模型傳回了錯誤"
+          }
+        }
+      }
+    },
+    "The agent's harness failed" : {
+      "comment" : "Chat status: a chat whose turn failed and needs the user's attention (sidebar row, tab, agent icon).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Die Laufzeitumgebung des Agenten ist fehlgeschlagen"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "에이전트의 하네스가 실패했습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Среда выполнения агента дала сбой"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "代理的运行环境失败了"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "代理的執行環境失敗了"
+          }
+        }
+      }
+    },
+    "An approval timed out" : {
+      "comment" : "Chat status: a chat whose turn failed and needs the user's attention (sidebar row, tab, agent icon).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Eine Freigabe ist abgelaufen"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "승인 요청 시간이 초과되었습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Время ожидания одобрения истекло"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "一项批准已超时"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "一項核准已逾時"
+          }
+        }
+      }
+    },
+    "A tool call failed" : {
+      "comment" : "Chat status: a chat whose turn failed and needs the user's attention (sidebar row, tab, agent icon).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Ein Werkzeugaufruf ist fehlgeschlagen"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "도구 호출이 실패했습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Вызов инструмента не удался"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "一次工具调用失败了"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "一次工具呼叫失敗了"
+          }
+        }
+      }
+    },
     "Off. Chat in Osaurus and Sync with your iPhone still work." : {
       "comment" : "Settings and server UI text (ServerView.swift)."
     },

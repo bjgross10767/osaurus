@@ -56,7 +56,9 @@ final class HostContinuationInbox {
     /// How often a waiting result is retried while its chat is busy.
     nonisolated static let retryInterval: Duration = .seconds(30)
 
-    private var state = State()
+    private var state = State() {
+        didSet { publishPending(previous: oldValue) }
+    }
     private var started = false
     private var draining = false
     private var retryTask: Task<Void, Never>?
@@ -106,6 +108,18 @@ final class HostContinuationInbox {
             ))
         Store.save(state)
         drain()
+    }
+
+    /// A chat with a result waiting here shows as running in the sidebar
+    /// until the result is delivered or dropped.
+    private func publishPending(previous: State) {
+        let ids = Self.pendingSessionIds(state)
+        guard ids != Self.pendingSessionIds(previous) else { return }
+        SessionActivityMonitor.shared.reportPendingRelay(sessionIds: ids)
+    }
+
+    nonisolated static func pendingSessionIds(_ state: State) -> Set<UUID> {
+        Set(state.entries.map(\.sessionId))
     }
 
     private static func liveSession(_ id: UUID) -> ChatSession? {

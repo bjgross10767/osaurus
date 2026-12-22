@@ -53,6 +53,7 @@ Canonical reference for all Osaurus features, their status, and documentation.
 | Apple Foundation Models          | macOS 26+ | Guide: guide-local-models.md  | Services/Inference/FoundationModelService.swift                                                 |
 | Chat window & menu bar panel     | Stable    | Guide: guide-chat.md          | Views/Chat/ChatView.swift, Managers/Chat/ChatWindowManager.swift, Views/Settings/StatusPanelView.swift |
 | Chat Session Management          | Stable    | Guide: guide-chat.md          | Managers/Chat/ChatSessionsManager.swift, Models/Chat/ChatSessionData.swift                      |
+| Chat status marks (running, needs your input, failed) | Stable | AGENT_ATTENTION.md (Chat status marks) | Managers/Chat/SessionActivityMonitor.swift, Models/Chat/ChatTurnFailure.swift, Services/Chat/ChatTurnFailureStore.swift, Views/Chat/ChatSessionSidebar.swift, Views/Chat/ChatTabStripView.swift |
 | Appearance and themes            | Stable    | Guide: guide-settings.md, docs/THEMES.md | Views/Settings/ConfigurationView.swift, Views/Settings/ThemesView.swift, Models/Theme/Theme.swift |
 | Model Manager                    | Stable    | Guide: guide-local-models.md  | Views/Model/LocalModelsView.swift, Services/ModelDownloadService.swift, Services/HuggingFaceService.swift |
 | Chat model picker                | Beta      | Guide: guide-chat.md          | Views/Model/ChatModelPickerCard.swift, Views/Model/CloudModelBrowserDialog.swift |

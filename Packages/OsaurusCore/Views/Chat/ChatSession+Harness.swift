@@ -207,6 +207,7 @@ extension ChatSession {
             turn.content += "\n\n" + message
         }
         lastStreamError = message
+        lastStreamFailureKind = .harnessError
         rebuildVisibleBlocks()
     }
 

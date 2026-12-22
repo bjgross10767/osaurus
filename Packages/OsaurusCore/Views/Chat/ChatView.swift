@@ -299,6 +299,12 @@ final class ChatSession: ObservableObject {
     }
 
     @Published var lastStreamError: String?
+    /// What kind of failure `lastStreamError` is, when not a model error
+    /// (the default). Read when the run ends to flag the chat failed.
+    var lastStreamFailureKind: ChatTurnFailure.Kind?
+    /// The run ended on a tool the user declined: an error for the loop,
+    /// but the user's own choice, so the chat is not flagged failed.
+    var lastStreamEndedOnUserDecline = false
     var delegatedToolFailure = DelegatedToolFailureState()
     /// The classified terminal tool failure of the active run, read when the
     /// loop closes the turn on it.
@@ -6115,6 +6121,34 @@ final class ChatSession: ObservableObject {
         return formatter
     }()
 
+    /// Flags this chat "failed, needs your attention" when the run that is
+    /// ending hit an error the user must see. Not after a Stop, a clean
+    /// run, or a tool the user declined.
+    private func reportTurnFailureIfNeeded() {
+        guard let sessionId,
+            let failure = ChatTurnFailure.forFinishedRun(
+                stopRequested: stopRequested,
+                errorMessage: lastStreamError,
+                kind: lastStreamFailureKind,
+                userDeclinedTool: lastStreamEndedOnUserDecline
+            )
+        else { return }
+        SessionActivityMonitor.shared.recordFailure(sessionId, failure)
+    }
+
+    /// Whether the newest tool result in `turns` is the user declining the
+    /// call (an approval answered Deny).
+    static func lastToolResultWasUserDeclined(in turns: [ChatTurn]) -> Bool {
+        for turn in turns.reversed() where turn.role == .assistant {
+            guard let calls = turn.toolCalls, !calls.isEmpty else { continue }
+            for call in calls.reversed() {
+                guard let result = turn.toolResults[call.id] else { continue }
+                return ChatTurnFailure.isUserDeclinedToolResult(result)
+            }
+        }
+        return false
+    }
+
     private func finalizeRun(
         runId: UUID?,
         persistConversationArtifacts: Bool,
@@ -6132,6 +6166,7 @@ final class ChatSession: ObservableObject {
         inFlightMarkerId = nil
         let context = activeRunContext
         let runCompletedCleanly = !stopRequested && lastStreamError == nil
+        reportTurnFailureIfNeeded()
 
         // A user Stop leaves the engine reporting its own natural `stop`, so the
         // persisted turn was indistinguishable from one that finished on its own
@@ -8065,6 +8100,8 @@ final class ChatSession: ObservableObject {
                     return
                 }
                 lastStreamError = nil
+                lastStreamFailureKind = nil
+                lastStreamEndedOnUserDecline = false
                 isStreaming = true
                 ServerController.signalGenerationStart()
                 var shouldPersistConversationArtifacts = true
@@ -10212,6 +10249,8 @@ final class ChatSession: ObservableObject {
                         // fingerprint immediately after a tool failure,
                         // making the next send look like a cold prefill.
                         lastStreamError = "Tool call failed."
+                        lastStreamFailureKind = .toolLoopError
+                        lastStreamEndedOnUserDecline = Self.lastToolResultWasUserDeclined(in: turns)
                         // The turn that closed on the rejection is terminal:
                         // stamp it so the persisted row can be told apart
                         // from an in-flight step (an Ornith research run
