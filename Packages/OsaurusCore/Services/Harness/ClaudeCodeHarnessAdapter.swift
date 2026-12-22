@@ -245,6 +245,12 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
 
     var pendingDialogIds: [String] { [] }
 
+    /// The last `background_tasks_changed` set; each frame replaces it.
+    private(set) var liveBackgroundTaskIds: Set<String> = []
+    /// Set by a `task_notification`, cleared by the next `result` frame
+    /// (each notification's turn ends in one).
+    private(set) var awaitsBackgroundFollowUp = false
+
     func beginTurn(_ message: HarnessUserMessage) throws -> [Data] {
         var content: [[String: Any]] = []
         for image in message.images {
@@ -326,8 +332,13 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                 )
             case .failure(let detail):
                 failure = detail
+            case .backgroundTasks(let ids):
+                liveBackgroundTaskIds = ids
+            case .backgroundTaskEnded:
+                awaitsBackgroundFollowUp = true
             }
         }
+        if turnEnded { awaitsBackgroundFollowUp = false }
         if let failure {
             events.append(.turnFailed(HarnessError.classify(runtime: runtimeName, detail: failure)))
         } else if turnEnded {

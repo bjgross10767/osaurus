@@ -196,6 +196,72 @@ struct SessionActivityMonitorTests {
         #expect(monitor.status(for: session) == nil)
     }
 
+    // MARK: - Background jobs
+
+    /// Seen live: a Claude Code chat ran pytest in the background after its
+    /// turn ended and showed no ring.
+    @Test
+    func monitor_backgroundJobKeepsTheRingAfterTheTurn() {
+        let monitor = SessionActivityMonitor()
+        let id = UUID()
+
+        monitor.reportSession(id, status: .working)
+        monitor.reportBackgroundJob(id, jobId: "harness", running: true)
+        monitor.reportSession(id, status: nil)
+        #expect(monitor.status(for: id) == .working)
+
+        monitor.reportBackgroundJob(id, jobId: "harness", running: false)
+        #expect(monitor.statuses.isEmpty)
+    }
+
+    @Test
+    func monitor_backgroundJobsCountUntilTheLastEnds() {
+        let monitor = SessionActivityMonitor()
+        let id = UUID()
+
+        monitor.reportBackgroundJob(id, jobId: "a", running: true)
+        monitor.reportBackgroundJob(id, jobId: "b", running: true)
+        monitor.reportBackgroundJob(id, jobId: "a", running: false)
+        #expect(monitor.status(for: id) == .working)
+        // Ending a job twice, or one never started, changes nothing.
+        monitor.reportBackgroundJob(id, jobId: "a", running: false)
+        monitor.reportBackgroundJob(id, jobId: "zzz", running: false)
+        #expect(monitor.status(for: id) == .working)
+        monitor.reportBackgroundJob(id, jobId: "b", running: false)
+        #expect(monitor.status(for: id) == nil)
+    }
+
+    @Test
+    func monitor_waitingOutranksABackgroundJob() {
+        let monitor = SessionActivityMonitor()
+        let id = UUID()
+
+        monitor.reportBackgroundJob(id, jobId: "harness", running: true)
+        monitor.reportAttention(waitingSessionIds: [id])
+        #expect(monitor.status(for: id) == .waitingForInput)
+        monitor.reportSession(id, status: .waitingForInput)
+        monitor.reportAttention(waitingSessionIds: [])
+        #expect(monitor.status(for: id) == .waitingForInput)
+        monitor.reportSession(id, status: nil)
+        #expect(monitor.status(for: id) == .working)
+    }
+
+    /// Reports cross actors in unstructured tasks; a late, older one must
+    /// not restart a ring that already stopped.
+    @Test
+    func harnessRelay_dropsAnOlderReport() {
+        let monitor = SessionActivityMonitor()
+        let id = UUID()
+
+        HarnessActivityRelay.apply(chatId: id, active: true, sequence: 1, monitor: monitor)
+        HarnessActivityRelay.apply(chatId: id, active: false, sequence: 3, monitor: monitor)
+        HarnessActivityRelay.apply(chatId: id, active: true, sequence: 2, monitor: monitor)
+        #expect(monitor.status(for: id) == nil)
+
+        HarnessActivityRelay.apply(chatId: id, active: true, sequence: 4, monitor: monitor)
+        #expect(monitor.status(for: id) == .working)
+    }
+
     @Test
     func rollUp_waitingOutranksWorking() {
         #expect(SessionActivityMonitor.rollUp([.working, .waitingForInput, .working]) == .waitingForInput)

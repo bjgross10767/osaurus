@@ -22,6 +22,9 @@
 //    an owner approval on a hosted run, a tool approval in its own panel, a
 //    workflow form. Waiting outranks working, since the run can't go on
 //    without an answer.
+//  - Work a chat owns after its turn (`reportBackgroundJob`): a harness
+//    process still running background tasks or a turn of its own
+//    (`HarnessActivityRelay`).
 //
 
 import Combine
@@ -32,7 +35,8 @@ final class SessionActivityMonitor: ObservableObject {
     static let shared = SessionActivityMonitor(attention: .shared)
 
     enum Status: Equatable {
-        /// A run is executing (streaming, warming up, or queued for a slot).
+        /// A run is executing (streaming, warming up, or queued for a slot),
+        /// or work the chat owns is still going (a background job).
         case working
         /// The run is paused on a user response (clarify / secret prompt,
         /// an approval, a workflow form).
@@ -48,6 +52,8 @@ final class SessionActivityMonitor: ObservableObject {
     private var queuedSessionIds: Set<UUID> = []
     /// Session ids with a pending blocking attention item.
     private var attentionWaitingIds: Set<UUID> = []
+    /// Background jobs still running, per launching session.
+    private var backgroundJobs: [UUID: Set<String>] = [:]
     private var attentionCancellable: AnyCancellable?
 
     /// Tests pass no center and drive `reportAttention` directly.
@@ -87,6 +93,16 @@ final class SessionActivityMonitor: ObservableObject {
         rebuild(sessionId)
     }
 
+    /// A background job the chat started began (`running`) or ended.
+    /// `jobId` is any id unique among the chat's jobs.
+    func reportBackgroundJob(_ sessionId: UUID, jobId: String, running: Bool) {
+        var jobs = backgroundJobs[sessionId] ?? []
+        let changed = running ? jobs.insert(jobId).inserted : jobs.remove(jobId) != nil
+        guard changed else { return }
+        backgroundJobs[sessionId] = jobs.isEmpty ? nil : jobs
+        rebuild(sessionId)
+    }
+
     /// Replaces the set of sessions with a pending blocking attention item.
     func reportAttention(waitingSessionIds: Set<UUID>) {
         guard waitingSessionIds != attentionWaitingIds else { return }
@@ -115,7 +131,8 @@ final class SessionActivityMonitor: ObservableObject {
         let merged: Status? =
             attentionWaitingIds.contains(sessionId)
             ? .waitingForInput
-            : sessionReported[sessionId] ?? (queuedSessionIds.contains(sessionId) ? .working : nil)
+            : sessionReported[sessionId]
+                ?? (queuedSessionIds.contains(sessionId) || backgroundJobs[sessionId] != nil ? .working : nil)
         guard statuses[sessionId] != merged else { return }
         if let merged {
             statuses[sessionId] = merged
