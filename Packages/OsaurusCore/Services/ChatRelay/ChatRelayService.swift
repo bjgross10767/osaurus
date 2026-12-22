@@ -99,11 +99,13 @@ final class ChatRelayService {
     /// the same headless creation the app uses elsewhere. `open`: shown in a
     /// new window; otherwise it only joins the sidebar. Throws
     /// `ChatRelayCreateError` when `createdBy` started too many chats lately.
-    func createChat(createdBy: UUID, agentId: UUID, title: String?, open: Bool) throws -> UUID {
+    func createChat(createdBy: UUID, agentId: UUID, title: String?, projectId: UUID?, open: Bool) throws -> UUID {
         start()
         try engine.checkCanCreate(by: createdBy)
         let manager = ChatSessionsManager.shared
-        let id = title.map { manager.createNew(agentId: agentId, title: $0) } ?? manager.createNew(agentId: agentId)
+        let id =
+            title.map { manager.createNew(agentId: agentId, title: $0, projectId: projectId) }
+            ?? manager.createNew(agentId: agentId, projectId: projectId)
         engine.noteCreated(chatId: id, by: createdBy)
         if open, let data = manager.session(for: id) {
             ChatWindowManager.shared.openSessionInNewWindow(data, agentId: agentId)

@@ -19,8 +19,9 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
         "List your other chats, most recently active first, so you can pick one for `chat_send`. "
         + "Each entry has its id, title, last active time, whether it is open, whether its "
         + "agent is a Claude Code (harness) agent, whether it is archived, and `created_by` when "
-        + "another chat started it with `chat_create`. Archived chats are left out unless "
-        + "`archived` is \"only\" or \"include\". Your own chat is not listed."
+        + "another chat started it with `chat_create`, and `project` (its name) when it is in a "
+        + "project. Give `project` (a name or id) to list only that project's chats. Archived chats are "
+        + "left out unless `archived` is \"only\" or \"include\". Your own chat is not listed."
 
     public let parameters: JSONValue? = .object([
         "type": .string("object"),
@@ -33,6 +34,10 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
             "limit": .object([
                 "type": .string("integer"),
                 "description": .string("Optional. Most chats to return (default 25, at most 100)."),
+            ]),
+            "project": .object([
+                "type": .string("string"),
+                "description": .string("Optional. Only chats in this project (name, exact ignoring case, or id)."),
             ]),
             "archived": .object([
                 "type": .string("string"),
@@ -91,6 +96,10 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
             )
         }
 
+        let projectReq = optionalString(args, "project", expected: "a project name or id", tool: name)
+        guard case .value(let projectRaw) = projectReq else { return projectReq.failureEnvelope ?? "" }
+        let projectAddress = projectRaw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
         guard let callerId = ChatRelayCaller.chatId() else {
             return ToolEnvelope.failure(
                 kind: .rejected,
@@ -101,9 +110,25 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
         }
 
         let override = backendOverride
-        let chats = await MainActor.run {
-            (override ?? LiveChatRelayToolBackend()).chats()
+        let tool = name
+        let (chats, projectFilter) = await MainActor.run { () -> ([ChatRelayChatInfo], ProjectFilter) in
+            let backend: any ChatRelayToolBackend = override ?? LiveChatRelayToolBackend()
+            let all = backend.chats()
+            guard !projectAddress.isEmpty else { return (all, .none) }
+            switch ChatRelayProjectResolver.outcome(
+                for: projectAddress,
+                among: backend.projects(),
+                createMissing: false,
+                offerCreate: false,
+                nothingDone: "Nothing was listed.",
+                tool: tool
+            ) {
+            case .existing(let project): return (all, .project(project.id))
+            case .create: return (all, .none)
+            case .refused(let envelope): return (all, .refused(envelope))
+            }
         }
+        if case .refused(let envelope) = projectFilter { return envelope }
         let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let matching =
             chats
@@ -114,6 +139,10 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
                 case "include": return true
                 default: return !chat.isArchived
                 }
+            }
+            .filter { chat in
+                if case .project(let id) = projectFilter { return chat.projectId == id }
+                return true
             }
             .filter { needle.isEmpty || $0.title.range(of: needle, options: .caseInsensitive) != nil }
             .sorted { a, b in
@@ -130,6 +159,7 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
                 "archived": chat.isArchived,
             ]
             if let createdBy = chat.createdBy { row["created_by"] = createdBy.uuidString.lowercased() }
+            if let project = chat.projectName { row["project"] = project }
             return row
         }
         return ToolEnvelope.success(
@@ -141,4 +171,11 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
             ] as [String: Any]
         )
     }
+}
+
+/// What `chat_list`'s `project` argument decided.
+private enum ProjectFilter {
+    case none
+    case project(UUID)
+    case refused(String)
 }

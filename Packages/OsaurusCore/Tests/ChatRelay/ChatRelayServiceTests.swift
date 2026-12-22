@@ -625,6 +625,27 @@ struct ChatRelayCreateTests {
         }
     }
 
+    @Test("a chat made with a project is stamped before its first turn, and setProject moves it")
+    func createNewStampsTheProject() async throws {
+        try await ChatHistoryTestStorage.run {
+            let manager = ChatSessionsManager.shared
+            manager.refresh()
+            let project = UUID()
+            let other = UUID()
+            let made = manager.createNew(agentId: UUID(), projectId: project)
+            let plain = manager.createNew(agentId: UUID())
+            #expect(manager.session(for: made)?.projectId == project)
+            #expect(manager.session(for: made)?.turns.isEmpty == true)
+            #expect(manager.session(for: plain)?.projectId == nil)
+            let infoProject = LiveChatRelayToolBackend().chats().first { $0.id == made }?.projectId
+            #expect(infoProject == project)
+            manager.setProject(id: made, projectId: other)
+            #expect(manager.session(for: made)?.projectId == other)
+            manager.setProject(id: made, projectId: nil)
+            #expect(manager.session(for: made)?.projectId == nil)
+        }
+    }
+
     @Test("a custom title is kept after the first turn; the default title is still auto-titled")
     func customTitleSurvivesAutoTitle() {
         let turns = [

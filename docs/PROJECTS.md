@@ -63,6 +63,7 @@ A chat belongs to a project via `ChatSessionData.projectId` (chat-history schema
 
 - **Set/clear:** `ChatSessionsManager.setProject(id:projectId:)` persists the column and posts `.chatSessionProjectDidChange` so any open window holding a live `ChatSession` updates its copy — otherwise the next compose would inject the wrong project's context.
 - **New Chat in the project's sidebar group** stamps `session.projectId` before the first turn.
+- **From a chat:** `chat_create` (`project`) and `chat_set_project` use the same stamp and `setProject`; see [Chat Relay](CHAT_RELAY.md#projects).
 - **Switching agents** preserves `projectId` (a fresh chat started by an agent switch stays in the project).
 - **Delete:** `ChatSessionsManager.deleteProject(id:)` detaches every member session, removes the record, and purges the project's memory namespace.
 
