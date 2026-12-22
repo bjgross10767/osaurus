@@ -233,6 +233,7 @@ struct ToolsManagerView: View {
                 // overrides, so the two are never configured in different tabs.
                 ToolAutoAllowToggle()
                     .settingsLandingAnchor("tools.allTools")
+                HooksSettingsSection()
 
                 if hasAnyTool {
                     filterToolbar
