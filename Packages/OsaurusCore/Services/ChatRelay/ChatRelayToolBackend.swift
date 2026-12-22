@@ -14,6 +14,16 @@ struct ChatRelayChatInfo: Sendable, Equatable {
     /// The chat is archived: `chat_send` can't reach it until it is
     /// unarchived.
     var isArchived: Bool = false
+    /// The chat that started this one with `chat_create`, if one did.
+    var createdBy: UUID? = nil
+}
+
+/// An agent `chat_create` can start a chat with.
+struct ChatRelayAgentInfo: Sendable, Equatable {
+    let id: UUID
+    let name: String
+    /// The agent runs on a harness such as Claude Code.
+    let isHarnessAgent: Bool
 }
 
 /// What the chat tools need from the app. The live implementation reads
@@ -37,6 +47,12 @@ protocol ChatRelayToolBackend {
     func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage
     /// Sets the chat's archive flag (reversible; nothing is deleted).
     func setArchived(chatId: UUID, archived: Bool)
+    /// The agents a new chat can be started with.
+    func agents() -> [ChatRelayAgentInfo]
+    /// The agent of an existing chat, nil when unknown.
+    func agentId(ofChat chatId: UUID) -> UUID?
+    /// Starts a new, empty chat. Throws `ChatRelayCreateError`.
+    func createChat(createdBy: UUID, agentId: UUID, title: String?, open: Bool) throws -> UUID
 }
 
 @MainActor
@@ -68,7 +84,8 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
                     lastActive: session.updatedAt,
                     isOpen: isOpen,
                     isHarnessAgent: AgentManager.shared.effectiveHarness(for: agentId) != nil,
-                    isArchived: session.archived
+                    isArchived: session.archived,
+                    createdBy: ChatRelayService.shared.creator(of: session.id)
                 )
             }
     }
@@ -99,6 +116,29 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
 
     func setArchived(chatId: UUID, archived: Bool) {
         ChatSessionsManager.shared.setArchived(id: chatId, archived: archived)
+    }
+
+    /// Every agent with chats of its own: the hidden built-ins (which only
+    /// run behind a handoff) and the Architect (workflow drafting) are left
+    /// out.
+    func agents() -> [ChatRelayAgentInfo] {
+        AgentManager.shared.agents
+            .filter { !Agent.isHiddenBuiltIn($0.id) && $0.id != Agent.architectId }
+            .map {
+                ChatRelayAgentInfo(
+                    id: $0.id,
+                    name: $0.name,
+                    isHarnessAgent: AgentManager.shared.effectiveHarness(for: $0.id) != nil
+                )
+            }
+    }
+
+    func agentId(ofChat chatId: UUID) -> UUID? {
+        ChatRelayLiveSink.agentId(of: chatId)
+    }
+
+    func createChat(createdBy: UUID, agentId: UUID, title: String?, open: Bool) throws -> UUID {
+        try ChatRelayService.shared.createChat(createdBy: createdBy, agentId: agentId, title: title, open: open)
     }
 }
 

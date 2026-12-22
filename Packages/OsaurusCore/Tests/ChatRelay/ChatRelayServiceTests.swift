@@ -554,3 +554,103 @@ struct ChatRelayServiceTests {
         #expect(ChatRelayState.pairKey(a, b) != ChatRelayState.pairKey(a, c))
     }
 }
+
+@MainActor
+@Suite("Chat relay chat creation")
+struct ChatRelayCreateTests {
+    let a = UUID(uuidString: "AAAAAAAA-0000-0000-0000-000000000001")!
+    let b = UUID(uuidString: "BBBBBBBB-0000-0000-0000-000000000002")!
+
+    @Test("one chat may start 10 chats an hour; others are not affected")
+    func rateLimit() throws {
+        let sink = FakeSink()
+        let clock = RelayTestClock()
+        let engine = ChatRelayEngine(state: ChatRelayState(), sink: sink, persist: { _ in }, now: { clock.now })
+        for _ in 0 ..< ChatRelayEngine.maxChatsCreatedPerHour {
+            try engine.checkCanCreate(by: a)
+            engine.noteCreated(chatId: UUID(), by: a)
+            clock.advance(60)
+        }
+        #expect(throws: ChatRelayCreateError.rateLimited(limit: 10)) { try engine.checkCanCreate(by: a) }
+        try engine.checkCanCreate(by: b)
+        // The first creation leaves the hour window.
+        clock.advance(3600 - 10 * 60 + 1)
+        try engine.checkCanCreate(by: a)
+    }
+
+    @Test("the creator of a chat is recorded and survives a reload")
+    func creatorRecorded() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chat-relay-create-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("chat-relay.json")
+        let created = UUID()
+        let engine = ChatRelayEngine(
+            state: ChatRelayState(),
+            sink: FakeSink(),
+            persist: { ChatRelayStore.save($0, to: url) }
+        )
+        engine.noteCreated(chatId: created, by: a)
+        #expect(engine.creator(of: created) == a)
+        #expect(engine.creator(of: b) == nil)
+        ChatRelayStore.flushSync(timeout: 5)
+        let reloaded = ChatRelayEngine(state: ChatRelayStore.load(from: url), sink: FakeSink(), persist: { _ in })
+        #expect(reloaded.creator(of: created) == a)
+    }
+
+    @Test("state saved before chat creation existed loads with no created chats")
+    func oldStateDecodes() throws {
+        let json = #"{"pendingReplies":[],"exchangeCounts":{"x|y":1},"unrecordedNotes":[]}"#
+        let state = try JSONDecoder().decode(ChatRelayState.self, from: Data(json.utf8))
+        #expect(state.createdChats.isEmpty)
+        #expect(state.exchangeCounts["x|y"] == 1)
+    }
+
+    @Test("a created chat is an empty, unarchived, sidebar-listed chat with the agent and title")
+    func createNewKeepsTitleAndStaysEmpty() async throws {
+        try await ChatHistoryTestStorage.run {
+            let manager = ChatSessionsManager.shared
+            manager.refresh()
+            let agent = UUID()
+            let titled = manager.createNew(agentId: agent, title: "Release notes")
+            let untitled = manager.createNew(agentId: agent)
+            let data = try #require(manager.session(for: titled))
+            #expect(data.title == "Release notes")
+            #expect(data.agentId == agent)
+            #expect(data.turns.isEmpty)
+            #expect(data.source == .chat)
+            #expect(!data.archived)
+            #expect(LiveChatRelayToolBackend.addressableSessions(manager.sessions).map(\.id).contains(titled))
+            #expect(manager.session(for: untitled)?.title == "New Chat")
+        }
+    }
+
+    @Test("a custom title is kept after the first turn; the default title is still auto-titled")
+    func customTitleSurvivesAutoTitle() {
+        let turns = [
+            ChatTurnData(role: .user, content: "📨 Message from \"Planner\": draft the notes"),
+            ChatTurnData(role: .assistant, content: "Done."),
+        ]
+        let custom = ChatSession.autoTitleDecision(
+            alreadyStarted: false,
+            settingEnabled: true,
+            runCompletedCleanly: true,
+            isChatSource: true,
+            currentTitle: "Release notes",
+            turns: turns
+        )
+        #expect(custom == .latchAndSkip)
+        let untitled = ChatSession.autoTitleDecision(
+            alreadyStarted: false,
+            settingEnabled: true,
+            runCompletedCleanly: true,
+            isChatSource: true,
+            currentTitle: "New Chat",
+            turns: turns
+        )
+        guard case .generate = untitled else {
+            Issue.record("expected the default title to be generated, got \(untitled)")
+            return
+        }
+    }
+}

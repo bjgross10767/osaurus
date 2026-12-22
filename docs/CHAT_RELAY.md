@@ -1,6 +1,6 @@
 # Chat relay
 
-One chat can message another by name. Built-in tools do it: `chat_list` finds the chats, `chat_send` delivers a message, `chat_hold` lets a receiver promise a reply it will send later, and `chat_archive` / `chat_unarchive` archive and restore chats. They work from native Osaurus chats and from harness chats (Claude Code and other [Agent Runtimes](HARNESS_RUNTIMES.md)).
+One chat can message another by name. Built-in tools do it: `chat_list` finds the chats, `chat_send` delivers a message, `chat_hold` lets a receiver promise a reply it will send later, `chat_archive` / `chat_unarchive` archive and restore chats, and `chat_create` starts a new chat. They work from native Osaurus chats and from harness chats (Claude Code and other [Agent Runtimes](HARNESS_RUNTIMES.md)).
 
 ## What happens to a message
 
@@ -19,7 +19,7 @@ One chat can message another by name. Built-in tools do it: `chat_list` finds th
 | `limit`  | no | Most chats to return. Default 25, maximum 100 |
 | `archived` | no | `exclude` (default) lists active chats, `only` archived chats, `include` both |
 
-Returns chats sorted by last activity, newest first. Each entry has `id` (lowercase UUID), `title`, `last_active` (ISO 8601), `is_open` (open in a window or held by a live session), `is_harness_agent` and `archived`. The caller's own chat is left out. The result also carries `total_matching` and `truncated`.
+Returns chats sorted by last activity, newest first. Each entry has `id` (lowercase UUID), `title`, `last_active` (ISO 8601), `is_open` (open in a window or held by a live session), `is_harness_agent`, `archived`, and `created_by` (the chat that started it with `chat_create`) when set. The caller's own chat is left out. The result also carries `total_matching` and `truncated`.
 
 ### `chat_send`
 
@@ -72,6 +72,24 @@ Titles resolve the same way as for `chat_send`: exact after trimming, ignoring c
 - A title that matches two or more chats changes nothing; the error lists every match (id, title, last active). Retry with the id.
 - An archived chat can't be messaged: `chat_send` does not find it and says it must be unarchived first.
 
+## Starting a new chat
+
+`chat_create` starts a new chat with an agent.
+
+| Argument | Required | Meaning |
+| -------- | -------- | ------- |
+| `agent`   | no | Agent name or id. Default: the calling chat's own agent (the Default agent when unknown) |
+| `title`   | no | Title, up to 200 characters. Kept: the automatic title only replaces the default "New Chat" |
+| `message` | no | First message, 1 to 8000 characters |
+| `open`    | no | `true` opens the chat in a new window. Default `false`: created in the background |
+
+- Agent names match exactly after trimming, ignoring case. A name shared by several agents creates nothing and lists them (id, name); retry with the id. Hidden built-in agents and the Architect can't be named. Native and harness agents both work.
+- The chat is created through `ChatSessionsManager.createNew`, the existing headless creator: an empty chat row (source `.chat`, not archived) saved to the chat store and added to the sidebar list, so `chat_list` and `chat_send` reach it. With `open: true`, `ChatWindowManager.openSessionInNewWindow` then shows it.
+- Without `message` the chat is empty and idle. With one, the message goes through the relay exactly as a `chat_send` from the calling chat: it is labelled with the sender, wakes the new chat (run headless when it is not open), requires a reply, and the loop guard, automatic acknowledgement and `chat_hold` all apply. The reply comes back to the calling chat. A message that is empty or too long is refused before anything is created; one the relay refuses after creation is reported in `message_error`, and the chat stays.
+- The result has `ok`, `chat_id`, `title`, `agent_id`, `agent_name`, `opened`, and `message_id` when a message was delivered.
+- A chat may start at most 10 chats an hour (`ChatRelayEngine.maxChatsCreatedPerHour`); more are refused with a clear error.
+- Each created chat is recorded with the chat that created it (`createdChats` in `chat-relay.json`), which `chat_list` shows as `created_by`. Nothing is ever deleted; archive with `chat_archive`.
+
 ## Loop guard
 
 At most 3 automatic exchanges (new messages in either direction) are allowed between the same two chats without a person typing in either of them. After that a new message between the pair is refused with a clear error until someone types in one of the chats.
@@ -100,7 +118,7 @@ Harness agents reach the tools through the `osaurus mcp` bridge. With the settin
 
 | Piece | Location |
 | ----- | -------- |
-| Tools | `Tools/ChatListTool.swift`, `Tools/ChatSendTool.swift`, `Tools/ChatHoldTool.swift`, `Tools/ChatArchiveTool.swift`, `Tools/ChatUnarchiveTool.swift` |
+| Tools | `Tools/ChatListTool.swift`, `Tools/ChatSendTool.swift`, `Tools/ChatHoldTool.swift`, `Tools/ChatArchiveTool.swift`, `Tools/ChatUnarchiveTool.swift`, `Tools/ChatCreateTool.swift` |
 | Tool backend and sender lookup | `Services/ChatRelay/ChatRelayToolBackend.swift` |
 | Address resolution | `Services/ChatRelay/ChatAddressResolver.swift` |
 | Delivery, replies, holds, acknowledgements, loop guard | `Services/ChatRelay/ChatRelayService.swift`, `ChatRelayEngine.swift` |

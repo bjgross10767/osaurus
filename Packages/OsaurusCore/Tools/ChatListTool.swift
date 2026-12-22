@@ -18,8 +18,9 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
     public let description =
         "List your other chats, most recently active first, so you can pick one for `chat_send`. "
         + "Each entry has its id, title, last active time, whether it is open, whether its "
-        + "agent is a Claude Code (harness) agent, and whether it is archived. Archived chats are "
-        + "left out unless `archived` is \"only\" or \"include\". Your own chat is not listed."
+        + "agent is a Claude Code (harness) agent, whether it is archived, and `created_by` when "
+        + "another chat started it with `chat_create`. Archived chats are left out unless "
+        + "`archived` is \"only\" or \"include\". Your own chat is not listed."
 
     public let parameters: JSONValue? = .object([
         "type": .string("object"),
@@ -120,7 +121,7 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
                 return a.id.uuidString < b.id.uuidString
             }
         let shown = matching.prefix(limit).map { chat -> [String: Any] in
-            [
+            var row: [String: Any] = [
                 "id": chat.id.uuidString.lowercased(),
                 "title": chat.title,
                 "last_active": ChatRelayDateFormat.iso8601(chat.lastActive),
@@ -128,6 +129,8 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
                 "is_harness_agent": chat.isHarnessAgent,
                 "archived": chat.isArchived,
             ]
+            if let createdBy = chat.createdBy { row["created_by"] = createdBy.uuidString.lowercased() }
+            return row
         }
         return ToolEnvelope.success(
             tool: name,
