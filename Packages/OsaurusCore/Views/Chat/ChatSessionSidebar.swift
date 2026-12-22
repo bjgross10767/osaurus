@@ -2,7 +2,7 @@
 //  ChatSessionSidebar.swift
 //  osaurus
 //
-//  The chat window's left rail: agents and their chats, then projects.
+//  The chat window's left rail: project groups, then agents and their chats.
 //
 
 import AppKit
@@ -58,6 +58,13 @@ struct ChatSessionSidebar: View {
     /// Projects folded to their headers (comma-separated ids), remembered
     /// the same way.
     @AppStorage("chatSidebar.collapsedProjects") private var collapsedProjectsStorage = ""
+    /// The whole Projects section folded to its header, remembered the same way.
+    @AppStorage("chatSidebar.projectsCollapsed") private var projectsCollapsed = false
+    /// The inline "new project" name row is open. `moveChatIntoNewProject`
+    /// is set when it was opened from a chat's Move to Project menu: the
+    /// chat joins the project once it exists.
+    @State private var isNamingProject = false
+    @State private var moveChatIntoNewProject: ((UUID) -> Void)?
     /// Workspaces folded to their headers (comma-separated ids).
     @AppStorage("chatSidebar.collapsedWorkspaces") private var collapsedWorkspacesStorage = ""
     /// "On <Mac>", "Shared with you" and the Workspaces explainer folded
@@ -171,7 +178,10 @@ struct ChatSessionSidebar: View {
                         localAgentSection(orchestrator)
                     }
                     pinnedSection
-                    if isFilteringNavigator && !hasAgentMatches && filteredPinnedItems.isEmpty {
+                    projectsSection
+                    if isFilteringNavigator && !hasAgentMatches && filteredPinnedItems.isEmpty
+                        && filteredProjects.isEmpty
+                    {
                         SidebarEmptyState(icon: "magnifyingglass", title: "No agents or chats match")
                     }
                     if !isFilteringNavigator || !filteredLocalAgents.isEmpty {
@@ -183,9 +193,6 @@ struct ChatSessionSidebar: View {
                                 VStack(spacing: theme.space.s2) { localAgentSection(agent) }
                             }
                         }
-                    }
-                    ForEach(filteredProjects) { project in
-                        VStack(spacing: theme.space.s2) { projectSection(project) }
                     }
                     ForEach(visibleHostedAgents) { host in
                         hostedAgentsSection(host)
@@ -462,6 +469,11 @@ struct ChatSessionSidebar: View {
             pinned: live?.pinned ?? false, projectId: live?.projectId)
         let isWorkspaceChat = metadata.workspace != nil || live?.workspaceContext != nil
         let selection = rowSelection(for: chat)
+        let setProject: (UUID?) -> Void = { projectId in
+            _ = savedConversation(chat)
+            live?.projectId = projectId
+            conversations.setProject(id: chat.id, projectId: projectId)
+        }
         return SessionRow(session: metadata, agent: agent, isSelected: chat.isSelected,
             selection: selection,
             navigatorStyle: true, showsAgentAvatar: showsAgentAvatar, sharedAvatar: sharedAvatar,
@@ -500,11 +512,8 @@ struct ChatSessionSidebar: View {
                 conversations.setPinned(id: chat.id, pinned: !metadata.pinned)
             },
             projects: isWorkspaceChat ? [] : projectManager.projects,
-            onSetProject: { projectId in
-                _ = savedConversation(chat)
-                live?.projectId = projectId
-                conversations.setProject(id: chat.id, projectId: projectId)
-            },
+            onSetProject: setProject,
+            onNewProject: isWorkspaceChat ? nil : { beginNewProject(moving: { setProject($0) }) },
             onExport: { format in
                 ChatSessionExportCoordinator.run(metadataSession: savedConversation(chat), format: format, scope: alertScope)
             },
@@ -803,6 +812,98 @@ struct ChatSessionSidebar: View {
 
     // MARK: - Projects
 
+    /// What the sidebar offers for making projects, above Agents.
+    enum ProjectsEntryPoint: Equatable {
+        /// Nothing: a search matched no project, or there are none to search.
+        case none
+        /// The Projects header, with + and the groups under it.
+        case header
+        /// No projects yet: a compact "New Project…" row.
+        case linkRow
+    }
+
+    /// Pure rule (testable): the Projects header while any project is listed
+    /// (a search narrows the list), the link row while there are no
+    /// projects at all, and nothing when a search hides every project.
+    nonisolated static func projectsEntryPoint(
+        totalProjects: Int,
+        visibleProjects: Int,
+        isFiltering: Bool
+    ) -> ProjectsEntryPoint {
+        if isFiltering { return visibleProjects > 0 ? .header : .none }
+        return totalProjects > 0 ? .header : .linkRow
+    }
+
+    /// Pure rule (testable): the trimmed project name, or nil when it is
+    /// empty or only whitespace.
+    nonisolated static func validatedProjectName(_ raw: String) -> String? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
+    /// The Projects block: header (or the link row when there are none),
+    /// the name row while one is being typed, then one group per project.
+    @ViewBuilder
+    private var projectsSection: some View {
+        let entry = Self.projectsEntryPoint(
+            totalProjects: projectManager.projects.count,
+            visibleProjects: filteredProjects.count,
+            isFiltering: isFilteringNavigator
+        )
+        let collapsed = projectsCollapsed && !isFilteringNavigator
+        if entry == .header {
+            NavigatorGroupHeader(
+                title: L("Projects"),
+                isCollapsed: collapsed,
+                isToggleEnabled: !isFilteringNavigator,
+                help: collapsed ? L("Show projects") : L("Hide projects"),
+                onToggle: { withAnimation(theme.motion.quick) { projectsCollapsed.toggle() } }
+            ) { _ in
+                SettingsIconButton("plus", help: "New project", size: .extraSmall, role: .tertiary) {
+                    beginNewProject(moving: nil)
+                }
+            }
+            .padding(.top, theme.space.s14)
+        }
+        if isNamingProject {
+            NewProjectNameRow(onCommit: createProject, onCancel: cancelNewProject)
+                .padding(.top, entry == .header ? 0 : theme.space.s14)
+        } else if entry == .linkRow {
+            NavigatorLinkRow(icon: "folder.badge.plus", title: L("New Project…")) {
+                beginNewProject(moving: nil)
+            }
+            .padding(.top, theme.space.s14)
+        }
+        if entry == .header && !collapsed {
+            ForEach(filteredProjects) { project in
+                VStack(spacing: theme.space.s2) { projectSection(project) }
+            }
+        }
+    }
+
+    /// Open the name row. `moving` runs with the new project's id once it
+    /// is created (the chat menu's New Project…).
+    private func beginNewProject(moving: ((UUID) -> Void)?) {
+        moveChatIntoNewProject = moving
+        withAnimation(theme.motion.quick) {
+            projectsCollapsed = false
+            isNamingProject = true
+        }
+    }
+
+    private func cancelNewProject() {
+        moveChatIntoNewProject = nil
+        isNamingProject = false
+    }
+
+    private func createProject(named raw: String) {
+        let move = moveChatIntoNewProject
+        cancelNewProject()
+        guard let name = Self.validatedProjectName(raw) else { return }
+        let project = projectManager.create(name: name)
+        move?(project.id)
+    }
+
     /// Projects, sorted by name as in Settings → Projects, after the search.
     private var filteredProjects: [Project] {
         projectManager.projects
@@ -816,10 +917,10 @@ struct ChatSessionSidebar: View {
             }
     }
 
-    /// One group per project below Agents, in the Agents header's anatomy:
+    /// One group per project above Agents, in the Agents header's anatomy:
     /// the name folds its chats open or closed, + starts a New Chat in it,
     /// and the hover gear opens its page in Settings → Projects, where
-    /// projects are created and edited.
+    /// projects are edited.
     @ViewBuilder
     private func projectSection(_ project: Project) -> some View {
         let collapsed = isProjectCollapsed(project)
@@ -852,7 +953,7 @@ struct ChatSessionSidebar: View {
                 Label(LCached("Open Settings"), systemImage: "gearshape")
             }
         }
-        .padding(.top, theme.space.s14)
+        .padding(.top, theme.space.s2)
         if !collapsed {
             let recent = navigatorProjectChats(for: project)
             let count = visibleChatCounts[project.id] ?? 5
@@ -2101,6 +2202,63 @@ struct NavigatorLinkRow<Trailing: View>: View {
     }
 }
 
+/// The sidebar's inline "new project" row: a focused name field in the
+/// link row's anatomy. Return creates, Esc cancels, and leaving the field
+/// creates when a name was typed (as renaming an agent does).
+private struct NewProjectNameRow: View {
+    let onCommit: (String) -> Void
+    let onCancel: () -> Void
+
+    @Environment(\.theme) private var theme
+    @State private var text = ""
+    @State private var isFinished = false
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: theme.space.s0) {
+            Image(systemName: "folder.badge.plus")
+                .glyphSize(.footnote)
+                .foregroundStyle(theme.text.secondary)
+                .frame(width: NavigatorRowMetrics.iconColumn)
+                .padding(.leading, NavigatorRowMetrics.leadingInset)
+                .padding(.trailing, NavigatorRowMetrics.iconGap)
+            TextField(text: $text, prompt: Text("Project name", bundle: .module)) {
+                Text("Project name", bundle: .module)
+            }
+            .textFieldStyle(.plain)
+            .textStyle(.label, weight: 500)
+            .foregroundStyle(theme.text.primary)
+            .focused($isFocused)
+            .onSubmit(finish)
+            .onExitCommand(perform: cancel)
+            .onChange(of: isFocused) { _, focused in
+                if !focused { finish() }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, NavigatorRowMetrics.trailingInset)
+        }
+        .frame(height: NavigatorRowMetrics.rowHeight)
+        .onAppear {
+            // After the menu that opened the row has closed, or AppKit hands
+            // first responder back to the previous field.
+            DispatchQueue.main.async { isFocused = true }
+        }
+    }
+
+    /// An empty name cancels, so a stray click away leaves nothing behind.
+    private func finish() {
+        guard !isFinished else { return }
+        isFinished = true
+        if ChatSessionSidebar.validatedProjectName(text) != nil { onCommit(text) } else { onCancel() }
+    }
+
+    private func cancel() {
+        guard !isFinished else { return }
+        isFinished = true
+        onCancel()
+    }
+}
+
 extension NavigatorLinkRow where Trailing == EmptyView {
     init(icon: String, title: String, count: Int? = nil, isSelected: Bool = false, action: @escaping () -> Void) {
         self.init(icon: icon, title: title, count: count, isSelected: isSelected, action: action) { EmptyView() }
@@ -3265,10 +3423,13 @@ private struct SessionRow: View {
     let onDelete: () -> Void
     let onToggleArchive: () -> Void
     let onTogglePin: () -> Void
-    /// Projects available as move targets. Empty hides the move menu.
+    /// Projects available as move targets. Empty hides the move menu unless `onNewProject` is set.
     var projects: [Project] = []
     /// Move this session into a project (nil = remove from its project).
     var onSetProject: ((UUID?) -> Void)? = nil
+    /// Ask for a name, create a project and move this session into it.
+    /// Lets the move menu show even when no project exists yet.
+    var onNewProject: (() -> Void)? = nil
     let onExport: (ChatSessionSidebar.ExportFormat) -> Void
     var prepareExport: (() -> Void)? = nil
     /// Stop this row's live run. Only rendered while `activityStatus` is set.
@@ -3680,7 +3841,7 @@ private struct SessionRow: View {
                         Image(systemName: session.pinned ? "pin.slash" : "pin")
                     }
                 }
-                if !projects.isEmpty, let onSetProject {
+                if let onSetProject, !projects.isEmpty || onNewProject != nil {
                     Menu {
                         moveToProjectItems(onMove: onSetProject)
                     } label: {
@@ -3742,7 +3903,8 @@ private struct SessionRow: View {
     // MARK: - Move to Project
 
     /// Menu rows for moving this session: one per project (checkmark on the
-    /// current one) plus "Remove from Project" when the session is in one.
+    /// current one), New Project…, and "Remove from Project" when the
+    /// session is in one.
     @ViewBuilder
     private func moveToProjectItems(onMove: @escaping (UUID?) -> Void) -> some View {
         ForEach(projects) { project in
@@ -3753,6 +3915,16 @@ private struct SessionRow: View {
                     Text(verbatim: project.name)
                 } icon: {
                     Image(systemName: project.id == session.projectId ? "checkmark" : "folder")
+                }
+            }
+        }
+        if let onNewProject {
+            if !projects.isEmpty { Divider() }
+            Button(action: onNewProject) {
+                Label {
+                    Text("New Project…", bundle: .module)
+                } icon: {
+                    Image(systemName: "folder.badge.plus")
                 }
             }
         }

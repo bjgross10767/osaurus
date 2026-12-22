@@ -69,7 +69,13 @@ Rules that follow from this:
   of the list with "N selected", Select all M, Pin/Unpin,
   Archive/Unarchive, Delete and a clear button; the sidebar's own bar
   hides while the page is on screen.
-- Sidebar groups (Pinned, Agents, each agent) fold from anywhere on their
+- Sidebar order: the Orchestrator, Pinned, the Projects block (a Projects
+  header with +, or a compact `New Project…` row while there are none;
+  one group per project), then Agents and the shared and workspace
+  sections. + and `New Project…` open an inline name row (Return
+  creates, Esc cancels); a chat's Move to Project menu ends with
+  `New Project…`, which creates the project and moves that chat into it.
+- Sidebar groups (Pinned, Projects, Agents, each agent) fold from anywhere on their
   row; a trailing action such as Agents' + keeps its own click. The
   Orchestrator is always the first row, in no group: it is the core agent
   and is always there. A pinned chat leaves its agent's list for the
