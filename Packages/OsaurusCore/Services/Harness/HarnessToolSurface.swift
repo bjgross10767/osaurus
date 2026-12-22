@@ -34,7 +34,11 @@ enum HarnessToolSurface {
         names.formUnion(ToolRegistry.shared.toolGrantSnapshot(agentId: agentId).enabledDynamicNames)
         names.formUnion(ClaudeCodeConfiguration.osaurusReadOnlyTools)
         if allowsConfigWrites { names.insert(HarnessGrantStore.configWriteToolName) }
-        return filtered(names)
+        // The chat relay tools are on the external deny list but bound to the
+        // harness token's own chat, so `filtered` would drop them. They stay
+        // when the agent has them (the global setting, or its own pick).
+        let relay = names.intersection(ChatRelayPolicy.toolNames)
+        return filtered(names).union(relay)
     }
 
     /// What no harness token may list, whatever the agent's settings say.

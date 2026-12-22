@@ -512,7 +512,18 @@ public final class ToolRegistry: ObservableObject {
         // Readability extraction), which is dynamic so its large
         // schema/results stay out of the always-loaded baseline.
         let nativeDynamic: [OsaurusTool] = agentChannelTools + [SearchAndExtractTool()]
-        return BuiltInToolSet(builtIns: builtIns, nativeDynamic: nativeDynamic)
+        return BuiltInToolSet(builtIns: builtIns + chatRelayTools, nativeDynamic: nativeDynamic)
+    }
+
+    /// Chat-to-chat messaging. Always registered; the composer strips them
+    /// unless the chat relay setting is on or the agent opts in, and they are
+    /// never reachable from an external surface (a verified harness bridge
+    /// call is the one carve-out).
+    nonisolated private static var chatRelayTools: [OsaurusTool] {
+        [
+            ChatListTool(), ChatSendTool(), ChatHoldTool(), ChatArchiveTool(), ChatUnarchiveTool(),
+            ChatCreateTool(), ChatSetProjectTool(),
+        ]
     }
 
     /// Register built-in tools that are always available.
@@ -735,6 +746,12 @@ public final class ToolRegistry: ObservableObject {
         // the interactive approval modal.
         "update_skill",
         SkillAddTool.toolName,
+        // Chat-to-chat messaging acts as the calling chat, which an external
+        // surface has none of. A verified harness bridge call is the one
+        // exception (`ChatRelayPolicy.isVerifiedHarnessCall`).
+        ChatListTool.toolName, ChatSendTool.toolName, ChatHoldTool.toolName,
+        ChatArchiveTool.toolName, ChatUnarchiveTool.toolName, ChatCreateTool.toolName,
+        ChatSetProjectTool.toolName,
         // Writes long-term memory that every later chat is primed with; an
         // external caller must not be able to plant facts.
         "remember",
@@ -802,6 +819,7 @@ public final class ToolRegistry: ObservableObject {
         guard ChatExecutionContext.isExternalSurface,
             externallyDeniedToolNames.contains(name)
         else { return false }
+        if ChatRelayPolicy.isVerifiedHarnessCall(name) { return false }
         if ChatExecutionContext.authenticatedHostFolderRoot != nil,
             hostFolderAllowedWhenAuthenticated.contains(name)
         {
@@ -3917,6 +3935,10 @@ public final class ToolRegistry: ObservableObject {
         SkillAddTool.toolName,
         // Few chats ask for a phone call.
         CallUserTool.toolName, ArrangeCallbackTool.toolName,
+        // Opt-in unless the chat relay setting gives them to every agent.
+        ChatListTool.toolName, ChatSendTool.toolName, ChatHoldTool.toolName,
+        ChatArchiveTool.toolName, ChatUnarchiveTool.toolName, ChatCreateTool.toolName,
+        ChatSetProjectTool.toolName,
     ]
 
     /// Built-in tools deferred behind `capabilities` in a code-only working

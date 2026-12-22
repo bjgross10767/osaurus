@@ -90,6 +90,96 @@ enum BuiltinToolOutputSchemas {
             "unix_seconds": S.integer("Seconds since 1970."),
         ], required: ["iso8601", "timezone"])
 
+    static let chatList = S.object(
+        [
+            "chats": S.array(
+                S.object(
+                    [
+                        "id": S.string("Chat id (lowercase UUID); pass it as `to` to `chat_send`."),
+                        "title": S.string("Chat title."),
+                        "last_active": S.string("Last activity, ISO 8601."),
+                        "is_open": S.boolean("The chat is open or live."),
+                        "is_harness_agent": S.boolean("Its agent is a harness (Claude Code) agent."),
+                        "archived": S.boolean("The chat is archived; `chat_unarchive` brings it back."),
+                        "created_by": S.string("Id of the chat that started this one with `chat_create`, when one did."),
+                        "project": S.string("Name of the project the chat is in, when it is in one."),
+                    ],
+                    required: ["id", "title", "last_active", "is_open", "is_harness_agent", "archived"]
+                ),
+                "Matching chats, newest activity first."
+            ),
+            "total_matching": S.integer("Chats that matched before `limit`."),
+            "truncated": S.boolean("More chats matched than were returned."),
+        ],
+        required: ["chats", "total_matching", "truncated"]
+    )
+
+    static let chatSend = S.object(
+        [
+            "message_id": S.string("Id of the delivered message; a reply cites it as `in_reply_to`."),
+            "to_chat_id": S.string("Id of the receiving chat."),
+            "to_title": S.string("Title of the receiving chat."),
+            "is_reply": S.boolean("The message was delivered as the reply to `in_reply_to`."),
+            "reply_needed": S.boolean("The receiver was asked to reply."),
+            "regarding": S.string(
+                "Set when `in_reply_to` was given but this chat may not answer it: the message was sent as a "
+                    + "new message about that one."
+            ),
+            "note": S.string("What happens next."),
+        ],
+        required: ["message_id", "to_chat_id", "to_title", "is_reply", "note"]
+    )
+
+    static let chatHold = S.object(
+        [
+            "message_id": S.string("Id of the held message."),
+            "from_chat_id": S.string("Id of the chat that sent it; send the reply there."),
+            "deadline": S.string("When the sender gets an automatic acknowledgement instead, ISO 8601."),
+            "note": S.string("What happens next."),
+        ],
+        required: ["message_id", "from_chat_id", "deadline", "note"]
+    )
+
+    static let chatArchiveToggle = S.object(
+        [
+            "ok": S.boolean("The chat is now in the requested state."),
+            "chat_id": S.string("Id of the chat."),
+            "title": S.string("Title of the chat."),
+            "archived": S.boolean("Whether the chat is archived now."),
+            "changed": S.boolean("False when the chat was already in that state."),
+        ],
+        required: ["ok", "chat_id", "title", "archived", "changed"]
+    )
+
+    static let chatCreate = S.object(
+        [
+            "ok": S.boolean("The chat was created."),
+            "chat_id": S.string("Id of the new chat; pass it as `to` to `chat_send`."),
+            "title": S.string("Title of the new chat."),
+            "agent_id": S.string("Id of the new chat's agent."),
+            "agent_name": S.string("Name of the new chat's agent."),
+            "opened": S.boolean("The chat was opened in a window."),
+            "project_id": S.string("Id of the project the chat was put in, when `project` was given."),
+            "project_name": S.string("Name of that project."),
+            "message_id": S.string("Id of the first message, when one was delivered."),
+            "message_error": S.string("Why the first message was not delivered, when it was not."),
+            "note": S.string("What happens next."),
+        ],
+        required: ["ok", "chat_id", "title", "agent_id", "agent_name", "opened"]
+    )
+
+    static let chatSetProject = S.object(
+        [
+            "ok": S.boolean("The chat is now in the requested project (or none)."),
+            "chat_id": S.string("Id of the chat."),
+            "title": S.string("Title of the chat."),
+            "project_id": S.nullable(S.string("Id of the chat's project now, null when it has none.")),
+            "project_name": S.nullable(S.string("Name of the chat's project now, null when it has none.")),
+            "changed": S.boolean("False when the chat was already in that project (or already had none)."),
+        ],
+        required: ["ok", "chat_id", "title", "project_id", "project_name", "changed"]
+    )
+
     static let calculate = S.object(
         [
             "expression": S.string("The expression."),
@@ -280,6 +370,13 @@ enum BuiltinToolOutputSchemas {
 extension WebSearchTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.webSearch } }
 extension SearchAndExtractTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.searchAndExtract } }
 extension CurrentTimeTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.currentTime } }
+extension ChatListTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatList } }
+extension ChatSendTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatSend } }
+extension ChatHoldTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatHold } }
+extension ChatArchiveTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatArchiveToggle } }
+extension ChatUnarchiveTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatArchiveToggle } }
+extension ChatSetProjectTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatSetProject } }
+extension ChatCreateTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatCreate } }
 extension CalculatorTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.calculate } }
 extension AskOwnerTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.askOwner } }
 extension ImageTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.image } }
