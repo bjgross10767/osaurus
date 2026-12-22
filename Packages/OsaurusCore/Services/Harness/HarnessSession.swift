@@ -37,11 +37,24 @@ actor HarnessSession {
     private var turn: ActiveTurn?
     private var settleWaiters: [CheckedContinuation<Void, Never>] = []
     private var stale = false
+    /// Work the process is still doing outside a turn Osaurus sent.
+    private var background = HarnessBackgroundActivity()
+    /// The last `background.isActive` handed to `activitySink`.
+    private var reportedBackgroundActive = false
+    /// Receives (chat id, active) whenever the process's background activity
+    /// starts or stops, in order.
+    private let activitySink: @Sendable (UUID, Bool) -> Void
 
     private static let log = Logger(subsystem: "com.dinoki.osaurus", category: "HarnessSession")
 
-    init(chatId: UUID) {
+    /// `activitySink` defaults to the chat's running ring; tests pass their
+    /// own.
+    init(
+        chatId: UUID,
+        activitySink: @escaping @Sendable (UUID, Bool) -> Void = HarnessActivityRelay.report
+    ) {
         self.chatId = chatId
+        self.activitySink = activitySink
     }
 
     // MARK: - State
@@ -54,6 +67,9 @@ actor HarnessSession {
     /// so a relaunch elsewhere can be reported.
     var launchedWorkingDirectory: String? { launchedFingerprint?.workingDirectory }
     var processId: Int32? { process?.pid }
+    /// Whether the process is still working after its turn: background tasks
+    /// it reported, or a turn it started itself to handle one.
+    var hasBackgroundActivity: Bool { background.isActive }
 
     /// Whether the next send would start a new process rather than reuse the
     /// running one.
@@ -231,6 +247,15 @@ actor HarnessSession {
         codec = nil
         plan = nil
         token = nil
+        background.reset()
+        publishBackgroundActivity()
+    }
+
+    private func publishBackgroundActivity() {
+        let active = background.isActive
+        guard active != reportedBackgroundActive else { return }
+        reportedBackgroundActive = active
+        activitySink(chatId, active)
     }
 
     private func processEnded(generation processGeneration: Int) async {
@@ -268,8 +293,17 @@ actor HarnessSession {
             try? await process?.send(reply)
         }
         for event in events {
+            background.note(event, duringTurn: turn != nil)
             await deliver(event)
         }
+        // A turn ending in a failure can have shut this process down already.
+        guard processGeneration == generation else { return }
+        background.noteCodec(
+            liveTasks: codec.liveBackgroundTaskIds,
+            awaitsFollowUp: codec.awaitsBackgroundFollowUp,
+            duringTurn: turn != nil
+        )
+        publishBackgroundActivity()
     }
 
     private func deliver(_ event: HarnessEvent) async {

@@ -11,6 +11,13 @@
 //
 //    {"type":"system","subtype":"init", ...}          session id, tool list
 //    {"type":"system","subtype":"status", ...}        "requesting", ...
+//    {"type":"system","subtype":"background_tasks_changed","tasks":[...]}
+//                                                     full live set of background
+//                                                     tasks (CLI 2.1.203 and later; shape from
+//                                                     the Agent SDK reference)
+//    {"type":"system","subtype":"task_notification", ...}
+//                                                     a background task ended; a
+//                                                     turn answering it follows
 //    {"type":"rate_limit_event","rate_limit_info":{...}}
 //    {"type":"stream_event","event":{ <raw Anthropic SSE event> }}
 //    {"type":"assistant","message":{...}}             COMPLETE message; only its
@@ -62,6 +69,15 @@ public enum ClaudeCodeStreamEvent: Sendable, Equatable {
     case fastModeUnavailable
     /// The CLI reported a failed turn.
     case failure(String)
+    /// The full set of background tasks still live (background shell
+    /// commands, Monitor watches, background subagents and workflows,
+    /// backgrounded MCP calls), by task id. Ambient tasks, which Claude Code
+    /// runs for its own operation, are left out.
+    case backgroundTasks(Set<String>)
+    /// A background task the session started finished, failed or was
+    /// stopped (`task_notification`). Claude Code answers it in a turn of
+    /// its own, which ends with a `result` frame.
+    case backgroundTaskEnded
 }
 
 /// Incremental NDJSON → `ClaudeCodeStreamEvent` decoder.
@@ -127,6 +143,14 @@ public struct ClaudeCodeStreamDecoder: Sendable {
                 if let model = root["model"] as? String, !model.isEmpty { initModel = model }
             case "compact_boundary":
                 return decodeCompactBoundary(root)
+            case "background_tasks_changed":
+                return Self.liveBackgroundTaskIds(root).map { [.backgroundTasks($0)] } ?? []
+            case "task_notification":
+                // Ambient tasks aren't the session's work, and a resumed
+                // process closing an earlier process's task (`reason`) starts
+                // no turn.
+                guard (root["ambient"] as? Bool) != true, root["reason"] == nil else { return [] }
+                return [.backgroundTaskEnded]
             default:
                 break
             }
@@ -142,6 +166,22 @@ public struct ClaudeCodeStreamDecoder: Sendable {
         default:
             return []
         }
+    }
+
+    // MARK: - background tasks
+
+    /// The non-ambient task ids in a `background_tasks_changed` frame, or nil
+    /// when the frame has no `tasks` array. The array is the full live set,
+    /// so each frame replaces the previous one; ambient entries are
+    /// excluded, as Claude Code's docs ask of activity indicators.
+    static func liveBackgroundTaskIds(_ root: [String: Any]) -> Set<String>? {
+        guard let tasks = root["tasks"] as? [[String: Any]] else { return nil }
+        return Set(
+            tasks.compactMap { task -> String? in
+                guard (task["ambient"] as? Bool) != true else { return nil }
+                return task["task_id"] as? String
+            }
+        )
     }
 
     // MARK: - stream_event

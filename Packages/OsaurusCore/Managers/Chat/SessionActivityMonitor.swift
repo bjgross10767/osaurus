@@ -26,7 +26,9 @@
 //    (`reportBackgroundJob`), results queued for it in
 //    `HostContinuationInbox` (`reportPendingRelay`), and delegated subagent
 //    chats (`linkChild`), whose working or waiting state rolls up to the
-//    parent.
+//    parent. A harness process still running background tasks, or a turn
+//    of its own, reports through `reportBackgroundJob`
+//    (`HarnessActivityRelay`).
 //
 //  Separately from live activity, a chat whose turn ended in an error the
 //  user must see carries a `ChatTurnFailure` (the red X) until the user
@@ -173,22 +175,22 @@ final class SessionActivityMonitor: ObservableObject {
         rebuild(sessionId)
     }
 
-    /// Replaces the set of sessions with a pending blocking attention item.
-    func reportAttention(waitingSessionIds: Set<UUID>) {
-        guard waitingSessionIds != attentionWaitingIds else { return }
-        let changed = waitingSessionIds.symmetricDifference(attentionWaitingIds)
-        attentionWaitingIds = waitingSessionIds
-        for id in changed { rebuild(id) }
-    }
-
     /// A background job the chat started began (`running`) or ended.
-    /// `jobId` is any id unique among the chat's jobs (the pid).
+    /// `jobId` is any id unique among the chat's jobs.
     func reportBackgroundJob(_ sessionId: UUID, jobId: String, running: Bool) {
         var jobs = backgroundJobs[sessionId] ?? []
         let changed = running ? jobs.insert(jobId).inserted : jobs.remove(jobId) != nil
         guard changed else { return }
         backgroundJobs[sessionId] = jobs.isEmpty ? nil : jobs
         rebuild(sessionId)
+    }
+
+    /// Replaces the set of sessions with a pending blocking attention item.
+    func reportAttention(waitingSessionIds: Set<UUID>) {
+        guard waitingSessionIds != attentionWaitingIds else { return }
+        let changed = waitingSessionIds.symmetricDifference(attentionWaitingIds)
+        attentionWaitingIds = waitingSessionIds
+        for id in changed { rebuild(id) }
     }
 
     /// Replaces the set of chats with a result queued for delivery.

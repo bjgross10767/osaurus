@@ -218,6 +218,18 @@ protocol HarnessCodec: AnyObject {
     func dialogResponse(id: String, response: HarnessDialogResponse) -> Data?
     /// Dialogs the harness is still waiting on.
     var pendingDialogIds: [String] { get }
+    /// Work the harness reported still running in the background (by its
+    /// own task id), which can outlast the turn that started it. Empty for
+    /// a protocol that doesn't report it.
+    var liveBackgroundTaskIds: Set<String> { get }
+    /// A background task ended and the harness will answer it in a turn of
+    /// its own that hasn't finished yet.
+    var awaitsBackgroundFollowUp: Bool { get }
+}
+
+extension HarnessCodec {
+    var liveBackgroundTaskIds: Set<String> { [] }
+    var awaitsBackgroundFollowUp: Bool { false }
 }
 
 enum HarnessAdapters {
