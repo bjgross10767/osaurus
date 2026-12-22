@@ -92,12 +92,20 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
     var agentList: [ChatRelayAgentInfo] = []
     var chatAgents: [UUID: UUID] = [:]
     var created: [Created] = []
+    /// Refused by the up-front check and by `createChat`, as the relay does.
     var createError: ChatRelayCreateError?
+    /// Refused by `createChat` only, after the check passed.
+    var createFailure: (any Error)?
+    var projectsDiscarded: [UUID] = []
 
     func agents() -> [ChatRelayAgentInfo] { agentList }
     func agentId(ofChat chatId: UUID) -> UUID? { chatAgents[chatId] }
+    func checkCanCreateChat(createdBy: UUID) throws {
+        if let createError { throw createError }
+    }
     func createChat(createdBy: UUID, agentId: UUID, title: String?, projectId: UUID?, open: Bool) throws -> UUID {
         if let createError { throw createError }
+        if let createFailure { throw createFailure }
         let id = UUID()
         created.append(
             Created(id: id, createdBy: createdBy, agentId: agentId, title: title, projectId: projectId, open: open)
@@ -111,6 +119,10 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
         projectList.append(project)
         projectsCreated.append(name)
         return project
+    }
+    func discardNewProject(id: UUID) {
+        projectsDiscarded.append(id)
+        projectList.removeAll { $0.id == id }
     }
     func setProject(chatId: UUID, projectId: UUID?) {
         projectCalls.append((chatId, projectId))
@@ -429,6 +441,7 @@ struct ChatRelayToolsTests {
             func setArchived(chatId: UUID, archived: Bool) {}
             func agents() -> [ChatRelayAgentInfo] { [] }
             func agentId(ofChat chatId: UUID) -> UUID? { nil }
+            func checkCanCreateChat(createdBy: UUID) throws {}
             func createChat(
                 createdBy: UUID,
                 agentId: UUID,
@@ -438,6 +451,7 @@ struct ChatRelayToolsTests {
             ) throws -> UUID { UUID() }
             func projects() -> [ChatRelayProjectInfo] { [] }
             func createProject(name: String) -> ChatRelayProjectInfo { ChatRelayProjectInfo(id: UUID(), name: name) }
+            func discardNewProject(id: UUID) {}
             func setProject(chatId: UUID, projectId: UUID?) {}
         }
         let target = chat("Docs")
@@ -962,6 +976,54 @@ struct ChatRelayToolsTests {
         }
         #expect(backend.projectsCreated == ["Nowhere"])
         #expect(backend.created.last?.projectId == blaze.id)
+    }
+
+    @Test func aRefusedCreateLeavesNoNewProjectBehind() async throws {
+        let args = #"{"agent":"Writer","project":"Fresh","create_project":true,"message":"go"}"#
+
+        // The hourly limit is checked before the project is made.
+        let limited = projectBackend()
+        limited.createError = .rateLimited(limit: 10)
+        let rateLimited = try await asNativeChat(UUID()) {
+            try await ChatCreateTool(backend: limited).execute(argumentsJSON: args)
+        }
+        #expect(ToolEnvelope.isError(rateLimited))
+        #expect(ToolEnvelope.failureMessage(rateLimited).contains("10 chats in the last hour"))
+        #expect(limited.projectsCreated.isEmpty && limited.created.isEmpty && limited.sent.isEmpty)
+        #expect(limited.projectList == [kenseme, blaze])
+
+        // So is the agent.
+        let noAgent = projectBackend()
+        let unknownAgent = try await asNativeChat(UUID()) {
+            try await ChatCreateTool(backend: noAgent).execute(
+                argumentsJSON: #"{"agent":"Nobody","project":"Fresh","create_project":true}"#
+            )
+        }
+        #expect(ToolEnvelope.failureMessage(unknownAgent).contains("No agent matches"))
+        #expect(noAgent.projectsCreated.isEmpty && noAgent.created.isEmpty)
+
+        // A refusal after the project exists rolls it back.
+        struct Refused: Error {}
+        let late = projectBackend()
+        late.createFailure = Refused()
+        let lateRefusal = try await asNativeChat(UUID()) {
+            try await ChatCreateTool(backend: late).execute(argumentsJSON: args)
+        }
+        #expect(ToolEnvelope.isError(lateRefusal))
+        #expect(late.projectsCreated == ["Fresh"])
+        #expect(late.projectsDiscarded.count == 1)
+        #expect(late.projectList == [kenseme, blaze])
+        #expect(late.created.isEmpty && late.sent.isEmpty)
+
+        // An existing project is never discarded.
+        let existing = projectBackend()
+        existing.createFailure = Refused()
+        _ = try await asNativeChat(UUID()) {
+            try await ChatCreateTool(backend: existing).execute(
+                argumentsJSON: #"{"project":"Blaze","create_project":true}"#
+            )
+        }
+        #expect(existing.projectsDiscarded.isEmpty && existing.projectList == [kenseme, blaze])
     }
 
     @Test func createValidatesProjectArguments() async throws {

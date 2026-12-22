@@ -99,6 +99,13 @@ final class ChatRelayService {
         return held
     }
 
+    /// Throws `ChatRelayCreateError` when `createdBy` may not start another
+    /// chat yet. Creates nothing.
+    func checkCanCreateChat(createdBy: UUID) throws {
+        start()
+        try engine.checkCanCreate(by: createdBy)
+    }
+
     /// Starts a new, empty chat with `agentId` for `createdBy` (the calling
     /// chat as bound by the host), through `ChatSessionsManager.createNew`,
     /// the same headless creation the app uses elsewhere. `open`: shown in a

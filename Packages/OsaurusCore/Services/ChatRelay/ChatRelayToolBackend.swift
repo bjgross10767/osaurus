@@ -63,6 +63,9 @@ protocol ChatRelayToolBackend {
     func agents() -> [ChatRelayAgentInfo]
     /// The agent of an existing chat, nil when unknown.
     func agentId(ofChat chatId: UUID) -> UUID?
+    /// Throws `ChatRelayCreateError` when `createdBy` may not start a chat
+    /// now, without creating anything.
+    func checkCanCreateChat(createdBy: UUID) throws
     /// Starts a new, empty chat, in `projectId` when given (stamped before
     /// its first turn). Throws `ChatRelayCreateError`.
     func createChat(createdBy: UUID, agentId: UUID, title: String?, projectId: UUID?, open: Bool) throws -> UUID
@@ -70,6 +73,9 @@ protocol ChatRelayToolBackend {
     func projects() -> [ChatRelayProjectInfo]
     /// Makes a new project with the name (no instructions, knowledge or folder).
     func createProject(name: String) -> ChatRelayProjectInfo
+    /// Removes a project `createProject` just made, when the chat it was made
+    /// for could not be created. Never called for any other project.
+    func discardNewProject(id: UUID)
     /// Puts the chat in the project, or takes it out of its project when nil.
     func setProject(chatId: UUID, projectId: UUID?)
 }
@@ -160,6 +166,10 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
         ChatRelayLiveSink.agentId(of: chatId)
     }
 
+    func checkCanCreateChat(createdBy: UUID) throws {
+        try ChatRelayService.shared.checkCanCreateChat(createdBy: createdBy)
+    }
+
     func createChat(createdBy: UUID, agentId: UUID, title: String?, projectId: UUID?, open: Bool) throws -> UUID {
         try ChatRelayService.shared.createChat(
             createdBy: createdBy,
@@ -177,6 +187,10 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
     func createProject(name: String) -> ChatRelayProjectInfo {
         let project = ProjectManager.shared.create(name: name)
         return ChatRelayProjectInfo(id: project.id, name: project.name)
+    }
+
+    func discardNewProject(id: UUID) {
+        ProjectManager.shared.delete(id: id)
     }
 
     func setProject(chatId: UUID, projectId: UUID?) {

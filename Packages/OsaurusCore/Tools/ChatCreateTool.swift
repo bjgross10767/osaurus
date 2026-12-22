@@ -169,8 +169,22 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
             case .refused(let envelope):
                 return envelope
             }
-            // Refuse an unknown or ambiguous project before anything exists.
+            // Every refusal comes before anything exists: the hourly limit
+            // here, an unknown or ambiguous project below.
+            do {
+                try backend.checkCanCreateChat(createdBy: callerId)
+            } catch let error as ChatRelayCreateError {
+                return ToolEnvelope.failure(
+                    kind: .rejected,
+                    message: error.localizedDescription,
+                    tool: tool,
+                    retryable: false
+                )
+            } catch {
+                return ToolEnvelope.failure(kind: .executionError, message: error.localizedDescription, tool: tool)
+            }
             var project: ChatRelayProjectInfo?
+            var madeProject = false
             if !projectAddress.isEmpty {
                 switch ChatRelayProjectResolver.outcome(
                     for: projectAddress,
@@ -183,6 +197,7 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
                     project = found
                 case .create(let name):
                     project = backend.createProject(name: name)
+                    madeProject = true
                 case .refused(let envelope):
                     return envelope
                 }
@@ -196,14 +211,17 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
                     projectId: project?.id,
                     open: open
                 )
-            } catch let error as ChatRelayCreateError {
-                return ToolEnvelope.failure(
-                    kind: .rejected,
-                    message: error.localizedDescription,
-                    tool: tool,
-                    retryable: false
-                )
             } catch {
+                // A project made for this chat must not outlive the refusal.
+                if madeProject, let project { backend.discardNewProject(id: project.id) }
+                if let error = error as? ChatRelayCreateError {
+                    return ToolEnvelope.failure(
+                        kind: .rejected,
+                        message: error.localizedDescription,
+                        tool: tool,
+                        retryable: false
+                    )
+                }
                 return ToolEnvelope.failure(kind: .executionError, message: error.localizedDescription, tool: tool)
             }
 
