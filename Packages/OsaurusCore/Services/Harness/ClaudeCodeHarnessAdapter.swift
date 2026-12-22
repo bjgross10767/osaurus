@@ -181,6 +181,9 @@ struct ClaudeCodeHarnessAdapter: HarnessAdapter {
                 promptParts.append(routing)
             }
         }
+        if let note = ClaudeCodeFastMode.systemPromptNote(enabled: context.fastMode) {
+            promptParts.append(note)
+        }
         if !promptParts.isEmpty {
             // A file, not `--append-system-prompt`: argv is visible to every
             // process the user runs.
@@ -198,6 +201,23 @@ struct ClaudeCodeHarnessAdapter: HarnessAdapter {
             agentId: context.agentId,
             workingDirectory: context.workingDirectory
         )
+        if context.fastMode {
+            // Non-interactive sessions take fast mode only from `--settings`
+            // at start; merged so a runtime's own settings are kept.
+            let merge = ClaudeCodeFastMode.mergingSettings(into: arguments)
+            arguments = merge.arguments
+            if let json = merge.privateSettingsJSON {
+                let url = try HarnessScratch.writePrivateFile(
+                    named: "settings-\(UUID().uuidString).json",
+                    contents: json,
+                    in: privateDirectory
+                )
+                temporaryFiles.append(url)
+                arguments = arguments.map {
+                    $0.replacingOccurrences(of: ClaudeCodeFastMode.pathPlaceholder, with: url.path)
+                }
+            }
+        }
 
         var environment = runtime.environment
         if environment["MCP_TOOL_TIMEOUT"] == nil {
@@ -324,6 +344,8 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                         isError: status != "allowed_warning"
                     )
                 )
+            case .fastModeUnavailable:
+                events.append(.fastModeUnavailable)
             case .failure(let detail):
                 failure = detail
             }

@@ -119,6 +119,9 @@ struct FloatingInputCard: View {
     /// Delivered through the environment because the card's initializer
     /// call site in `ChatView` is already at the type-checker's limit.
     @Environment(\.composerGeneration) private var composerGeneration
+    /// Set by a Claude Code chat so the fast mode chip can show and turn it off.
+    @Environment(\.composerFastMode) private var composerFastMode
+    @ObservedObject private var fastModeStore = ClaudeCodeFastModeStore.shared
     /// Settings ▸ Chat ▸ Check Spelling While Typing, applied live to the
     /// composer's NSTextView.
     @AppStorage(ComposerSpellCheckSetting.defaultsKey)
@@ -2984,7 +2987,17 @@ extension FloatingInputCard {
         if !isRemoteAgentRun, ToolApprovalResolver.chatSkipReason(agentId: effectiveAgentId) != nil { count += 1 }
         // Configuration chip, or the folder chip once a folder is active.
         if !isRemoteAgentRun, folderState.hasSelection { count += 1 }
+        if showsFastModeChip { count += 1 }
         return count
+    }
+
+    /// Fast mode is on for this Claude Code chat.
+    private var showsFastModeChip: Bool {
+        guard let chatId = composerFastMode?.chatId else { return false }
+        return ClaudeCodeFastMode.showsIndicator(
+            harness: harnessRuntime.map { .resolved($0) },
+            enabled: fastModeStore.isEnabled(chatId: chatId)
+        )
     }
 
     /// The interactive toggle chips (auto-speak, sandbox, folder)
@@ -3000,6 +3013,10 @@ extension FloatingInputCard {
         HStack(spacing: theme.space.s6) {
             if autoSpeakAssistant {
                 autoSpeakToggleChip(compact: compact)
+            }
+
+            if showsFastModeChip, let turnOff = composerFastMode?.turnOff {
+                FastModeComposerChip(compact: compact, turnOff: turnOff)
             }
 
             if isSandboxLeaseBlocked {

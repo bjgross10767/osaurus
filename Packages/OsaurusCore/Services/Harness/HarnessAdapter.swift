@@ -20,6 +20,8 @@ public enum HarnessEvent: Sendable, Equatable {
     /// A status line worth showing inline (retry, compaction, rate limit,
     /// extension notification).
     case notice(String, isError: Bool)
+    /// Claude Code dropped fast mode because usage credits ran out.
+    case fastModeUnavailable
     /// The harness is blocked on a question for the user.
     case dialog(HarnessDialogRequest)
     /// `promptTokens` is nil when the harness doesn't report it.
@@ -110,6 +112,9 @@ struct HarnessLaunchContext: Sendable {
     /// The Default agent's teammate routing note, appended once its Osaurus
     /// tools attach.
     var teammateRoutingNote: String?
+    /// The chat's Claude Code fast mode (`/fast`). Part of the fingerprint:
+    /// a non-interactive session reads it only at launch.
+    var fastMode = false
 
     struct Fingerprint: Hashable {
         let runtime: HarnessRuntime
@@ -120,6 +125,7 @@ struct HarnessLaunchContext: Sendable {
         let serverReachable: Bool
         let osaurusToolNames: Set<String>
         let teammateRoutingNote: String?
+        let fastMode: Bool
     }
 
     /// The Architect keeps its fixed persona and tool surface on every
@@ -135,7 +141,8 @@ struct HarnessLaunchContext: Sendable {
             claudeCode: claudeCode,
             serverReachable: serverReachable,
             osaurusToolNames: osaurusToolNames,
-            teammateRoutingNote: teammateRoutingNote
+            teammateRoutingNote: teammateRoutingNote,
+            fastMode: fastMode
         )
     }
 }

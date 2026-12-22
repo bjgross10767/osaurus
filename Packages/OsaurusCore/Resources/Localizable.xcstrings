@@ -315,6 +315,244 @@
     "Don't ask again for this folder…" : {
       "comment" : "Button on the too-large-to-snapshot approval card that stops asking for shell commands in this folder."
     },
+    "Fast mode is already OFF" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Der Schnellmodus ist bereits AUS"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "빠른 모드가 이미 꺼져 있습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Быстрый режим уже выключен"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已处于关闭状态"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已處於關閉狀態"
+          }
+        }
+      }
+    },
+    "Fast mode is already ON ↯" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Der Schnellmodus ist bereits EIN ↯"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "빠른 모드가 이미 켜져 있습니다 ↯"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Быстрый режим уже включён ↯"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已处于开启状态 ↯"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已處於開啟狀態 ↯"
+          }
+        }
+      }
+    },
+    "Fast mode on" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Schnellmodus an"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "빠른 모드 켜짐"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Быстрый режим включен"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已开启"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已開啟"
+          }
+        }
+      }
+    },
+    "Fast mode is on: billed to usage credits. Click to turn off." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Der Schnellmodus ist an: Abrechnung über Nutzungsguthaben. Zum Ausschalten klicken."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "빠른 모드가 켜져 있습니다: 사용량 크레딧으로 청구됩니다. 끄려면 클릭하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Быстрый режим включен: оплата за счет кредитов использования. Нажмите, чтобы выключить."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已开启：按使用额度计费。点击关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已開啟：按使用額度計費。點擊關閉。"
+          }
+        }
+      }
+    },
+    "Fast mode is unavailable: usage credits are off. Fast mode was turned off for this chat." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Der Schnellmodus ist nicht verfügbar: Nutzungsguthaben ist aus. Der Schnellmodus wurde für diesen Chat ausgeschaltet."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "빠른 모드를 사용할 수 없습니다: 사용량 크레딧이 꺼져 있습니다. 이 채팅의 빠른 모드를 껐습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Быстрый режим недоступен: кредиты использования отключены. Быстрый режим выключен для этого чата."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式不可用：使用额度已关闭。已为此聊天关闭快速模式。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式不可用：使用額度已關閉。已為此聊天關閉快速模式。"
+          }
+        }
+      }
+    },
+    "Fast mode OFF" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Schnellmodus AUS"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "빠른 모드 꺼짐"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Быстрый режим ВЫКЛ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已关闭"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已關閉"
+          }
+        }
+      }
+    },
+    "Fast mode ON ↯" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Schnellmodus EIN ↯"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "빠른 모드 켜짐 ↯"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Быстрый режим ВКЛ ↯"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已开启 ↯"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速模式已開啟 ↯"
+          }
+        }
+      }
+    },
     "Run Commands in This Folder Without Snapshots?" : {
       "comment" : "Title of the confirmation shown after choosing to stop asking about snapshots for a folder."
     },
@@ -377,6 +615,74 @@
     },
     "%lld chats copied from before sync" : {
 
+    },
+    "1 message" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "1 Nachricht"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "메시지 1개"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "1 сообщение"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "1 条消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "1 則訊息"
+          }
+        }
+      }
+    },
+    "about %@, ~%@ tokens" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "etwa %@, ca. %@ Tokens"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "약 %@, 약 %@ 토큰"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "около %@, ~%@ токенов"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "约 %@，约 %@ 个 token"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "約 %@，約 %@ 個詞元"
+          }
+        }
+      }
     },
     "Copies the chats saved before sync from this Mac's old chat history into your chats again. Chats already here, and chats you deleted, are skipped." : {
 
@@ -1172,6 +1478,40 @@
     },
     "%@ has nothing Osaurus can add." : {
 
+    },
+    "%d messages" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%d Nachrichten"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "메시지 %d개"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Сообщений: %d"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%d 条消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%d 則訊息"
+          }
+        }
+      }
     },
     "%lld skills or packs have newer versions." : {
 

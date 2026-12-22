@@ -52,6 +52,8 @@ public enum ClaudeCodeStreamEvent: Sendable, Equatable {
     case stats(outputTokens: Int, tokensPerSecond: Double, stopReason: String?, promptTokens: Int? = nil)
     /// Subscription rate-limit notice. Surfaced verbatim rather than retried.
     case rateLimit(status: String, utilization: Double, resetsAt: Date?)
+    /// The CLI reported it is out of usage credits and dropped fast mode.
+    case fastModeUnavailable
     /// The CLI reported a failed turn.
     case failure(String)
 }
@@ -107,6 +109,7 @@ public struct ClaudeCodeStreamDecoder: Sendable {
             if (root["subtype"] as? String) == "init", let id = root["session_id"] as? String {
                 sessionId = id
             }
+            if ClaudeCodeFastMode.isOutOfCreditsNotification(root) { return [.fastModeUnavailable] }
             return []
 
         // `assistant` is the assembled duplicate of the deltas we already
