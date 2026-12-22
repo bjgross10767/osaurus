@@ -69,7 +69,7 @@ struct FastModeComposerChip: View {
                 }
             }
             .composerChipSurface(invalid: false)
-            .background(Capsule().fill(theme.status.warning.foreground.opacity(0.12)))
+            .background(Capsule().fill(theme.status.warning.background))
         }
         .composerChipButtonStyle()
         .composerChipFocus()
