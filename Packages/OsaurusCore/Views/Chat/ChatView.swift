@@ -439,6 +439,14 @@ final class ChatSession: ObservableObject {
     @Published var modelControls: [String: ChatModelControls] = [:]
     @Published var nextTurnOverrides = ChatTurnOverrides()
     @Published var turnParametersError: String?
+    /// Why a UserPromptSubmit hook blocked the last message (ChatSession+Hooks.swift).
+    @Published var promptHookNotice: String?
+    var hookState = ChatHookState()
+
+    /// No run, handshake or queued work, so a hook may start the next turn.
+    var isIdleForHookContinuation: Bool {
+        activeRunId == nil && !isStreaming && preSendHandshakeTask == nil
+    }
 
     func captureGenerationControls(overrides: ChatTurnOverrides? = nil) -> ChatTurnGenerationControls {
         let saved = AgentManager.shared.effectiveGenerationSettings(for: agentId ?? Agent.defaultId)
@@ -5517,6 +5525,7 @@ final class ChatSession: ObservableObject {
             flushQueuedSendIfEligible()
         }
         suppressQueuedSendFlushForCurrentRun = false
+        runStopHooksIfEligible(turnRan: hadLiveRun, folderContinuationPending: pendingWorkingFolderContinuation)
         continueAfterWorkingFolderAttachIfEligible()
     }
 
@@ -7746,6 +7755,13 @@ final class ChatSession: ObservableObject {
         if hasContent, generationControls == nil, turnOverrides == nil {
             nextTurnOverrides = ChatTurnOverrides()
         }
+        promptHookNotice = nil
+        // SessionStart / UserPromptSubmit hooks that must pass first. nil
+        // (always, with hooks off) keeps the synchronous send below.
+        let promptHooks = preparePromptHooks(
+            hasContent: hasContent,
+            isHostContinuation: resolvedTaskIntent == .hostContinuation
+        )
 
         // A new send supersedes the previous turn's follow-up suggestions:
         // clear them so stale rows never linger beneath an older message while
@@ -7806,7 +7822,7 @@ final class ChatSession: ObservableObject {
         // turn is appended inside send() (callers and tests rely on this).
         // Only a model switch still settling or an in-flight warm-up
         // generation requires the async handshake first.
-        guard warmupController.needsPreSendHandshake else {
+        guard warmupController.needsPreSendHandshake || promptHooks != nil else {
             dispatchSend(
                 trimmed: trimmed,
                 taskIntent: resolvedTaskIntent,
@@ -7855,12 +7871,31 @@ final class ChatSession: ObservableObject {
                 self.preSendHandshakeEpoch == handshakeEpoch
             else { return }
 
+            var sendAttachments = attachments
+            if let promptHooks {
+                let hookResult = await self.runPromptHooks(promptHooks, prompt: trimmed)
+                guard !Task.isCancelled, self.preSendHandshakeEpoch == handshakeEpoch else { return }
+                if hookResult.blocked {
+                    self.preSendHandshakeTask = nil
+                    self.awaitingPreSendHandshake = false
+                    self.rollbackPreAppendedUserTurn(preAppendedUserTurn, restoringDraft: (trimmed, attachments))
+                    self.restoreTurnsRollbackAfterAbortedRegeneration()
+                    self.promptHookNotice = Self.promptBlockedNotice(reason: hookResult.blockReason)
+                    self.rebuildVisibleBlocks()
+                    return
+                }
+                if let context = Self.hookContextAttachment(hookResult.additionalContext) {
+                    sendAttachments.append(context)
+                    preAppendedUserTurn?.attachments = sendAttachments
+                }
+            }
+
             self.preSendHandshakeTask = nil
             self.awaitingPreSendHandshake = false
             self.dispatchSend(
                 trimmed: trimmed,
                 taskIntent: resolvedTaskIntent,
-                attachments: attachments,
+                attachments: sendAttachments,
                 hasContent: hasContent,
                 preAppendedUserTurn: preAppendedUserTurn,
                 preAppendIntroducedFirstTurn: preAppendIntroducedFirstTurn,
@@ -12363,7 +12398,7 @@ struct ChatView: View {
                             // from the paired iPhone): nothing can be sent there, and the
                             // notice above says where it continues.
                             if !isReadOnlyConversation {
-                                if let error = observedSession.turnParametersError {
+                                if let error = observedSession.composerNotice {
                                     Text(error).textStyle(.caption).foregroundStyle(theme.status.error.foreground)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .readableColumnRow()

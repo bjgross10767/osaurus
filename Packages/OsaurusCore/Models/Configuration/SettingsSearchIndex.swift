@@ -1440,6 +1440,30 @@ public enum SettingsSearchIndex {
             disambiguation:
                 "Global switch for every agent: tools set to Ask run without an approval card. Tools set to Deny, sends and deletes, MCP tools their server marks destructive, configuration changes, delegation, image and video costs, Computer or Browser Use, and teammates on a shared agent still ask. To turn approvals off or keep them on for one custom agent instead, use Tool Approvals on that agent's Tools tab, which can override this switch either way."
         ),
+            // User hooks (docs/HOOKS.md): shell commands from hooks.json that run
+            // before and after tool calls, on prompt submit and at turn end.
+            .init(
+                id: "tools.hooks",
+                tab: .tools,
+                section: "All Tools",
+                title: "Run Hooks",
+                keywords: [
+                    "hooks", "hook", "claude code hooks", "pretooluse", "posttooluse", "userpromptsubmit",
+                    "stop hook", "sessionstart", "lifecycle", "shell command", "hooks.json",
+                ],
+                subTab: "All",
+                disambiguation:
+                    "Off by default. Runs the commands in ~/.osaurus/config/hooks.json for in-app chats and harness chats' Osaurus tools; HTTP API, plugin, channel, automation and remote runs fire a hook only when its entry lists that surface. Not Automations, which start runs instead of checking them. The file is edited by hand; agents and osaurus_config cannot change it."
+            ),
+            .init(
+                id: "tools.hooks.file",
+                tab: .tools,
+                section: "All Tools",
+                title: "Hooks File",
+                keywords: ["hooks.json", "hook config", "hook warnings", "broken hooks"],
+                subTab: "All",
+                disambiguation: "Shows where hooks.json lives, how many hooks loaded, and every entry Osaurus skipped."
+            ),
         .init(
             id: "settings.chat.spellCheck",
             tab: .chat,

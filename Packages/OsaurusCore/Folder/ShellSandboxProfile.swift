@@ -37,13 +37,20 @@ enum ShellSandboxProfile {
 
     /// Seatbelt profile string: allow everything, deny `file-write*` outside
     /// the writable root + temp dirs + tty/null device nodes.
-    static func profile(writableRootRealPath: String) -> String {
+    /// Each hooks file and the folders above it stay unwritable even inside
+    /// the root (see `HookFileGuard`); the later, more specific `literal`
+    /// deny wins over the root's `subpath` allow.
+    static func profile(
+        writableRootRealPath: String,
+        protectedPaths: [String] = HookFileGuard.kernelProtectedPaths()
+    ) -> String {
         var writableSubpaths = [writableRootRealPath]
         let tmpdir = realPath(of: NSTemporaryDirectory())
         if !tmpdir.isEmpty { writableSubpaths.append(tmpdir) }
         writableSubpaths.append("/private/tmp")
         writableSubpaths.append("/private/var/tmp")
-        let subpathClauses = writableSubpaths
+        let subpathClauses =
+            writableSubpaths
             .map { "(subpath \"\(escape($0))\")" }
             .joined(separator: " ")
         return """
@@ -53,7 +60,13 @@ enum ShellSandboxProfile {
             (allow file-write* \(subpathClauses))
             (allow file-write-data (literal "/dev/null") (literal "/dev/dtracehelper"))
             (allow file-write* (regex #"^/dev/tty"))
-            """
+            """ + protectedClause(protectedPaths)
+    }
+
+    private static func protectedClause(_ paths: [String]) -> String {
+        guard !paths.isEmpty else { return "" }
+        let literals = paths.map { "(literal \"\(escape($0))\")" }.joined(separator: " ")
+        return "\n(deny file-write* \(literals))"
     }
 
     /// Resolve symlinks the way Seatbelt does before matching (`/tmp` must

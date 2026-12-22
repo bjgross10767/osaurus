@@ -206,6 +206,10 @@ public final class ToolRegistry: ObservableObject {
     /// Invalidated from `objectWillChange`, so any `@Published` mutation
     /// (register / unregister / enablement) clears it automatically.
     private var cachedListTools: [ToolEntry]?
+    /// PreToolUse hook results taken while a parallel batch resolved its
+    /// approvals, waiting for the same call's `execute` (see
+    /// `ToolRegistry+Hooks.swift`).
+    var rememberedPreToolHooks: [RememberedPreToolHook] = []
     private var cacheInvalidations = Set<AnyCancellable>()
     /// Names of tools registered via registerBuiltInTools (always loaded).
     private(set) var builtInToolNames: Set<String> = []
@@ -1039,10 +1043,33 @@ public final class ToolRegistry: ObservableObject {
         guard case .ready(let effectiveArgumentsJSON) = await Self.preflight(
             tool: tool, name: name, argumentsJSON: argumentsJSON)
         else { return nil }
+        // User PreToolUse hooks run before the approval card, as they do on
+        // the sequential path; `execute` picks the result up afterwards.
+        var gateArgumentsJSON = effectiveArgumentsJSON
+        var hookDecision: HookPermissionDecision?
+        if let hook = await HookService.preToolUse(toolName: name, argumentsJSON: effectiveArgumentsJSON) {
+            if hook.decision == .deny {
+                throw NSError(
+                    domain: "ToolRegistry",
+                    code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: Self.hookDenialMessage(tool: name, reason: hook.reason)]
+                )
+            }
+            rememberPreToolHook(hook, name: name, argumentsJSON: effectiveArgumentsJSON)
+            if let updated = hook.updatedInputJSON {
+                // `execute` re-runs preflight on the rewritten input and
+                // returns its rejection; no card for a call that cannot run.
+                guard case .ready(let coerced) = await Self.preflight(tool: tool, name: name, argumentsJSON: updated)
+                else { return nil }
+                gateArgumentsJSON = coerced
+            }
+            hookDecision = hook.decision
+        }
         return try await runPermissionGate(
             tool: tool,
             name: name,
-            argumentsJSON: effectiveArgumentsJSON
+            argumentsJSON: gateArgumentsJSON,
+            hookDecision: hookDecision
         )
     }
 
@@ -1155,8 +1182,14 @@ public final class ToolRegistry: ObservableObject {
     private func runPermissionGate(
         tool: OsaurusTool,
         name: String,
-        argumentsJSON: String
+        argumentsJSON: String,
+        hookDecision: HookPermissionDecision? = nil
     ) async throws -> ToolApprovalSkipReason? {
+        // A PreToolUse hook's "ask" shows the card for this call even where a
+        // setting would skip it; "allow" skips it only where a card would
+        // otherwise show. A Deny policy wins over both.
+        let hookAsks = hookDecision == .ask
+        let hookAllows = hookDecision == .allow
         let approvalFacts = await (tool as? ApprovalFactsTool)?.approvalFacts(argumentsJSON: argumentsJSON)
         let approvalArgumentsJSON = SecretArgumentScrubber.recordedArguments(
             toolName: name,
@@ -1248,7 +1281,8 @@ public final class ToolRegistry: ObservableObject {
             // declarative document — because "always confirmed" cannot depend
             // on a policy the Orchestrator can rewrite. `.deny` still wins.
             let perCallApproval =
-                (tool as? PerCallApprovalTool)?.requiresApprovalEveryCall == true
+                hookAsks
+                || (tool as? PerCallApprovalTool)?.requiresApprovalEveryCall == true
                 || (tool as? ArgumentAwarePerCallApprovalTool)?
                     .requiresApprovalEveryCall(argumentsJSON: argumentsJSON) == true
             if perCallApproval {
@@ -1340,6 +1374,12 @@ public final class ToolRegistry: ObservableObject {
                     // moves into the outbox rather than blocking the run on a
                     // card nobody can answer.
                     approved = true
+                } else if hookAllows, !blanketExempt {
+                    // A PreToolUse hook answered "allow": the card is skipped
+                    // where a setting could skip it. Per-call and
+                    // blanket-exempt tools keep their card.
+                    skipReason = .hookAllow
+                    approved = true
                 } else if let reason = ToolApprovalResolver.cardSkipReason(
                     scope: agentScope, blanketExempt: blanketExempt)
                 {
@@ -1428,9 +1468,13 @@ public final class ToolRegistry: ObservableObject {
         } else {
             // Default for tools without requirements: auto-run unless explicitly denied
             let globalPolicy = configuration.policy[name] ?? .auto
-            let effectivePolicy = ToolApprovalResolver.policy(tool: name, global: globalPolicy, scope: agentScope)
-            skipReason = ToolApprovalResolver.policySkipReason(
-                tool: name, global: globalPolicy, effective: effectivePolicy, scope: agentScope)
+            var effectivePolicy = ToolApprovalResolver.policy(tool: name, global: globalPolicy, scope: agentScope)
+            if hookAsks { effectivePolicy = ToolPermissionPolicy.strictest(effectivePolicy, .ask) }
+            skipReason =
+                hookAsks
+                ? nil
+                : ToolApprovalResolver.policySkipReason(
+                    tool: name, global: globalPolicy, effective: effectivePolicy, scope: agentScope)
             if effectivePolicy == .deny {
                 throw NSError(
                     domain: "ToolRegistry",
@@ -1445,8 +1489,12 @@ public final class ToolRegistry: ObservableObject {
                     // Headless eval with no UI: deny instead of hanging on an
                     // approval card nobody can click (see task-local doc).
                     approved = false
-                } else if let reason = ToolApprovalResolver.cardSkipReason(
-                    scope: agentScope, blanketExempt: false)
+                } else if hookAllows {
+                    skipReason = .hookAllow
+                    approved = true
+                } else if !hookAsks,
+                    let reason = ToolApprovalResolver.cardSkipReason(
+                        scope: agentScope, blanketExempt: false)
                 {
                     skipReason = reason
                     approved = true
@@ -1900,7 +1948,27 @@ public final class ToolRegistry: ObservableObject {
         switch await Self.preflight(tool: tool, name: name, argumentsJSON: argumentsJSON) {
         case .rejected(let envelopeJSON):
             return envelopeJSON
-        case .ready(let effectiveArgumentsJSON):
+        case .ready(let preflightedArgumentsJSON):
+            // User PreToolUse hooks: deny, rewrite the input, add context, or
+            // steer the approval card. A parallel batch already ran them in
+            // `resolvePermissionGate`; reuse that result.
+            let preHook =
+                permissionGateResolved
+                ? takeRememberedPreToolHook(name: name, argumentsJSON: preflightedArgumentsJSON)
+                : await HookService.preToolUse(toolName: name, argumentsJSON: preflightedArgumentsJSON)
+            var hookedArgumentsJSON = preflightedArgumentsJSON
+            if let preHook {
+                if preHook.decision == .deny {
+                    return Self.hookDenialEnvelope(tool: name, reason: preHook.reason)
+                }
+                if let updated = preHook.updatedInputJSON {
+                    switch await Self.preflight(tool: tool, name: name, argumentsJSON: updated) {
+                    case .rejected(let envelopeJSON): return envelopeJSON
+                    case .ready(let coerced): hookedArgumentsJSON = coerced
+                    }
+                }
+            }
+            let effectiveArgumentsJSON = hookedArgumentsJSON
             // Skipped when the caller already resolved the gate via
             // `resolvePermissionGate` (parallel batches resolve every approval
             // serially in model order BEFORE executing concurrently, so
@@ -1910,7 +1978,8 @@ public final class ToolRegistry: ObservableObject {
                     runPermissionGate(
                         tool: tool,
                         name: name,
-                        argumentsJSON: effectiveArgumentsJSON
+                        argumentsJSON: effectiveArgumentsJSON,
+                        hookDecision: preHook?.decision
                     ),
                     callId: ChatExecutionContext.currentToolCallId
                 )
@@ -2058,7 +2127,13 @@ public final class ToolRegistry: ObservableObject {
                 let flat = result.replacingOccurrences(of: "\n", with: " ")
                 resultForLog = flat.count > 300 ? String(flat.prefix(300)) + "…" : flat
             }
-            return result
+            return await applyPostToolHooks(
+                name: name,
+                argumentsJSON: effectiveArgumentsJSON,
+                result: result,
+                startedAt: toolExecStart,
+                preToolContext: preHook?.additionalContext ?? []
+            )
         }
     }
 

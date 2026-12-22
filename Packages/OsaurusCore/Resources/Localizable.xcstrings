@@ -1,6 +1,1126 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Allowed by hook" : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Von Hook erlaubt"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "由钩子允许"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "후크가 허용함"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Разрешено хуком"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "由掛鉤允許"
+          }
+        }
+      }
+    },
+    "A PreToolUse hook allowed this call." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Ein PreToolUse-Hook hat diesen Aufruf erlaubt."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "PreToolUse 钩子允许了此调用。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "PreToolUse 후크가 이 호출을 허용했습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Хук PreToolUse разрешил этот вызов."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "PreToolUse 掛鉤允許了此呼叫。"
+          }
+        }
+      }
+    },
+    "Run Hooks" : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Hooks ausführen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "运行钩子"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "후크 실행"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Запускать хуки"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "執行掛鉤"
+          }
+        }
+      }
+    },
+    "Hooks File" : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Hooks-Datei"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "钩子文件"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "후크 파일"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Файл хуков"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "掛鉤檔案"
+          }
+        }
+      }
+    },
+    "Run your own shell commands before and after tool calls, when you send a message, and when a turn ends. Hooks are read from hooks.json and work like Claude Code hooks." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Führt eigene Shell-Befehle vor und nach Tool-Aufrufen aus, wenn du eine Nachricht sendest und wenn ein Durchgang endet. Hooks werden aus hooks.json gelesen und funktionieren wie Claude-Code-Hooks."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在工具调用前后、发送消息时以及一轮结束时运行你自己的 shell 命令。钩子从 hooks.json 读取，用法与 Claude Code 钩子相同。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "도구 호출 전후, 메시지를 보낼 때, 턴이 끝날 때 직접 작성한 셸 명령을 실행합니다. 후크는 hooks.json에서 읽으며 Claude Code 후크와 같은 방식으로 작동합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Запускает ваши shell-команды до и после вызовов инструментов, при отправке сообщения и в конце хода. Хуки читаются из hooks.json и работают как хуки Claude Code."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在工具呼叫前後、傳送訊息時以及一輪結束時執行你自己的 shell 指令。掛鉤從 hooks.json 讀取，用法與 Claude Code 掛鉤相同。"
+          }
+        }
+      }
+    },
+    "No hooks file yet. Create ~/.osaurus/config/hooks.json to add hooks." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Noch keine Hooks-Datei. Lege ~/.osaurus/config/hooks.json an, um Hooks hinzuzufügen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "还没有钩子文件。创建 ~/.osaurus/config/hooks.json 以添加钩子。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "아직 후크 파일이 없습니다. 후크를 추가하려면 ~/.osaurus/config/hooks.json을 만드세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Файла хуков пока нет. Создайте ~/.osaurus/config/hooks.json, чтобы добавить хуки."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "還沒有掛鉤檔案。建立 ~/.osaurus/config/hooks.json 以新增掛鉤。"
+          }
+        }
+      }
+    },
+    "Hooks loaded from ~/.osaurus/config/hooks.json: %lld." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Aus ~/.osaurus/config/hooks.json geladene Hooks: %lld."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从 ~/.osaurus/config/hooks.json 载入的钩子：%lld。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "~/.osaurus/config/hooks.json에서 불러온 후크: %lld개."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Хуков загружено из ~/.osaurus/config/hooks.json: %lld."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "從 ~/.osaurus/config/hooks.json 載入的掛鉤：%lld。"
+          }
+        }
+      }
+    },
+    "A hook blocked this message." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Ein Hook hat diese Nachricht blockiert."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "钩子阻止了这条消息。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "후크가 이 메시지를 차단했습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Хук заблокировал это сообщение."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "掛鉤阻擋了這則訊息。"
+          }
+        }
+      }
+    },
+    "A hook blocked this message: %@" : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Ein Hook hat diese Nachricht blockiert: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "钩子阻止了这条消息：%@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "후크가 이 메시지를 차단했습니다: %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Хук заблокировал это сообщение: %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "掛鉤阻擋了這則訊息：%@"
+          }
+        }
+      }
+    },
+    "Osaurus could not read the file." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Osaurus konnte die Datei nicht lesen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Osaurus 无法读取该文件。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Osaurus가 파일을 읽을 수 없습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Osaurus не удалось прочитать файл."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Osaurus 無法讀取該檔案。"
+          }
+        }
+      }
+    },
+    "The file must hold a JSON object." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Die Datei muss ein JSON-Objekt enthalten."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "该文件必须包含一个 JSON 对象。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "파일에는 JSON 객체가 있어야 합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Файл должен содержать JSON-объект."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "該檔案必須包含一個 JSON 物件。"
+          }
+        }
+      }
+    },
+    "There is no \"hooks\" object, so no hook runs." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Es gibt kein \"hooks\"-Objekt, daher läuft kein Hook."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "没有 \"hooks\" 对象，因此不会运行任何钩子。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"hooks\" 객체가 없어 후크가 실행되지 않습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Нет объекта \"hooks\", поэтому ни один хук не запускается."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "沒有 \"hooks\" 物件，因此不會執行任何掛鉤。"
+          }
+        }
+      }
+    },
+    "\"hooks\" must be an object keyed by event name." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"hooks\" muss ein Objekt mit Ereignisnamen als Schlüsseln sein."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"hooks\" 必须是以事件名为键的对象。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"hooks\"는 이벤트 이름을 키로 하는 객체여야 합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"hooks\" должен быть объектом с именами событий в качестве ключей."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"hooks\" 必須是以事件名稱為鍵的物件。"
+          }
+        }
+      }
+    },
+    "Osaurus does not fire %@ yet, so these hooks never run." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Osaurus löst %@ noch nicht aus, daher laufen diese Hooks nie."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Osaurus 尚不触发 %@，因此这些钩子不会运行。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Osaurus는 아직 %@ 이벤트를 발생시키지 않으므로 이 후크는 실행되지 않습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Osaurus пока не вызывает %@, поэтому эти хуки не запускаются."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Osaurus 尚不觸發 %@，因此這些掛鉤不會執行。"
+          }
+        }
+      }
+    },
+    "%@ is not a hook event." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ ist kein Hook-Ereignis."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 不是钩子事件。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@은(는) 후크 이벤트가 아닙니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ не является событием хука."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 不是掛鉤事件。"
+          }
+        }
+      }
+    },
+    "Must be an array of matcher groups." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Muss ein Array von Matcher-Gruppen sein."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "必须是匹配器组数组。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "매처 그룹 배열이어야 합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Должен быть массивом групп сопоставления."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "必須是比對器群組陣列。"
+          }
+        }
+      }
+    },
+    "A matcher group must be an object." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Eine Matcher-Gruppe muss ein Objekt sein."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "匹配器组必须是对象。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "매처 그룹은 객체여야 합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Группа сопоставления должна быть объектом."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "比對器群組必須是物件。"
+          }
+        }
+      }
+    },
+    "\"matcher\" must be a string." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"matcher\" muss eine Zeichenkette sein."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"matcher\" 必须是字符串。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"matcher\"는 문자열이어야 합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"matcher\" должен быть строкой."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"matcher\" 必須是字串。"
+          }
+        }
+      }
+    },
+    "\"%@\" is not a valid regular expression." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"%@\" ist kein gültiger regulärer Ausdruck."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"%@\" 不是有效的正则表达式。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"%@\"은(는) 올바른 정규식이 아닙니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"%@\" не является допустимым регулярным выражением."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"%@\" 不是有效的規則運算式。"
+          }
+        }
+      }
+    },
+    "A matcher group needs a \"hooks\" array." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Eine Matcher-Gruppe braucht ein \"hooks\"-Array."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "匹配器组需要一个 \"hooks\" 数组。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "매처 그룹에는 \"hooks\" 배열이 필요합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Группе сопоставления нужен массив \"hooks\"."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "比對器群組需要一個 \"hooks\" 陣列。"
+          }
+        }
+      }
+    },
+    "A hook must be an object." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Ein Hook muss ein Objekt sein."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "钩子必须是对象。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "후크는 객체여야 합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Хук должен быть объектом."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "掛鉤必須是物件。"
+          }
+        }
+      }
+    },
+    "A hook needs \"type\": \"command\"." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Ein Hook braucht \"type\": \"command\"."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "钩子需要 \"type\": \"command\"。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "후크에는 \"type\": \"command\"가 필요합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Хуку нужно \"type\": \"command\"."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "掛鉤需要 \"type\": \"command\"。"
+          }
+        }
+      }
+    },
+    "Hook type \"%@\" is not supported; only \"command\" runs." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Hook-Typ \"%@\" wird nicht unterstützt; nur \"command\" läuft."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不支持钩子类型 \"%@\"；只运行 \"command\"。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "후크 유형 \"%@\"은(는) 지원되지 않습니다. \"command\"만 실행됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Тип хука \"%@\" не поддерживается; запускается только \"command\"."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不支援掛鉤類型 \"%@\"；只執行 \"command\"。"
+          }
+        }
+      }
+    },
+    "A command hook needs a non-empty \"command\"." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Ein Befehls-Hook braucht ein nicht leeres \"command\"."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "命令钩子需要非空的 \"command\"。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "명령 후크에는 비어 있지 않은 \"command\"가 필요합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Командному хуку нужен непустой \"command\"."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "指令掛鉤需要非空的 \"command\"。"
+          }
+        }
+      }
+    },
+    "\"if\" conditions are not supported, so this hook is skipped." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"if\"-Bedingungen werden nicht unterstützt, daher wird dieser Hook übersprungen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不支持 \"if\" 条件，因此跳过此钩子。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"if\" 조건은 지원되지 않으므로 이 후크는 건너뜁니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Условия \"if\" не поддерживаются, поэтому этот хук пропускается."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不支援 \"if\" 條件，因此略過此掛鉤。"
+          }
+        }
+      }
+    },
+    "Shell \"%@\" is not supported on macOS." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Shell \"%@\" wird unter macOS nicht unterstützt."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "macOS 上不支持 shell \"%@\"。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "macOS에서는 셸 \"%@\"을(를) 지원하지 않습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Оболочка \"%@\" не поддерживается в macOS."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "macOS 上不支援 shell \"%@\"。"
+          }
+        }
+      }
+    },
+    "\"args\" must be an array of strings." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"args\" muss ein Array von Zeichenketten sein."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"args\" 必须是字符串数组。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"args\"는 문자열 배열이어야 합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"args\" должен быть массивом строк."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"args\" 必須是字串陣列。"
+          }
+        }
+      }
+    },
+    "\"timeout\" must be a positive number of seconds; the default 60 is used." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"timeout\" muss eine positive Anzahl Sekunden sein; der Standardwert 60 wird verwendet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"timeout\" 必须是正数秒数；将使用默认值 60。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"timeout\"은 양수 초여야 합니다. 기본값 60을 사용합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"timeout\" должен быть положительным числом секунд; используется значение по умолчанию 60."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"timeout\" 必須是正數秒數；將使用預設值 60。"
+          }
+        }
+      }
+    },
+    "\"%@\" is not a surface; use api, plugin, channel, automation or remote." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"%@\" ist keine Oberfläche; verwende api, plugin, channel, automation oder remote."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"%@\" 不是有效的来源；请使用 api、plugin、channel、automation 或 remote。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"%@\"은(는) 표면이 아닙니다. api, plugin, channel, automation 또는 remote를 사용하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"%@\" не является поверхностью; используйте api, plugin, channel, automation или remote."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"%@\" 不是有效的來源；請使用 api、plugin、channel、automation 或 remote。"
+          }
+        }
+      }
+    },
+    "\"surfaces\" must be an array of names." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"surfaces\" muss ein Array von Namen sein."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"surfaces\" 必须是名称数组。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"surfaces\"는 이름 배열이어야 합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"surfaces\" должен быть массивом имён."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"surfaces\" 必須是名稱陣列。"
+          }
+        }
+      }
+    },
+    "Background hooks are not supported; it runs in line." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Hintergrund-Hooks werden nicht unterstützt; er läuft direkt mit."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不支持后台钩子；它将同步运行。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "백그라운드 후크는 지원되지 않습니다. 순서대로 실행됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Фоновые хуки не поддерживаются; он выполняется синхронно."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不支援背景掛鉤；它將同步執行。"
+          }
+        }
+      }
+    },
+    "\"onFailure\": \"block\" is not supported; a failed hook never blocks." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"onFailure\": \"block\" wird nicht unterstützt; ein fehlgeschlagener Hook blockiert nie."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不支持 \"onFailure\": \"block\"；失败的钩子不会阻止任何操作。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"onFailure\": \"block\"은 지원되지 않습니다. 실패한 후크는 차단하지 않습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "\"onFailure\": \"block\" не поддерживается; сбойный хук никогда не блокирует."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不支援 \"onFailure\": \"block\"；失敗的掛鉤不會阻擋任何操作。"
+          }
+        }
+      }
+    },
     "Notify When a Chat Fails or Needs You" : {
       "comment" : "Settings: General > Notifications toggle for chat failed / needs input desktop notifications.",
       "localizations" : {
