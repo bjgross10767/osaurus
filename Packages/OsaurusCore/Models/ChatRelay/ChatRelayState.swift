@@ -15,6 +15,22 @@ public struct ChatRelayCreatedChat: Codable, Equatable, Sendable {
     }
 }
 
+/// Who sent a new message to whom, kept after it is answered so a later
+/// reply from its receiver is still recognized as a reply.
+public struct ChatRelayRoute: Codable, Equatable, Sendable {
+    public let messageId: UUID
+    public let fromChatId: UUID
+    public let toChatId: UUID
+    public let createdAt: Date
+
+    public init(messageId: UUID, fromChatId: UUID, toChatId: UUID, createdAt: Date) {
+        self.messageId = messageId
+        self.fromChatId = fromChatId
+        self.toChatId = toChatId
+        self.createdAt = createdAt
+    }
+}
+
 /// What the chat relay keeps across launches: messages still owed a reply,
 /// the loop guard's counts, automatic acknowledgements waiting for their
 /// chat to be idle, and the chats other chats created. Pure data;
@@ -31,17 +47,22 @@ public struct ChatRelayState: Codable, Equatable, Sendable {
     public var unrecordedNotes: [ChatRelayMessage]
     /// Chats started with `chat_create`, oldest first.
     public var createdChats: [ChatRelayCreatedChat]
+    /// Every new message of the last `ChatRelayEngine.maxAge`, answered or
+    /// not, oldest first.
+    public var routes: [ChatRelayRoute]
 
     public init(
         pendingReplies: [ChatRelayMessage] = [],
         exchangeCounts: [String: Int] = [:],
         unrecordedNotes: [ChatRelayMessage] = [],
-        createdChats: [ChatRelayCreatedChat] = []
+        createdChats: [ChatRelayCreatedChat] = [],
+        routes: [ChatRelayRoute] = []
     ) {
         self.pendingReplies = pendingReplies
         self.exchangeCounts = exchangeCounts
         self.unrecordedNotes = unrecordedNotes
         self.createdChats = createdChats
+        self.routes = routes
     }
 
     /// Fields added after the first release decode as empty when missing.
@@ -51,6 +72,7 @@ public struct ChatRelayState: Codable, Equatable, Sendable {
         exchangeCounts = try container.decodeIfPresent([String: Int].self, forKey: .exchangeCounts) ?? [:]
         unrecordedNotes = try container.decodeIfPresent([ChatRelayMessage].self, forKey: .unrecordedNotes) ?? []
         createdChats = try container.decodeIfPresent([ChatRelayCreatedChat].self, forKey: .createdChats) ?? []
+        routes = try container.decodeIfPresent([ChatRelayRoute].self, forKey: .routes) ?? []
     }
 
     /// The same key whichever chat is the sender.

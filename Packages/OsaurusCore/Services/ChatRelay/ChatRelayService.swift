@@ -59,8 +59,8 @@ final class ChatRelayService {
     /// id the model supplied). `inReplyTo` nil: a new message, which the
     /// receiver is asked to answer and is acknowledged automatically if it
     /// doesn't. Set: a reply to that message, which needs none, when
-    /// `fromChatId` is its receiver and it is still waiting for a reply;
-    /// otherwise a new message about it (see `ChatRelayEngine.send`).
+    /// `fromChatId` is its receiver and `toChatId` its sender, even after it
+    /// was answered or acknowledged; otherwise a new message about it (see `ChatRelayEngine.send`).
     /// `replyNeeded` false: a new message that asks for no reply and gets no
     /// automatic acknowledgement. Throws `ChatRelaySendError`.
     @discardableResult

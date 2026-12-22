@@ -131,14 +131,15 @@ final class ChatRelayEngine {
     // MARK: - Sending
 
     /// Validates and delivers a message that wakes `toChatId`. `inReplyTo`
-    /// makes it a reply only when `fromChatId` is the receiver of that
-    /// message, it goes back to the message's sender, and the message is
-    /// still waiting for a reply: then it settles the message, needs no
+    /// makes it a reply whenever `fromChatId` is the receiver of that
+    /// message and it goes back to the message's sender, whether the message
+    /// is still waiting, already answered, acknowledged automatically, held
+    /// or past its hold: it settles the message if still open, needs no
     /// answer, and is exempt from the loop guard. Any other send is a new
     /// message, owed a reply and counted by the guard; one that names an
-    /// `inReplyTo` it may not answer (for example a chat a person pasted the
-    /// message into) is delivered as a new message about that one, and the
-    /// named message is left as it was. `replyNeeded` false (a new message
+    /// `inReplyTo` it may not answer (another chat's message, a chat a person
+    /// pasted the message into, an unknown id) is delivered as a new message
+    /// about that one, and the named message is left as it was. `replyNeeded` false (a new message
     /// only): the receiver is told no reply is needed, and gets no automatic
     /// acknowledgement, but a reply it sends anyway is still a reply.
     /// Returns the message delivered.
@@ -162,8 +163,8 @@ final class ChatRelayEngine {
         let count = state.exchangeCounts[key] ?? 0
         // A reply never asks for another, so answering what is owed can't
         // start a loop.
-        let answered = inReplyTo.flatMap { id in
-            state.pendingReplies.first { $0.id == id && $0.toChatId == fromChatId && $0.fromChatId == toChatId }
+        let answered = inReplyTo.flatMap { route(of: $0) }.flatMap {
+            $0.toChatId == fromChatId && $0.fromChatId == toChatId ? $0 : nil
         }
         guard answered != nil || count < Self.maxAutomaticExchanges else {
             throw ChatRelaySendError.loopGuard(limit: Self.maxAutomaticExchanges)
@@ -174,30 +175,45 @@ final class ChatRelayEngine {
             fromTitle: fromTitle,
             toChatId: toChatId,
             body: validated,
-            inReplyTo: answered?.id,
+            inReplyTo: answered?.messageId,
             regarding: regarding,
             replyNeeded: answered == nil ? replyNeeded : false,
             createdAt: now()
         )
         // "your message" only when the relay knows the receiver sent it.
         let regardsReceiversMessage =
-            regarding.map { id in
-                state.pendingReplies.contains { $0.id == id && $0.fromChatId == toChatId }
-            } ?? false
+            regarding.flatMap { route(of: $0) }.map { $0.fromChatId == toChatId } ?? false
         let text = ChatRelayFormatter.render(message, regardsReceiversMessage: regardsReceiversMessage)
         guard sink.wake(chatId: toChatId, text: text) else {
             throw ChatRelaySendError.notDelivered
         }
         if let answered {
-            state.pendingReplies.removeAll { $0.id == answered.id }
+            state.pendingReplies.removeAll { $0.id == answered.messageId }
         } else {
             state.exchangeCounts[key] = count + 1
         }
         if message.acceptsReply {
             state.pendingReplies.append(message)
+            state.routes.append(
+                ChatRelayRoute(
+                    messageId: message.id,
+                    fromChatId: fromChatId,
+                    toChatId: toChatId,
+                    createdAt: message.createdAt
+                )
+            )
         }
         persist(state)
         return message
+    }
+
+    /// Who sent the new message `id` to whom, while the relay remembers it.
+    /// Pending messages count too, for state saved before routes were kept.
+    private func route(of id: UUID) -> ChatRelayRoute? {
+        if let route = state.routes.first(where: { $0.messageId == id }) { return route }
+        return state.pendingReplies.first { $0.id == id }.map {
+            ChatRelayRoute(messageId: $0.id, fromChatId: $0.fromChatId, toChatId: $0.toChatId, createdAt: $0.createdAt)
+        }
     }
 
     // MARK: - Creating chats
@@ -362,12 +378,13 @@ final class ChatRelayEngine {
         return changed
     }
 
-    /// Drops unheld pending replies and notes older than `maxAge`.
+    /// Drops unheld pending replies, notes and routes older than `maxAge`.
     func prune() {
         let cutoff = now().addingTimeInterval(-Self.maxAge)
         let before = state
         state.pendingReplies.removeAll { $0.hold == nil && $0.createdAt < cutoff }
         state.unrecordedNotes.removeAll { $0.createdAt < cutoff }
+        state.routes.removeAll { $0.createdAt < cutoff }
         if state != before { persist(state) }
     }
 }

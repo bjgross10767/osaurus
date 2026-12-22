@@ -18,8 +18,8 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
         + "new turn and wakes that chat. A reply is expected: it comes back into this chat as a new "
         + "turn, so end your turn after sending instead of waiting. If a title matches more than one "
         + "chat nothing is sent; retry with the id. To answer a message sent to this chat, pass its id as "
-        + "`in_reply_to` and send to the sender's id. Only the chat a message was sent to can reply to it, "
-        + "once; any other send naming `in_reply_to` arrives as a new message about that one, which "
+        + "`in_reply_to` and send to the sender's id. Only the chat a message was sent to can reply to it "
+        + "(late or more than once is fine); any other send naming `in_reply_to` arrives as a new message about that one, which "
         + "needs its own reply. Pass `reply_needed: false` for a message that needs no answer (a status "
         + "update, a result): the other chat is told no reply is needed and no automatic "
         + "acknowledgement comes back, though a reply it sends anyway still arrives."
@@ -183,7 +183,7 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
                     if let about = sent.regarding?.uuidString.lowercased() {
                         note =
                             "Delivered as a new message about \(about), not as a reply: only the chat that "
-                            + "message was sent to can reply to it, and only while it is waiting for a reply. "
+                            + "message was sent to can reply to it, and only to the chat that sent it. "
                             + note
                     }
                     var result: [String: Any] = [

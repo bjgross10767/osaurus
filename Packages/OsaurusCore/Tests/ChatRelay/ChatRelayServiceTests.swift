@@ -174,11 +174,78 @@ struct ChatRelayServiceTests {
         #expect(throws: ChatRelaySendError.loopGuard(limit: 3)) {
             try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "z", inReplyTo: UUID())
         }
-        // The real reply still goes through, and an already-answered id is refused after it.
+        // The real reply still goes through, and so does a second one from the receiver.
         try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "done", inReplyTo: first.id)
-        #expect(throws: ChatRelaySendError.loopGuard(limit: 3)) {
-            try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "again", inReplyTo: first.id)
-        }
+        let second = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "again", inReplyTo: first.id)
+        #expect(second.inReplyTo == first.id)
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 3)
+    }
+
+    @Test("a late reply after the automatic acknowledgement is still a reply")
+    func lateReplyAfterAutoAckIsAReply() throws {
+        let sink = FakeSink()
+        sink.titles[b] = "Bee"
+        let engine = makeEngine(sink)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "run it", inReplyTo: nil)
+        // B's turn ends without a reply: A gets the automatic acknowledgement.
+        engine.turnEnded(chatId: b) { _ in true }
+        #expect(sink.recorded.count == 1)
+        #expect(engine.state.pendingReplies.isEmpty)
+        // Fill the pair's guard, then B answers for real, later.
+        try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "2", inReplyTo: nil)
+        try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "3", inReplyTo: nil)
+        let late = try engine.send(fromChatId: b, fromTitle: "Bee", toChatId: a, body: "result", inReplyTo: message.id)
+        #expect(late.inReplyTo == message.id && late.regarding == nil && !late.requiresReply)
+        #expect(sink.woken.last?.chatId == a)
+        #expect(sink.woken.last?.text.hasPrefix("📨 Reply from \"Bee\"") == true)
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 3)
+        // Nothing new is owed by A, so its turn end acknowledges nothing.
+        engine.turnEnded(chatId: a) { _ in true }
+        #expect(sink.recorded.count == 1)
+    }
+
+    @Test("a second reply from the receiver is a reply, not a new message")
+    func secondReplyFromTheReceiverIsAReply() throws {
+        let sink = FakeSink()
+        let engine = makeEngine(sink)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "q", inReplyTo: nil)
+        try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "first", inReplyTo: message.id)
+        let second = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "more", inReplyTo: message.id)
+        #expect(second.inReplyTo == message.id && second.regarding == nil && !second.requiresReply)
+        #expect(sink.woken.last?.text.hasPrefix("📨 Reply from") == true)
+        #expect(engine.state.pendingReplies.isEmpty)
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 1)
+        // The reverse direction is still not a reply: A citing its own message.
+        let cited = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "x", inReplyTo: message.id)
+        #expect(cited.regarding == message.id && cited.requiresReply)
+    }
+
+    @Test("a reply after an expired hold is still a reply")
+    func replyAfterExpiredHoldIsAReply() throws {
+        let sink = FakeSink()
+        let clock = RelayTestClock()
+        let engine = makeEngine(sink, clock: clock)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "q", inReplyTo: nil)
+        try engine.hold(messageId: message.id, chatId: b, note: nil)
+        clock.advance(25 * 3600)
+        engine.expireHolds()
+        #expect(engine.state.pendingReplies.isEmpty)
+        let late = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "done", inReplyTo: message.id)
+        #expect(late.inReplyTo == message.id && !late.requiresReply)
+    }
+
+    @Test("routes are pruned after the age limit and saved state without them still loads")
+    func routesArePrunedAndOptional() throws {
+        let sink = FakeSink()
+        let clock = RelayTestClock()
+        let engine = makeEngine(sink, clock: clock)
+        let message = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "q", inReplyTo: nil)
+        #expect(engine.state.routes.map(\.messageId) == [message.id])
+        clock.advance(8 * 24 * 3600)
+        engine.prune()
+        #expect(engine.state.routes.isEmpty)
+        let old = try JSONDecoder().decode(ChatRelayState.self, from: Data(#"{"pendingReplies":[]}"#.utf8))
+        #expect(old.routes.isEmpty)
     }
 
     @Test("a reply from another chat does not settle or bypass for a different pair")
