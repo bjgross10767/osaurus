@@ -52,6 +52,18 @@ extension ChatSession {
             return
         }
 
+        // Computer Use over the bridge runs only for a turn a person started
+        // in this chat's window (`HarnessBridgeCall.attendedScope`).
+        if HarnessBridgeCall.isAttendedTurn(
+            hasWindow: windowState != nil,
+            personPresent: ChatExecutionContext.hasPersonPresent,
+            reviewsElsewhere: ChatExecutionContext.reviewsElsewhere
+                || ChatExecutionContext.hasInteractiveToolReviewer
+        ) {
+            HarnessBridgeCall.beginAttendedTurn(chatId: chatId, runId: runId)
+        }
+        defer { HarnessBridgeCall.endAttendedTurn(chatId: chatId, runId: runId) }
+
         let streamStart = Date()
         let processor = StreamingDeltaProcessor(turn: turn) { [weak self] in
             self?.rebuildVisibleBlocks()

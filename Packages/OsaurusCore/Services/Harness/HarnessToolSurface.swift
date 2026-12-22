@@ -34,6 +34,10 @@ enum HarnessToolSurface {
         names.formUnion(ToolRegistry.shared.toolGrantSnapshot(agentId: agentId).enabledDynamicNames)
         names.formUnion(ClaudeCodeConfiguration.osaurusReadOnlyTools)
         if allowsConfigWrites { names.insert(HarnessGrantStore.configWriteToolName) }
+        // Listed only with its switch on and a model of its own set.
+        if HarnessComputerUse.availabilityRefusal(agentId: agentId) != nil {
+            names.remove(HarnessComputerUse.toolName)
+        }
         // The chat relay tools are on the external deny list but bound to the
         // harness token's own chat, so `filtered` would drop them. They stay
         // when the agent has them (the global setting, or its own pick).
@@ -45,7 +49,7 @@ enum HarnessToolSurface {
     nonisolated static func filtered(_ names: Set<String>) -> Set<String> {
         names
             .subtracting(HarnessGrantStore.deniedToolNames)
-            .subtracting(HarnessGrantStore.builtInLoopToolNames)
+            .subtracting(HarnessGrantStore.refusedLoopToolNames)
             .subtracting(HarnessGrantStore.architectOnlyToolNames)
             .subtracting(ToolRegistry.externallyDeniedToolNames)
             .subtracting(ToolRegistry.capabilityToolNames)

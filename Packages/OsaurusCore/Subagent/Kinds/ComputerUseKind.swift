@@ -140,6 +140,19 @@ final class ComputerUseKind: SubagentKind, SubagentPostAdmissionResidencyPlannin
         // sent users to the per-agent toggle when the real fix was switching
         // off the Default agent or turning Tools back on.
         try await validateAuthority(scope)
+        // An agent on an external harness has no chat model for the loop to
+        // inherit: only its own Computer Use model or Model Defaults' runs it,
+        // and only for a call the harness bridge bound to an open chat.
+        let harnessAgentName: String? = await MainActor.run {
+            let manager = AgentManager.shared
+            guard manager.effectiveHarness(for: agentId) != nil else { return nil }
+            return manager.agent(for: agentId)?.name ?? L("This agent")
+        }
+        if harnessAgentName != nil, ChatExecutionContext.isExternalSurface {
+            refusalStage = .agentAuth
+            throw SubagentError.denied(HarnessComputerUse.Refusal.notFromOpenChat.message)
+        }
+        let onHarness = harnessAgentName != nil
         // One shared path for precedence (per-agent `computer_use` override →
         // Model Defaults → Computer Use Model → the parent agent's model), the
         // fail-closed check on an assigned model, and the live
@@ -160,14 +173,18 @@ final class ComputerUseKind: SubagentKind, SubagentPostAdmissionResidencyPlannin
                     "Running Computer Use on a different local model requires \"Swap Local Models for "
                     + "Subagents\" enabled in Settings → Agents → Delegation (so the chat model can unload to "
                     + "make room).",
-                unavailableMessage:
-                    "No model is selected for this agent, so Computer Use can't run. Pick a model first.",
+                unavailableMessage: harnessAgentName.map { HarnessComputerUse.noModelMessage(agentName: $0) }
+                    ?? "No model is selected for this agent, so Computer Use can't run. Pick a model first.",
                 assignedUnavailableMessage: { id in
                     "Computer Use is set to use \(id), which isn't installed or connected. Download it in "
                         + "Local Models → Computer Use, reconnect its provider, or choose another model in "
                         + "Model Defaults → Computer Use Model or this agent's Computer Use settings."
                 },
-                defaultModel: { scope.parentModelName ?? AgentManager.shared.effectiveModel(for: agentId) }
+                defaultModel: {
+                    Self.fallbackModel(onHarness: onHarness, parentModelName: scope.parentModelName) {
+                        AgentManager.shared.effectiveModel(for: agentId)
+                    }
+                }
             )
         } catch SubagentError.denied(let message) {
             refusalStage = .handoffDenied
@@ -232,6 +249,19 @@ final class ComputerUseKind: SubagentKind, SubagentPostAdmissionResidencyPlannin
             deniedMessage: "Computer Use could not safely hand off the invoking model."
         )
         return residencyPlan
+    }
+
+    /// The last step of the model order, used only when no Computer Use model
+    /// is set: the invoking chat model, else the agent's. A harness agent has
+    /// neither (its chat model is the harness's), so it gets nil and the run
+    /// fails closed instead of running on a model nobody chose for it.
+    static func fallbackModel(
+        onHarness: Bool,
+        parentModelName: String?,
+        agentModel: () -> String?
+    ) -> String? {
+        guard !onHarness else { return nil }
+        return parentModelName ?? agentModel()
     }
 
     /// The stage-specific refusal for a direct/stale invocation, or `nil` when

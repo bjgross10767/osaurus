@@ -17,7 +17,7 @@ struct HarnessToolSurfaceTests {
     @Test func neverListsWhatOnlyOsaurusLoopCanRunOrShow() {
         let kept: Set<String> = ["status", "run_workflow", "osaurus_inspect", "web_search"]
         let dropped: Set<String> = HarnessGrantStore.deniedToolNames
-            .union(HarnessGrantStore.builtInLoopToolNames)
+            .union(HarnessGrantStore.refusedLoopToolNames)
             .union(ToolRegistry.externallyDeniedToolNames)
             .union(ToolRegistry.capabilityToolNames)
             .union(["configurator_handoff", "architect_handoff", "share_artifact", "image", "video", "render_chart"])

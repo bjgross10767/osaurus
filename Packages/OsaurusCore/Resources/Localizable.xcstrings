@@ -1,6 +1,76 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Computer Use runs only from a chat open on this Mac, never from an automation, a channel, or the API." : {
+      "comment" : "Refusal when a harness agent calls Computer Use from a turn no person started in a chat window (HarnessComputerUse.swift).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Computer Use läuft nur aus einem Chat, der auf diesem Mac geöffnet ist, nie aus einer Automatisierung, einem Kanal oder der API."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "컴퓨터 제어는 이 Mac에서 열려 있는 채팅에서만 실행되며, 자동화, 채널 또는 API에서는 실행되지 않습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Использование компьютера работает только из чата, открытого на этом Mac, и никогда из автоматизации, канала или API."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "电脑操控只能从此 Mac 上打开的聊天中运行，不能从自动化、频道或 API 运行。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "電腦操作只能從此 Mac 上開啟的聊天中執行，不能從自動化、頻道或 API 執行。"
+          }
+        }
+      }
+    },
+    "%1$@ runs on an external harness, so Computer Use needs a model of its own. Set a Computer Use model for this agent in Agents > %1$@ > Abilities > Subagents > Computer Use > Model, or a default in Models > Model Defaults > Computer Use Model." : {
+      "comment" : "Refusal when a harness agent has no Computer Use model. %1$@ is the agent's name (HarnessComputerUse.swift).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$@ läuft in einem externen Harness, daher braucht Computer Use ein eigenes Modell. Lege ein Computer-Use-Modell für diesen Agenten unter Agenten > %1$@ > Fähigkeiten > Subagenten > Computer Use > Modell fest oder einen Standard unter Modelle > Modellstandards > Computer-Use-Modell."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$@은(는) 외부 하네스에서 실행되므로 컴퓨터 제어에 별도의 모델이 필요합니다. 에이전트 > %1$@ > 능력 > 하위 에이전트 > 컴퓨터 제어 > 모델에서 이 에이전트의 컴퓨터 제어 모델을 설정하거나, 모델 > 모델 기본값 > 컴퓨터 제어 모델에서 기본값을 설정하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$@ работает во внешней среде (harness), поэтому для использования компьютера нужна отдельная модель. Задайте модель для использования компьютера для этого агента в разделе «Агенты > %1$@ > Возможности > Субагенты > Использование компьютера > Модель» или модель по умолчанию в разделе «Модели > Модели по умолчанию > Модель для использования компьютера»."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$@ 运行在外部 harness 上，因此电脑操控需要自己的模型。请在“智能体 > %1$@ > 能力 > 子智能体 > 电脑操控 > 模型”中为此智能体设置电脑操控模型，或在“模型 > 模型默认值 > 电脑操控模型”中设置默认值。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$@ 在外部 harness 上執行，因此電腦操作需要自己的模型。請在「代理 > %1$@ > 能力 > 子代理 > 電腦操作 > 模型」中為此代理設定電腦操作模型，或在「模型 > 模型預設值 > 電腦操作模型」中設定預設值。"
+          }
+        }
+      }
+    },
     "Allowed by hook" : {
       "comment" : "User hooks (docs/HOOKS.md).",
       "localizations" : {

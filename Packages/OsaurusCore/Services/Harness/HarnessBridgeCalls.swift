@@ -25,12 +25,45 @@ enum HarnessBridgeCall {
     }
 
     /// The chat binding for `toolName` under `grant`, or nil to keep the
-    /// call on the external surface.
+    /// call on the external surface. `computer_use` also needs the chat's
+    /// current turn to be one a person started in its window
+    /// (`beginAttendedTurn`), never an automation, channel, or API run.
     @MainActor
     static func attendedScope(grant: HarnessGrant?, toolName: String) -> AttendedScope? {
-        guard let grant, let chatId = grant.chatId, attendedToolNames.contains(toolName) else { return nil }
+        guard let grant, let chatId = grant.chatId else { return nil }
+        if toolName == HarnessComputerUse.toolName {
+            guard attendedTurns[chatId] != nil else { return nil }
+            return openChat(chatId)
+        }
+        guard attendedToolNames.contains(toolName) else { return nil }
         return openChat(chatId)
     }
+
+    /// Chats whose running harness turn a person started in a window here,
+    /// keyed to that turn's run id.
+    @MainActor private static var attendedTurns: [UUID: UUID] = [:]
+
+    /// Whether a harness turn counts as started by a person at this Mac: a
+    /// chat shown in a window, a person present (not a background,
+    /// scheduled, channel, HTTP, or delegated run), and nobody reviewing
+    /// from another device.
+    static func isAttendedTurn(hasWindow: Bool, personPresent: Bool, reviewsElsewhere: Bool) -> Bool {
+        hasWindow && personPresent && !reviewsElsewhere
+    }
+
+    @MainActor
+    static func beginAttendedTurn(chatId: UUID, runId: UUID) {
+        attendedTurns[chatId] = runId
+    }
+
+    /// Ends the mark only for the turn that set it.
+    @MainActor
+    static func endAttendedTurn(chatId: UUID, runId: UUID) {
+        if attendedTurns[chatId] == runId { attendedTurns[chatId] = nil }
+    }
+
+    @MainActor
+    static func hasAttendedTurn(chatId: UUID) -> Bool { attendedTurns[chatId] != nil }
 
     /// The chat's scope when a window shows it; a seam for tests.
     @MainActor

@@ -218,11 +218,33 @@ struct HarnessGrantStoreTests {
 
     @Test func scopeNeverReachesLoopOrBuiltInLoopTools() {
         let wide = HarnessGrant(agentId: UUID(), allowsConfigWrites: true, allowedToolNames: nil, expiresAt: nil)
-        for name in HarnessGrantStore.deniedToolNames.union(HarnessGrantStore.builtInLoopToolNames) {
+        for name in HarnessGrantStore.deniedToolNames.union(HarnessGrantStore.refusedLoopToolNames) {
             #expect(!wide.permitsTool(name), "\(name) must never be reachable with a harness token")
         }
+        #expect(HarnessGrantStore.refusedLoopToolNames == [BrowserUseTool.toolName])
         #expect(wide.permitsTool("osaurus_config"))
         #expect(wide.permitsTool("search_web"))
+    }
+
+    /// `computer_use` passes the token's static scope; its switch, model and
+    /// open-chat checks are live (`HarnessComputerUse`).
+    @Test func computerUsePassesOnlyTheStaticScopeItIsListedIn() {
+        let wide = HarnessGrant(agentId: UUID(), allowsConfigWrites: false, allowedToolNames: nil, expiresAt: nil)
+        #expect(wide.permitsTool(ComputerUseTool.toolName))
+        let listed = HarnessGrant(
+            agentId: UUID(),
+            allowsConfigWrites: false,
+            allowedToolNames: [ComputerUseTool.toolName],
+            expiresAt: nil
+        )
+        #expect(listed.permitsTool(ComputerUseTool.toolName))
+        let unlisted = HarnessGrant(
+            agentId: UUID(),
+            allowsConfigWrites: false,
+            allowedToolNames: ["osaurus_inspect"],
+            expiresAt: nil
+        )
+        #expect(!unlisted.permitsTool(ComputerUseTool.toolName))
     }
 
     @Test func configWritesAndAllowListsAreFixedAtMint() {
