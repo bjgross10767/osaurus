@@ -7,7 +7,13 @@ One chat can message another by name. Built-in tools do it: `chat_list` finds th
 1. The sender calls `chat_send`. The message becomes a new user turn in the target chat and wakes it. A chat that is busy gets the message when it is free. A closed chat is resumed in the background. Delivery reuses the host-continuation path that returns a finished background process to its chat (`Subagent/HostContinuationInbox.swift`), so it survives a relaunch.
 2. The text the receiver sees names the sender and tells it to answer with `chat_send` (`to` = the sender's chat id, `in_reply_to` = the message id), or to call `chat_hold` first when it will answer later.
 3. A reply is always expected for a new message. If the receiver's turn ends without one, and it did not hold the message, the service sends an automatic acknowledgement back. A bare acknowledgement is written into the sender's transcript without waking it. A reply with content wakes the sender.
-4. A message sent with `in_reply_to` is a reply and never asks for another reply.
+4. A message sent with `in_reply_to` is a reply, and never asks for another reply, only when the sending chat is the one that message was sent to, it goes back to the message's sender, and the message is still waiting for a reply. Any other `chat_send` naming `in_reply_to` is delivered as a new message about that one (below).
+
+### Replies only from the receiver
+
+The delivered text carries the reply instructions, so it can travel: a person can paste it into other chats, which then call `chat_send` with the same `in_reply_to`. Those sends are not replies. Each is delivered to its target as a new message with its own message id, labelled in the wake text as about the referenced message (`📨 Message from "T" (chat id F, message id M) about your message R (a new message, not the reply to it):`; "about message R" when the relay does not know the target sent R). It asks for a reply, is counted by the loop guard and gets the automatic acknowledgement like any new message. The referenced message is unchanged: it still waits for its real receiver, whose reply settles it as before. The `chat_send` result says so: `is_reply` is `false`, `regarding` holds the referenced id, and the note explains why it was not a reply.
+
+The same applies to a second reply to a message already answered (or already acknowledged automatically) and to an unknown id.
 
 ## Tools
 
@@ -28,9 +34,9 @@ Returns chats sorted by last activity, newest first. Each entry has `id` (lowerc
 | -------- | -------- | ------- |
 | `to`          | yes | Chat title or chat id |
 | `message`     | yes | Message text, 1 to 8000 characters |
-| `in_reply_to` | no  | Id of the message being answered |
+| `in_reply_to` | no  | Id of a message sent to this chat that is being answered (see [Replies only from the receiver](#replies-only-from-the-receiver)) |
 
-A title matches exactly after trimming, ignoring case. On success the result has `message_id`, `to_chat_id`, `to_title` and a note that a reply will arrive in the sender's chat.
+A title matches exactly after trimming, ignoring case. On success the result has `message_id`, `to_chat_id`, `to_title`, `is_reply` (whether it was delivered as the reply to `in_reply_to`), `regarding` (the referenced id, when `in_reply_to` was given but the send was not a reply) and a note on what happens next.
 
 | Situation | Result |
 | --------- | ------ |
@@ -115,7 +121,7 @@ A [project](PROJECTS.md) groups chats that share instructions, knowledge and mem
 
 At most 3 automatic exchanges (new messages in either direction) are allowed between the same two chats without a person typing in either of them. After that a new message between the pair is refused with a clear error until someone types in one of the chats.
 
-Replies are exempt. A `chat_send` whose `in_reply_to` names a message the target sent to the caller, and that is still waiting for the caller's reply, is never refused by the guard and does not count. A reply never asks for another reply, so answering what is owed cannot start a loop. A `chat_send` whose `in_reply_to` names anything else (an unknown id, a message already answered, a message between other chats) counts like a new message and can be refused; if allowed it is still delivered as a reply.
+Replies are exempt. A `chat_send` whose `in_reply_to` names a message the target sent to the caller, and that is still waiting for the caller's reply, is never refused by the guard and does not count. A reply never asks for another reply, so answering what is owed cannot start a loop. A `chat_send` whose `in_reply_to` names anything else (an unknown id, a message already answered, a message sent to another chat) counts like a new message and can be refused; if allowed it is delivered as a new message about the referenced one, which needs its own reply.
 
 ## Setting
 

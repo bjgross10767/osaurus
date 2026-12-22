@@ -58,8 +58,10 @@ public enum ChatRelayFormatter {
         return result
     }
 
-    /// The text delivered into the receiving chat.
-    public static func render(_ message: ChatRelayMessage) -> String {
+    /// The text delivered into the receiving chat. `regardsReceiversMessage`:
+    /// the message a new message is about (`regarding`) was sent by the
+    /// receiver, so it reads "your message".
+    public static func render(_ message: ChatRelayMessage, regardsReceiversMessage: Bool = false) -> String {
         let t = displayTitle(message.fromTitle)
         let f = message.fromChatId.uuidString.lowercased()
         let m = message.id.uuidString.lowercased()
@@ -88,8 +90,13 @@ public enum ChatRelayFormatter {
                 "No reply needed.",
             ].joined(separator: "\n")
         }
+        var heading = "📨 Message from \"\(t)\" (chat id \(f), message id \(m))"
+        if let about = message.regarding?.uuidString.lowercased() {
+            heading += regardsReceiversMessage ? " about your message \(about)" : " about message \(about)"
+            heading += " (a new message, not the reply to it)"
+        }
         return [
-            "📨 Message from \"\(t)\" (chat id \(f), message id \(m)):",
+            heading + ":",
             "",
             message.body,
             "",

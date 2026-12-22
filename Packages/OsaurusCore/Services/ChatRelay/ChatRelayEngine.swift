@@ -123,11 +123,15 @@ final class ChatRelayEngine {
 
     // MARK: - Sending
 
-    /// Validates and delivers a message that wakes `toChatId`. A new message
-    /// (`inReplyTo` nil) is owed a reply; a reply settles the message it
-    /// answers. A reply to a message `toChatId` sent here and is still owed
-    /// an answer is exempt from the loop guard; any other send counts, even
-    /// one that names an `inReplyTo`. Returns the message delivered.
+    /// Validates and delivers a message that wakes `toChatId`. `inReplyTo`
+    /// makes it a reply only when `fromChatId` is the receiver of that
+    /// message, it goes back to the message's sender, and the message is
+    /// still waiting for a reply: then it settles the message, needs no
+    /// answer, and is exempt from the loop guard. Any other send is a new
+    /// message, owed a reply and counted by the guard; one that names an
+    /// `inReplyTo` it may not answer (for example a chat a person pasted the
+    /// message into) is delivered as a new message about that one, and the
+    /// named message is left as it was. Returns the message delivered.
     @discardableResult
     func send(
         fromChatId: UUID,
@@ -147,31 +151,35 @@ final class ChatRelayEngine {
         let count = state.exchangeCounts[key] ?? 0
         // A reply never asks for another, so answering what is owed can't
         // start a loop.
-        let answersPending =
-            inReplyTo.map { answered in
-                state.pendingReplies.contains {
-                    $0.id == answered && $0.toChatId == fromChatId && $0.fromChatId == toChatId
-                }
-            } ?? false
-        guard answersPending || count < Self.maxAutomaticExchanges else {
+        let answered = inReplyTo.flatMap { id in
+            state.pendingReplies.first { $0.id == id && $0.toChatId == fromChatId && $0.fromChatId == toChatId }
+        }
+        guard answered != nil || count < Self.maxAutomaticExchanges else {
             throw ChatRelaySendError.loopGuard(limit: Self.maxAutomaticExchanges)
         }
+        let regarding = answered == nil ? inReplyTo : nil
         let message = ChatRelayMessage(
             fromChatId: fromChatId,
             fromTitle: fromTitle,
             toChatId: toChatId,
             body: validated,
-            inReplyTo: inReplyTo,
+            inReplyTo: answered?.id,
+            regarding: regarding,
             createdAt: now()
         )
-        guard sink.wake(chatId: toChatId, text: ChatRelayFormatter.render(message)) else {
+        // "your message" only when the relay knows the receiver sent it.
+        let regardsReceiversMessage =
+            regarding.map { id in
+                state.pendingReplies.contains { $0.id == id && $0.fromChatId == toChatId }
+            } ?? false
+        let text = ChatRelayFormatter.render(message, regardsReceiversMessage: regardsReceiversMessage)
+        guard sink.wake(chatId: toChatId, text: text) else {
             throw ChatRelaySendError.notDelivered
         }
-        if !answersPending { state.exchangeCounts[key] = count + 1 }
-        if answersPending, let answered = inReplyTo {
-            state.pendingReplies.removeAll {
-                $0.id == answered && $0.toChatId == fromChatId && $0.fromChatId == toChatId
-            }
+        if let answered {
+            state.pendingReplies.removeAll { $0.id == answered.id }
+        } else {
+            state.exchangeCounts[key] = count + 1
         }
         if message.requiresReply {
             state.pendingReplies.append(message)

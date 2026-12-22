@@ -33,7 +33,12 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
     public let fromTitle: String
     public let toChatId: UUID
     public let body: String
+    /// Set on a reply: the message it answers. Only the message's receiver,
+    /// answering its sender while the message is still open, sends one.
     public let inReplyTo: UUID?
+    /// Set on a new message that names another message without answering it
+    /// (`chat_send` with an `in_reply_to` the sending chat may not answer).
+    public let regarding: UUID?
     public let isAutoAck: Bool
     public let createdAt: Date
     /// Set on a non-waking note that is not a plain acknowledgement.
@@ -48,6 +53,7 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         toChatId: UUID,
         body: String,
         inReplyTo: UUID? = nil,
+        regarding: UUID? = nil,
         isAutoAck: Bool = false,
         createdAt: Date = Date(),
         notice: ChatRelayNotice? = nil,
@@ -59,10 +65,28 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         self.toChatId = toChatId
         self.body = body
         self.inReplyTo = inReplyTo
+        self.regarding = regarding
         self.isAutoAck = isAutoAck
         self.createdAt = createdAt
         self.notice = notice
         self.hold = hold
+    }
+
+    /// Fields added after the first release decode as their defaults when
+    /// missing.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        fromChatId = try container.decode(UUID.self, forKey: .fromChatId)
+        fromTitle = try container.decode(String.self, forKey: .fromTitle)
+        toChatId = try container.decode(UUID.self, forKey: .toChatId)
+        body = try container.decode(String.self, forKey: .body)
+        inReplyTo = try container.decodeIfPresent(UUID.self, forKey: .inReplyTo)
+        regarding = try container.decodeIfPresent(UUID.self, forKey: .regarding)
+        isAutoAck = try container.decode(Bool.self, forKey: .isAutoAck)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        notice = try container.decodeIfPresent(ChatRelayNotice.self, forKey: .notice)
+        hold = try container.decodeIfPresent(ChatRelayHold.self, forKey: .hold)
     }
 
     /// A new message needs a reply; a reply never does.

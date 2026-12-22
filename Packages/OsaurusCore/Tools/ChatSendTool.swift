@@ -17,8 +17,10 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
         "Send a message to another chat, by its title or id (see `chat_list`). It arrives there as a "
         + "new turn and wakes that chat. A reply is expected: it comes back into this chat as a new "
         + "turn, so end your turn after sending instead of waiting. If a title matches more than one "
-        + "chat nothing is sent; retry with the id. To answer a message you received, pass its id as "
-        + "`in_reply_to` and send to the sender's id."
+        + "chat nothing is sent; retry with the id. To answer a message sent to this chat, pass its id as "
+        + "`in_reply_to` and send to the sender's id. Only the chat a message was sent to can reply to it, "
+        + "once; any other send naming `in_reply_to` arrives as a new message about that one, which "
+        + "needs its own reply."
 
     public let parameters: JSONValue? = .object([
         "type": .string("object"),
@@ -34,7 +36,9 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
             ]),
             "in_reply_to": .object([
                 "type": .string("string"),
-                "description": .string("Optional. The id of the message you are answering."),
+                "description": .string(
+                    "Optional. The id of a message sent to this chat that you are answering."
+                ),
             ]),
         ]),
         "required": .array([.string("to"), .string("message")]),
@@ -141,19 +145,25 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
                         body: body,
                         inReplyTo: inReplyTo
                     )
-                    let note =
-                        inReplyTo == nil
+                    var note =
+                        sent.inReplyTo == nil
                         ? "Delivered. A reply will arrive in this chat as a new turn; end your turn instead of waiting."
                         : "Delivered as a reply. No answer is required."
-                    return ToolEnvelope.success(
-                        tool: name,
-                        result: [
-                            "message_id": sent.id.uuidString.lowercased(),
-                            "to_chat_id": target.id.uuidString.lowercased(),
-                            "to_title": target.title,
-                            "note": note,
-                        ] as [String: Any]
-                    )
+                    if let about = sent.regarding?.uuidString.lowercased() {
+                        note =
+                            "Delivered as a new message about \(about), not as a reply: only the chat that "
+                            + "message was sent to can reply to it, and only while it is waiting for a reply. "
+                            + note
+                    }
+                    var result: [String: Any] = [
+                        "message_id": sent.id.uuidString.lowercased(),
+                        "to_chat_id": target.id.uuidString.lowercased(),
+                        "to_title": target.title,
+                        "is_reply": sent.inReplyTo != nil,
+                        "note": note,
+                    ]
+                    if let about = sent.regarding { result["regarding"] = about.uuidString.lowercased() }
+                    return ToolEnvelope.success(tool: name, result: result)
                 } catch let error as ChatRelaySendError {
                     return ToolEnvelope.failure(
                         kind: .rejected,

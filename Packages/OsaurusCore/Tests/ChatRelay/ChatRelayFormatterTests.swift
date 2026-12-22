@@ -35,6 +35,29 @@ struct ChatRelayFormatterTests {
         #expect(ChatRelayFormatter.render(m) == expected)
     }
 
+    @Test func rendersANewMessageAboutAnother() {
+        let m = ChatRelayMessage(
+            id: msgId,
+            fromChatId: fromId,
+            fromTitle: "Planner",
+            toChatId: toId,
+            body: "Seen it.",
+            regarding: replyToId
+        )
+        let heading =
+            "📨 Message from \"Planner\" (chat id 11111111-1111-1111-1111-111111111111, message id "
+            + "33333333-3333-3333-3333-333333333333) about your message 44444444-4444-4444-4444-444444444444 "
+            + "(a new message, not the reply to it):"
+        let rendered = ChatRelayFormatter.render(m, regardsReceiversMessage: true)
+        #expect(rendered.hasPrefix(heading + "\n\nSeen it.\n\n---\nA reply is required."))
+        #expect(rendered.contains("in_reply_to: \"33333333-3333-3333-3333-333333333333\""))
+        #expect(
+            ChatRelayFormatter.render(m).contains(
+                "about message 44444444-4444-4444-4444-444444444444 (a new message"
+            )
+        )
+    }
+
     @Test func rendersReplyWithContent() {
         let m = ChatRelayMessage(
             id: msgId,

@@ -34,6 +34,9 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
     /// Message id -> the chat that sent it, for messages a hold may name.
     var pending: [UUID: UUID] = [:]
     var senderTitle: String? = "Sender chat"
+    /// When set, an `in_reply_to` outside it is sent as a new message about
+    /// that one, as the relay does for a chat that may not answer it.
+    var answerable: Set<UUID>?
 
     init(_ stored: [ChatRelayChatInfo]) { self.stored = stored }
 
@@ -50,12 +53,14 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
         sent.append(
             Sent(from: fromChatId, fromTitle: fromTitle, to: toChatId, body: body, inReplyTo: inReplyTo)
         )
+        let isReply = inReplyTo.map { answerable?.contains($0) ?? true } ?? false
         return ChatRelayMessage(
             fromChatId: fromChatId,
             fromTitle: fromTitle,
             toChatId: toChatId,
             body: body,
-            inReplyTo: inReplyTo
+            inReplyTo: isReply ? inReplyTo : nil,
+            regarding: isReply ? nil : inReplyTo
         )
     }
 
@@ -329,6 +334,41 @@ struct ChatRelayToolsTests {
         #expect(backend.sent[0].inReplyTo == nil)
         #expect(backend.sent[1].inReplyTo == replyTo)
         #expect(backend.sent[1].to == docs.id)
+    }
+
+    @Test func aSendTheRelayDoesNotTakeAsAReplySaysSo() async throws {
+        let docs = chat("Docs")
+        let backend = FakeRelayBackend([docs])
+        let owed = UUID()
+        let notOwed = UUID()
+        backend.answerable = [owed]
+        let tool = ChatSendTool(backend: backend)
+
+        let reply = try await asNativeChat(UUID()) {
+            try object(
+                try await tool.execute(
+                    argumentsJSON: #"{"to":"Docs","message":"re","in_reply_to":"\#(owed.uuidString)"}"#
+                )
+            )
+        }
+        let replyResult = try #require(reply["result"] as? [String: Any])
+        #expect(replyResult["is_reply"] as? Bool == true)
+        #expect(replyResult["regarding"] == nil)
+        #expect((replyResult["note"] as? String)?.contains("Delivered as a reply") == true)
+
+        let about = try await asNativeChat(UUID()) {
+            try object(
+                try await tool.execute(
+                    argumentsJSON: #"{"to":"Docs","message":"re","in_reply_to":"\#(notOwed.uuidString)"}"#
+                )
+            )
+        }
+        let aboutResult = try #require(about["result"] as? [String: Any])
+        #expect(aboutResult["is_reply"] as? Bool == false)
+        #expect(aboutResult["regarding"] as? String == notOwed.uuidString.lowercased())
+        let note = try #require(aboutResult["note"] as? String)
+        #expect(note.contains("new message about \(notOwed.uuidString.lowercased()), not as a reply"))
+        #expect(note.contains("reply will arrive"))
     }
 
     @Test func sendFailuresFromTheServiceAreReported() async throws {

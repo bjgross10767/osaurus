@@ -159,14 +159,17 @@ struct ChatRelayServiceTests {
         let sink = FakeSink()
         let engine = makeEngine(sink)
         let first = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "1", inReplyTo: nil)
-        // Unknown id: counts, and is still delivered as a reply.
-        let unknown = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "x", inReplyTo: UUID())
-        #expect(!unknown.requiresReply)
+        // Unknown id: counts, and is delivered as a new message about it, owed a reply.
+        let unknownId = UUID()
+        let unknown = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "x", inReplyTo: unknownId)
+        #expect(unknown.requiresReply)
+        #expect(unknown.inReplyTo == nil && unknown.regarding == unknownId)
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 2)
         // Wrong direction: A citing its own message to B is not answering anything owed.
-        try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "y", inReplyTo: first.id)
+        let cited = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "y", inReplyTo: first.id)
+        #expect(cited.regarding == first.id)
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 3)
-        #expect(engine.state.pendingReplies.map { $0.id } == [first.id])
+        #expect(engine.state.pendingReplies.map { $0.id } == [first.id, unknown.id, cited.id])
         // Limit reached: a non-pending in_reply_to is refused like any new message.
         #expect(throws: ChatRelaySendError.loopGuard(limit: 3)) {
             try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "z", inReplyTo: UUID())
@@ -186,6 +189,75 @@ struct ChatRelayServiceTests {
         try engine.send(fromChatId: c, fromTitle: "C", toChatId: a, body: "re", inReplyTo: toB.id)
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(c, a)] == 1)
         #expect(engine.state.pendingReplies.map { $0.id }.contains(toB.id))
+    }
+
+    @Test("a message pasted into other chats gets no replies from them (live finding F2)")
+    func pastedMessageRepliesAreNewMessages() throws {
+        let sink = FakeSink()
+        sink.titles[b] = "Bee"
+        let engine = makeEngine(sink)
+        // A messages B; a person pastes the delivered text, footer included,
+        // into six other chats, and each answers it with in_reply_to.
+        let original = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "status?", inReplyTo: nil)
+        let others = (1 ... 6).map { _ in UUID() }
+        var fanned: [ChatRelayMessage] = []
+        for other in others {
+            fanned.append(
+                try engine.send(fromChatId: other, fromTitle: "Other", toChatId: a, body: "re", inReplyTo: original.id)
+            )
+        }
+        let originalId = original.id.uuidString.lowercased()
+        for (index, message) in fanned.enumerated() {
+            // Not a reply: a new message with its own id, about the original.
+            #expect(message.inReplyTo == nil)
+            #expect(message.regarding == original.id)
+            #expect(message.id != original.id)
+            #expect(message.requiresReply)
+            let text = sink.woken[index + 1].text
+            #expect(text.contains("message id \(message.id.uuidString.lowercased())) about your message \(originalId)"))
+            #expect(!text.hasPrefix("📨 Reply from"))
+            #expect(text.contains("A reply is required"))
+            // Counted by the loop guard like any new message.
+            #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(others[index], a)] == 1)
+        }
+        // The original is still waiting for B, and B's reply still settles it.
+        #expect(engine.state.pendingReplies.contains { $0.id == original.id && $0.toChatId == b })
+        let reply = try engine.send(fromChatId: b, fromTitle: "Bee", toChatId: a, body: "green", inReplyTo: original.id)
+        #expect(reply.inReplyTo == original.id && reply.regarding == nil)
+        #expect(sink.woken.last?.text.hasPrefix("📨 Reply from \"Bee\"") == true)
+        #expect(!engine.state.pendingReplies.contains { $0.id == original.id })
+        // Each pasted-into chat's message is owed its own reply: A's turn end acknowledges all six.
+        engine.turnEnded(chatId: a) { _ in true }
+        #expect(Set(sink.recorded.map(\.chatId)) == Set(others))
+        #expect(sink.recorded.count == others.count)
+        // The loop guard applies: a fourth "reply" from the same outsider is refused.
+        try engine.send(fromChatId: others[0], fromTitle: "Other", toChatId: a, body: "2", inReplyTo: original.id)
+        try engine.send(fromChatId: others[0], fromTitle: "Other", toChatId: a, body: "3", inReplyTo: original.id)
+        #expect(throws: ChatRelaySendError.loopGuard(limit: 3)) {
+            try engine.send(fromChatId: others[0], fromTitle: "Other", toChatId: a, body: "4", inReplyTo: original.id)
+        }
+    }
+
+    @Test("a message about one the receiver did not send says so without \"your\"")
+    func regardingSomeoneElsesMessage() throws {
+        let sink = FakeSink()
+        let engine = makeEngine(sink)
+        let toB = try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "1", inReplyTo: nil)
+        let sent = try engine.send(fromChatId: c, fromTitle: "C", toChatId: b, body: "fyi", inReplyTo: toB.id)
+        let text = try #require(sink.woken.last?.text)
+        #expect(text.contains("about message \(toB.id.uuidString.lowercased())"))
+        #expect(!text.contains("your message \(toB.id.uuidString.lowercased())"))
+        #expect(text == ChatRelayFormatter.render(sent))
+    }
+
+    @Test("a message saved before regarding existed still loads")
+    func messageWithoutRegardingDecodes() throws {
+        let json = """
+            {"id":"\(UUID().uuidString)","fromChatId":"\(a.uuidString)","fromTitle":"A",\
+            "toChatId":"\(b.uuidString)","body":"hi","isAutoAck":false,"createdAt":0}
+            """
+        let message = try JSONDecoder().decode(ChatRelayMessage.self, from: Data(json.utf8))
+        #expect(message.regarding == nil && message.inReplyTo == nil && message.hold == nil)
     }
 
     // MARK: - chat_hold
