@@ -62,12 +62,15 @@ public enum ToolApprovalSkipReason: String, Codable, Sendable {
     case agentToolPolicy = "agent_tool_policy"
     /// The global Auto-Allow All Tool Calls switch.
     case globalAutoAllow = "global_auto_allow"
+    /// A PreToolUse hook answered "allow" (docs/HOOKS.md).
+    case hookAllow = "hook_allow"
 
     var displayDetail: String {
         switch self {
         case .agentNeverAsk: return L("This agent's Tool Approvals is set to Never Ask.")
         case .agentToolPolicy: return L("This agent's policy for this tool is Auto.")
         case .globalAutoAllow: return L("Auto-Allow All Tool Calls is on.")
+        case .hookAllow: return L("A PreToolUse hook allowed this call.")
         }
     }
 }

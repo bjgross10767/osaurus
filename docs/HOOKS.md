@@ -119,7 +119,7 @@ JSON fields Osaurus reads:
 
 | Field | Events | Effect |
 | :- | :- | :- |
-| `hookSpecificOutput.permissionDecision` | PreToolUse | `deny` blocks the call with `permissionDecisionReason` shown to the model. `ask` shows the approval card for this call even where a setting would skip it (and refuses the call where no one can answer). `allow` skips the card where a setting could skip it. `defer` is read as no decision. Precedence: deny > ask > allow. |
+| `hookSpecificOutput.permissionDecision` | PreToolUse | `deny` blocks the call with `permissionDecisionReason` shown to the model. `ask` shows the approval card for this call even where a setting would skip it (and refuses the call where no one can answer). `allow` skips the card where a setting could skip it; the tool row then reads "Allowed by hook" and the call's audit trail (chat history, Insights) records `hook_allow`. `defer` is read as no decision. Precedence: deny > ask > allow. |
 | `hookSpecificOutput.updatedInput` | PreToolUse | Replaces the arguments; validated again before the gate. |
 | `hookSpecificOutput.additionalContext` | all | Added for the model: next to the tool result (`hook_context` array in the result JSON), as a `hook-context.md` attachment on the message (UserPromptSubmit, SessionStart), or as the continuation (Stop). |
 | `decision: "block"` + `reason` | UserPromptSubmit, PostToolUse, Stop; PreToolUse (deprecated form of deny) | Blocks the prompt (reason shown above the composer, your draft is put back), adds the reason next to the tool result, or keeps the agent working with the reason as its next instruction. |

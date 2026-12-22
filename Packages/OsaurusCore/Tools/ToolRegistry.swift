@@ -1360,6 +1360,7 @@ public final class ToolRegistry: ObservableObject {
                     // A PreToolUse hook answered "allow": the card is skipped
                     // where a setting could skip it. Per-call and
                     // blanket-exempt tools keep their card.
+                    skipReason = .hookAllow
                     approved = true
                 } else if let reason = ToolApprovalResolver.cardSkipReason(
                     scope: agentScope, blanketExempt: blanketExempt)
@@ -1471,6 +1472,7 @@ public final class ToolRegistry: ObservableObject {
                     // approval card nobody can click (see task-local doc).
                     approved = false
                 } else if hookAllows {
+                    skipReason = .hookAllow
                     approved = true
                 } else if !hookAsks,
                     let reason = ToolApprovalResolver.cardSkipReason(

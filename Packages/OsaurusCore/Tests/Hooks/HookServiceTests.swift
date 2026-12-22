@@ -279,6 +279,59 @@ struct HookServiceTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func allowSkipsTheCardAndIsAudited() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let script = try sandbox.script(
+            "allow.sh",
+            #"echo '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}'"#
+        )
+        let runtime = try sandbox.writeConfig(
+            #"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "\#(script)"}]}]}}"#
+        )
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_allow")
+            try fixture.register(tool)
+            ToolRegistry.shared.setPolicy(.ask, for: tool.name)
+            let callId = "call_hook_allow_\(UUID().uuidString)"
+            // An Ask policy would show a card and wait; the hook's allow
+            // skips it and says so in the call's audit trail.
+            let result = try await HookService.$runtimeOverride.withValue(runtime) {
+                try await ChatExecutionContext.$currentToolCallId.withValue(callId) {
+                    try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+                }
+            }
+            #expect(!ToolEnvelope.isError(result))
+            #expect(tool.receivedArguments.count == 1)
+            let turn = ChatTurn(role: .assistant, content: "")
+            turn.setToolResult(result, for: callId)
+            #expect(turn.toolCallApprovalSkips == [callId: .hookAllow])
+
+            // The batch path records the same reason from the approval phase.
+            let batchCall = "call_hook_allow_batch_\(UUID().uuidString)"
+            let reason = try await HookService.$runtimeOverride.withValue(runtime) {
+                try await ChatExecutionContext.$currentToolCallId.withValue(batchCall) {
+                    try await ToolRegistry.shared.resolvePermissionGate(name: tool.name, argumentsJSON: "{}")
+                }
+            }
+            #expect(reason == .hookAllow)
+        }
+    }
+
+    @Test func hookAllowReadsAsAHookOnTheCardAndInInsights() throws {
+        #expect(ToolApprovalSkipReason(rawValue: "hook_allow") == .hookAllow)
+        #expect(ToolApprovalSkipReason.hookAllow.displayDetail == "A PreToolUse hook allowed this call.")
+        #expect(
+            ToolApprovalsChipPopover.cause(for: .hookAllow, agentName: "x")
+                == ToolApprovalSkipReason.hookAllow.displayDetail
+        )
+        let json =
+            #"{"id":"\#(UUID().uuidString)","role":"assistant","content":"","toolCallApprovalSkips":{"a":"hook_allow"}}"#
+        let decoded = try JSONDecoder().decode(ChatTurnData.self, from: Data(json.utf8))
+        #expect(decoded.toolCallApprovalSkips == ["a": .hookAllow])
+    }
+
     @Test func parallelBatchRunsPreToolUseInTheApprovalPhase() async throws {
         let sandbox = try HookSandbox()
         defer { sandbox.remove() }

@@ -1,6 +1,76 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Allowed by hook" : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Von Hook erlaubt"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "由钩子允许"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "후크가 허용함"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Разрешено хуком"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "由掛鉤允許"
+          }
+        }
+      }
+    },
+    "A PreToolUse hook allowed this call." : {
+      "comment" : "User hooks (docs/HOOKS.md).",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Ein PreToolUse-Hook hat diesen Aufruf erlaubt."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "PreToolUse 钩子允许了此调用。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "PreToolUse 후크가 이 호출을 허용했습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Хук PreToolUse разрешил этот вызов."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "PreToolUse 掛鉤允許了此呼叫。"
+          }
+        }
+      }
+    },
     "Run Hooks" : {
       "comment" : "User hooks (docs/HOOKS.md).",
       "localizations" : {

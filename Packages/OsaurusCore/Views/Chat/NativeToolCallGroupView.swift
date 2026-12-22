@@ -1177,10 +1177,11 @@ final class NativeToolCallRowView: NSView {
                         )
                     )
                 }
-                if item.approvalSkip != nil {
+                if let skip = item.approvalSkip {
+                    let note = skip == .hookAllow ? L("Allowed by hook") : L("Ran without asking")
                     s.append(
                         NSAttributedString(
-                            string: " · \(L("Ran without asking"))",
+                            string: " · \(note)",
                             attributes: [
                                 .font: theme.nsFont(.caption),
                                 .foregroundColor: NSColor(theme.text.tertiary),
