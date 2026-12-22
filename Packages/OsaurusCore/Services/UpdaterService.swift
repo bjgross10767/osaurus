@@ -119,7 +119,8 @@ final class UpdaterViewModel: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     /// Silently checks for updates in the background without showing UI
     func checkForUpdatesInBackground() {
-        updaterController.updater.checkForUpdatesInBackground()
+        // Personal build: no silent update checks, so an official release
+        // never replaces this build. Use Check for Updates by hand.
     }
 
     // MARK: - SPUUpdaterDelegate

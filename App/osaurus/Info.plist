@@ -9,7 +9,7 @@
 	<key>SentryDSN</key>
 	<string>$(SENTRY_DSN)</string>
 	<key>SUEnableAutomaticChecks</key>
-	<true/>
+	<false/>
 	<key>SUFeedURL</key>
 	<string>https://osaurus-ai.github.io/osaurus/appcast-next.xml</string>
 	<key>SUPublicEDKey</key>
