@@ -357,10 +357,11 @@ struct MCPHTTPHandlerTests {
         #expect(loose.contains("no chat to attach a workflow draft"), "\(loose)")
     }
 
-    /// Any agent's harness lists `clarify` (with the ask-the-person
-    /// description) while a person can answer in its chat, and neither lists
-    /// nor runs it when nobody can.
-    @Test func agent_grant_lists_clarify_only_while_a_person_can_answer() async throws {
+    /// Any agent's harness bound to a chat lists `clarify` (with the
+    /// ask-the-person description) whether or not a person can answer now,
+    /// since Claude Code reads its tool list once per process; a call when
+    /// nobody can answer is refused.
+    @Test func agent_grant_lists_clarify_and_refuses_the_call_when_no_person_can_answer() async throws {
         let chatId = UUID()
         let grant = HarnessGrantStore.shared.mint(
             agentId: UUID(),
@@ -391,7 +392,8 @@ struct MCPHTTPHandlerTests {
         #expect(clarify["description"] as? String == HarnessClarifyBridge.agentToolDescription)
 
         HarnessBridgeCall.personCanAnswer = { _ in false }
-        #expect(try await listed().allSatisfy { $0["name"] as? String != "clarify" })
+        let unattended = try await listed()
+        #expect(unattended.contains { $0["name"] as? String == "clarify" })
         var call = URLRequest(url: URL(string: "http://\(server.host):\(server.port)/mcp/call")!)
         call.httpMethod = "POST"
         call.setValue("application/json", forHTTPHeaderField: "Content-Type")
