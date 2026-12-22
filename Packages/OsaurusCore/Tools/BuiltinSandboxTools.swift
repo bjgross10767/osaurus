@@ -2895,6 +2895,7 @@ internal struct SandboxExecTool: OsaurusTool, @unchecked Sendable {
                     command: command,
                     inContainerLogPath: logFile,
                     agentName: agentName,
+                    owningSessionId: ChatExecutionContext.currentSessionId.flatMap(UUID.init(uuidString:)),
                     onExit: onExit
                 )
             }
@@ -3051,11 +3052,23 @@ private func registerBackgroundLiveExec(
     command: String,
     inContainerLogPath: String,
     agentName: String,
+    owningSessionId: UUID? = nil,
     onExit: (@Sendable (_ killedByUser: Bool, _ logTail: String) async -> Void)? = nil
 ) async {
     // /workspace/agents/<name>/bg-XXX.log → host bind-mount path.
     let prefix = OsaurusPaths.inContainerAgentHome(agentName) + "/"
     guard inContainerLogPath.hasPrefix(prefix) else { return }
+
+    // The launching chat shows as running while the job lives: the same
+    // once-a-second liveness poll below ends it, as does the entry's drop.
+    let jobId = "\(agentName):\(pid)"
+    let reportJob: @Sendable (Bool) async -> Void = { running in
+        guard let owningSessionId else { return }
+        await MainActor.run {
+            SessionActivityMonitor.shared.reportBackgroundJob(owningSessionId, jobId: jobId, running: running)
+        }
+    }
+    await reportJob(true)
     let relative = String(inContainerLogPath.dropFirst(prefix.count))
     let agentDir = OsaurusPaths.containerAgentDir(agentName)
     let hostLogURL = agentDir.appendingPathComponent(relative)
@@ -3076,6 +3089,7 @@ private func registerBackgroundLiveExec(
             if Task.isCancelled { return }
             let alive = await BackgroundExecLiveness.isPidAlive(pid: pid, agentName: agentName)
             if !alive {
+                await reportJob(false)
                 let killedByUser = await userTerminated.value
                 statusBox.send(killedByUser ? .killed(reason: "user") : .exited(0))
                 tailer.stop()
@@ -3121,6 +3135,7 @@ private func registerBackgroundLiveExec(
             onDrop: {
                 pollTask.cancel()
                 tailer.stop()
+                Task { await reportJob(false) }
             }
         )
     )

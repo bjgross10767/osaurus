@@ -342,6 +342,18 @@ struct ConfigurationView: View {
                     }
                 )
             )
+            SettingsToggle(
+                title: "Notify When a Chat Fails or Needs You",
+                description: "A desktop notification when a chat you aren't looking at fails or needs your input",
+                anchorId: "settings.notifications.chatStatus",
+                isOn: Binding(
+                    get: { notificationPrefs.chatStatusDesktop },
+                    set: {
+                        notificationPrefs.chatStatusDesktop = $0
+                        NotificationPreferencesStore.save(notificationPrefs)
+                    }
+                )
+            )
         }
     }
 

@@ -255,7 +255,77 @@ Since the first version, these have landed:
 - **Decline Unanswered Requests After** sets the owner-approval timeout per
   agent.
 
-## 8. Source map
+## 8. Chat status marks
+
+Each chat's sidebar row, its tab and its agent's icon in the sidebar show one
+mark. `SessionActivityMonitor` (`Managers/Chat/SessionActivityMonitor.swift`)
+keeps them, keyed by chat id. When several apply, the first one shows:
+
+1. **Needs your input** (question mark): the chat waits on you. Its own
+   clarify or secret card, a pending blocking attention item for it, or a
+   delegated subagent chat it waits on that is itself waiting on you.
+2. **Failed** (red X): its last turn ended in an error you have to see. The
+   tooltip and the accessibility label read "Failed: <short reason>; needs
+   your attention".
+3. **Running** (spinning ring): work the chat owns is going on.
+
+**Running** covers the chat's own turn (streaming, warming up, queued for a
+slot, Claude Code and other harness turns), background sandbox jobs it
+started (`shell_run` with `background`, until the liveness poll sees the
+process end), results queued for it in `HostContinuationInbox` (until they
+are delivered or dropped), and delegated subagent chats it waits on
+(`AgentDelegationDispatcher` links the child to the parent for the life of
+the call).
+
+**Failed** is set when a turn ends on:
+
+- a model or provider error (stream error, context too long, output limit,
+  an unusable reply, a failed wrap-up);
+- a harness launch or process failure, or a harness error result;
+- an approval that timed out (tool, owner, configuration or Computer Use
+  approval);
+- a tool loop that ended on a failed tool call.
+
+It is not set when you pressed Stop, when the loop ended because you
+declined a tool, or when the error happened in the chat you are looking at
+(the transcript already shows it). A failure fixed by an automatic retry
+(a delegated child's provider retry) clears when the retry's turn starts.
+
+The red X clears when you open or focus the chat (the active tab of the key
+chat window, showing Chat, while Osaurus is frontmost) or when a new turn
+starts in it. Until then it persists, across relaunch too: the marks are
+saved in `chat-status.json` beside the chat history (through the at-rest
+encryption policy) and restored once storage opens; entries older than 30
+days are dropped.
+
+`SessionActivityMonitor.events` publishes `ChatStatusEvent` values in order:
+`.failed` (with the failure), `.needsInput` (a chat started waiting, a parent
+included when its subagent asks) and `.finished` (work ended without a
+failure). It is the single hook for anything that reacts to a chat changing
+state while you look elsewhere.
+
+`ChatStatusNotifier` (`Managers/Chat/ChatStatusNotifier.swift`) turns those
+events into macOS notifications, deciding with `ChatStatusNotificationPolicy`
+(`Models/Chat/ChatStatusNotificationPolicy.swift`):
+
+- Only **Failed** and **Needs your input**; an ordinary finished turn never
+  notifies.
+- Never for the chat you are looking at (Osaurus frontmost and the chat the
+  visible tab of the key window). Another chat in the frontmost app still
+  notifies; **Desktop Notifications Only in the Background** does not apply.
+- At most one per chat per state: while the chat stays failed, or stays
+  waiting, nothing repeats. Leaving the state (opened, answered, a new turn)
+  removes the delivered notification and lets the next change notify.
+- A question whose attention item already went to the desktop channel (with
+  its Allow, Deny or Reply actions) is not notified again, and a subagent
+  chat its parent waits on is reported through the parent.
+- The title is the chat's title; the body is "Needs your input" or
+  "Failed: <reason>". Clicking it opens the chat.
+- Permission is requested the first time a notification is due.
+- General → Notifications → **Notify When a Chat Fails or Needs You** turns
+  it off (`NotificationPreferences.chatStatusDesktop`, on by default).
+
+## 9. Source map
 
 | Concern                         | File                                                                 |
 | ------------------------------- | -------------------------------------------------------------------- |
@@ -266,6 +336,8 @@ Since the first version, these have landed:
 | Multi-party                     | `Services/Attention/MultiPartyTranscript.swift`, `ConversationMailbox.swift`, `Services/Router/InboundSharedRunBridge.swift` |
 | Calling side                    | `Services/Attention/SharedAgentCallerClient.swift`, `SharedConversationPoller.swift`, `Services/Provider/RemoteProviderService.swift` |
 | `ask_owner`, Inbox              | `Tools/AskOwnerTool.swift`, `Views/Approvals/ApprovalsView.swift`, `Services/Attention/AttentionOpener.swift` |
+| Chat status marks               | `Managers/Chat/SessionActivityMonitor.swift`, `Models/Chat/ChatTurnFailure.swift`, `Services/Chat/ChatTurnFailureStore.swift` |
+| Chat status notifications       | `Managers/Chat/ChatStatusNotifier.swift`, `Models/Chat/ChatStatusNotificationPolicy.swift` |
 | Logging                         | `Services/Attention/AttentionActivityLogger.swift`, `AttentionLog.swift`, `ConversationEventLog.swift` |
 | iPhone feed (Sync)              | `Services/Sync/SyncAttentionFeed.swift`, `SyncDeviceFeedContract.swift` |
 | HTTP routes                     | `Networking/HTTPHandler.swift` (`/conversations/{id}/events`, and the 6-digit phone's prompt routes) |

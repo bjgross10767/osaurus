@@ -109,6 +109,8 @@ final class ChatSessionsManager: ObservableObject {
             SyncHostRunner.shared.start()
             HostContinuationInbox.shared.start()
             ChatRelayService.shared.start()
+            // Chats flagged "failed, needs your attention" before the relaunch.
+            SessionActivityMonitor.shared.restoreFailures()
             SyncAttentionFeed.shared.start()
             SyncManageFeed.shared.start()
             SyncManageDetail.shared.start()

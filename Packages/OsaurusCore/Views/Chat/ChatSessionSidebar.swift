@@ -290,7 +290,7 @@ struct ChatSessionSidebar: View {
                         agent: agent,
                         isExpanded: isAgentExpanded(agent),
                         activityStatus: activity,
-                        activityStep: activity == nil ? nil : activityStep(for: agent),
+                        activityStep: activity?.isLive == true ? activityStep(for: agent) : nil,
                         sharedWorkspaceNames: sharedWorkspaceNames(for: agent),
                         shareableWorkspaces: shareableWorkspaces(for: agent),
                         sharedWorkspaces: sharedWorkspaces(for: agent),
@@ -319,7 +319,7 @@ struct ChatSessionSidebar: View {
                                 start(agent.id)
                             }
                         },
-                        onStop: activity == nil ? nil : { stopActivity(for: agent) },
+                        onStop: activity?.isLive == true ? { stopActivity(for: agent) } : nil,
                         onRename: agent.isBuiltIn ? nil : { AgentSidebarActions.rename(agent, to: $0) },
                         onDelete: agent.isBuiltIn ? nil : {
                             AgentSidebarActions.requestDelete(
@@ -584,7 +584,7 @@ struct ChatSessionSidebar: View {
         return SessionRow(session: metadata, agent: agent, isSelected: chat.isSelected,
             selection: selection,
             navigatorStyle: true, showsAgentAvatar: showsAgentAvatar, sharedAvatar: sharedAvatar,
-            activityStatus: activityMonitor.statuses[chat.id],
+            activityStatus: activityMonitor.indicators[chat.id],
             isEditing: navigatorRenameId == chat.id,
             onSelect: {
                 keepAgentExpansion(for: [agentId] + (agent.map { [$0.id] } ?? []))
@@ -905,7 +905,7 @@ struct ChatSessionSidebar: View {
                 isToggleEnabled: !isFilteringNavigator,
                 help: collapsed ? L("Show pinned chats") : L("Hide pinned chats"),
                 activityStatus: collapsed
-                    ? SessionActivityMonitor.rollUp(pinned.compactMap { activityMonitor.statuses[$0.item.id] })
+                    ? SessionActivityMonitor.rollUp(pinned.compactMap { activityMonitor.indicators[$0.item.id] })
                     : nil,
                 onToggle: { withAnimation(theme.motion.quick) { pinnedCollapsed.toggle() } }
             )
@@ -1162,7 +1162,7 @@ struct ChatSessionSidebar: View {
     }
 
     private func projectActivityStatus(_ project: Project) -> SessionActivityMonitor.Status? {
-        SessionActivityMonitor.rollUp(projectHistoryItems(for: project.id).compactMap { activityMonitor.statuses[$0.id] })
+        SessionActivityMonitor.rollUp(projectHistoryItems(for: project.id).compactMap { activityMonitor.indicators[$0.id] })
     }
 
     // MARK: - Footer
@@ -1697,7 +1697,7 @@ struct ChatSessionSidebar: View {
         let key = Self.workspaceRowKey(workspaceId: workspace.id, address: address)
         let chats = workspaceMemberChats(identity, workspaceId: workspace.id)
         let expanded = isWorkspaceMemberExpanded(key, identity: identity, workspaceId: workspace.id, chats: chats)
-        let activity = SessionActivityMonitor.rollUp(chats.compactMap { activityMonitor.statuses[$0.id] })
+        let activity = SessionActivityMonitor.rollUp(chats.compactMap { activityMonitor.indicators[$0.id] })
         let toggle = {
             newAgentHighlight.markSeen(sharedAgentAddress: address)
             let wasExpanded = expanded
@@ -1889,7 +1889,7 @@ struct ChatSessionSidebar: View {
 
     /// A folded workspace's header rolls up every chat it hides.
     private func workspaceActivityStatus(_ roster: WorkspaceRosterStore.WorkspaceRoster) -> SessionActivityMonitor.Status? {
-        let statuses = activityMonitor.statuses
+        let statuses = activityMonitor.indicators
         guard !statuses.isEmpty else { return nil }
         return SessionActivityMonitor.rollUp(
             roster.agents.flatMap { member in
@@ -2142,7 +2142,7 @@ struct ChatSessionSidebar: View {
     /// Roll live activity up to a team agent: sessions this user has with
     /// that agent (by address) that are streaming / waiting.
     private func activityStatus(forRemoteAgentAddress address: String, workspaceId: String) -> SessionActivityMonitor.Status? {
-        let statuses = activityMonitor.statuses
+        let statuses = activityMonitor.indicators
         guard !statuses.isEmpty else { return nil }
         return SessionActivityMonitor.rollUp(
             ChatSessionsManager.shared.sessions(forRemoteAgentAddress: address).lazy
@@ -2229,7 +2229,7 @@ struct ChatSessionSidebar: View {
     private func activityStatus(for agent: Agent) -> SessionActivityMonitor.Status? {
         // Inbound shared-agent runs are ordinary session-backed tasks and
         // roll up through the per-session map below like any other run.
-        let statuses = activityMonitor.statuses
+        let statuses = activityMonitor.indicators
         guard !statuses.isEmpty else { return nil }
         // Chats with a teammate's shared agent roll up to that agent's row,
         // not to the local agent whose tab hosted them.
@@ -2569,7 +2569,7 @@ private struct AgentSidebarRow: View {
     /// laid out and revealed on hover, so showing it never changes the
     /// row's layout.
     @ViewBuilder private var hoverControls: some View {
-        if activityStatus != nil, let onStop {
+        if activityStatus?.isLive == true, let onStop {
             SessionStopButton(action: onStop)
         } else {
             let size = environmentTheme.assignedMetric(
@@ -2801,11 +2801,14 @@ private struct AgentSidebarRow: View {
         }
     }
 
-    /// "Working · Reading files…" / "Working…" / "Needs your input".
+    /// "Working · Reading files…" / "Working…" / "Needs your input" /
+    /// "Failed: <reason>; needs your attention".
     private func liveStatusLine(_ status: SessionActivityMonitor.Status) -> String {
         switch status {
         case .waitingForInput:
             return LCached("Needs your input")
+        case .failed(let reason):
+            return ChatTurnFailure.attentionLabel(reason: reason)
         case .working:
             if let step = activityStep?.trimmingCharacters(in: .whitespacesAndNewlines), !step.isEmpty {
                 return "\(LCached("Working")) · \(step)"
@@ -3631,6 +3634,7 @@ private struct SessionRow: View {
         switch activityStatus {
         case .working: return LCached("Running…")
         case .waitingForInput: return LCached("Needs your input")
+        case .failed(let reason): return ChatTurnFailure.attentionLabel(reason: reason)
         case nil: return nil
         }
     }
@@ -3702,6 +3706,9 @@ private struct SessionRow: View {
                         Text("Running…", bundle: .module).foregroundStyle(theme.status.info.foreground)
                     case .waitingForInput:
                         Text("Needs your input", bundle: .module).foregroundStyle(theme.status.warning.foreground)
+                    case .failed(let reason):
+                        Text(verbatim: ChatTurnFailure.attentionLabel(reason: reason))
+                            .foregroundStyle(theme.status.error.foreground)
                     case nil:
                         Text(verbatim: preview ?? metadataLine).foregroundStyle(theme.text.secondary)
                     }
@@ -3710,7 +3717,7 @@ private struct SessionRow: View {
                 .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if activityStatus != nil, let onStop {
+            if activityStatus?.isLive == true, let onStop {
                 SessionStopButton(action: onStop)
             }
             ZStack(alignment: .trailing) {
@@ -3879,7 +3886,7 @@ private struct SessionRow: View {
                     Text(session.title.isEmpty ? L("New chat") : session.title)
                         .textStyle(.label)
                         .foregroundStyle(
-                            isSelected || activityStatus == .waitingForInput
+                            isSelected || activityStatus == .waitingForInput || activityStatus?.isLive == false
                                 ? environmentTheme.text.primary
                                 : environmentTheme.text.secondary
                         )
@@ -3964,7 +3971,7 @@ private struct SessionRow: View {
     }
 
     @ViewBuilder private var singleContextMenu: some View {
-                if activityStatus != nil, let onStop {
+                if activityStatus?.isLive == true, let onStop {
                     Button {
                         onStop()
                     } label: {
@@ -4425,7 +4432,8 @@ private struct SessionRow: View {
 /// own outline (a rounded square stays a rounded square). `.working` sweeps
 /// an angular gradient around the ring (a steady ring under Reduce Motion);
 /// `.waitingForInput` renders a steady warning ring with a question-mark
-/// badge, matching `BackgroundTaskStatus.waitingForInput`'s iconography.
+/// badge, matching `BackgroundTaskStatus.waitingForInput`'s iconography;
+/// `.failed` a steady error ring with a red X badge.
 struct SessionActivityRing: View {
     let status: SessionActivityMonitor.Status
 
@@ -4471,21 +4479,31 @@ struct SessionActivityRing: View {
                 }
             }
         case .waitingForInput:
-            outline.stroke(theme.status.warning.foreground, lineWidth: Self.lineWidth)
-                .overlay(alignment: .bottomTrailing) {
-                    ZStack {
-                        // Mask the ring/backdrop behind the badge glyph so it
-                        // stays legible at this size.
-                        Circle()
-                            .fill(theme.surface.canvas)
-                            .frame(width: 11, height: 11)
-                        Image(systemName: "questionmark.circle.fill")
-                            .glyphSize(.micro, weight: .semibold)
-                            .foregroundColor(theme.status.warning.foreground)
-                    }
-                    .offset(x: 2, y: 2)
-                }
+            badgedRing(outline, color: theme.status.warning.foreground, glyph: "questionmark.circle.fill")
+        case .failed(let reason):
+            badgedRing(outline, color: theme.status.error.foreground, glyph: "xmark.circle.fill")
+                .help(ChatTurnFailure.attentionLabel(reason: reason))
+                .accessibilityElement()
+                .accessibilityLabel(Text(verbatim: ChatTurnFailure.attentionLabel(reason: reason)))
         }
+    }
+
+    /// Steady ring with a status glyph badge at the bottom-right corner.
+    private func badgedRing(_ outline: RoundedRectangle, color: Color, glyph: String) -> some View {
+        outline.stroke(color, lineWidth: Self.lineWidth)
+            .overlay(alignment: .bottomTrailing) {
+                ZStack {
+                    // Mask the ring/backdrop behind the badge glyph so it
+                    // stays legible at this size.
+                    Circle()
+                        .fill(theme.surface.canvas)
+                        .frame(width: 11, height: 11)
+                    Image(systemName: glyph)
+                        .glyphSize(.micro, weight: .semibold)
+                        .foregroundColor(color)
+                }
+                .offset(x: 2, y: 2)
+            }
     }
 }
 
@@ -4517,7 +4535,8 @@ private struct AvatarActivityOutline<Content: View>: View {
 
 /// Quiet live-run mark for compact navigator rows and collapsed group
 /// headers: a short comet arc circling a faint track while the run works,
-/// a warning dot when it waits on the user. `ringsAvatar` draws the same
+/// a warning dot when it waits on the user, a red X when its last turn
+/// failed. `ringsAvatar` draws the same
 /// states as a ring around the avatar it overlays instead.
 struct NavigatorActivityIndicator: View {
     let status: SessionActivityMonitor.Status
@@ -4571,8 +4590,26 @@ struct NavigatorActivityIndicator: View {
                         .frame(width: Self.dotDiameter, height: Self.dotDiameter)
                         .transition(transition)
                 }
+            case .failed:
+                if ringsAvatar {
+                    let errorColor = theme.status.error.foreground
+                    NavigatorAttentionMark(color: errorColor, ring: outline, lineWidth: Self.lineWidth)
+                        .overlay(alignment: .bottomTrailing) { failureBadge.offset(x: 2, y: 2) }
+                        .transition(transition)
+                } else {
+                    failureBadge.transition(transition)
+                }
             }
         }
+    }
+
+    /// Red X for a failed chat: the compact row's mark, or the badge on
+    /// the ring around its avatar.
+    private var failureBadge: some View {
+        Image(systemName: "xmark.circle.fill")
+            .glyphSize(.micro, weight: .semibold)
+            .foregroundColor(theme.status.error.foreground)
+            .background(Circle().fill(theme.surface.canvas))
     }
 
     private var transition: AnyTransition {
@@ -4804,7 +4841,7 @@ struct AllChatsList: View {
                 sessions: conversations.sessions, scope: alertScope),
             preview: previews[session.id],
             isImportHighlighted: importHighlight.sessionIds.contains(session.id),
-            activityStatus: activityMonitor.statuses[session.id],
+            activityStatus: activityMonitor.indicators[session.id],
             isEditing: editingSessionId == session.id,
             onSelect: { onSelect(session) },
             onStartRename: { editingSessionId = session.id },

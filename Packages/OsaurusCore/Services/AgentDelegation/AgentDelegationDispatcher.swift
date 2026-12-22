@@ -702,6 +702,15 @@ enum AgentDelegationDispatcher {
         }
         let taskId = handle.id
         feed.setDelegatedSessionId(taskId.uuidString)
+        // While the parent waits, the child chat's working / waiting state
+        // shows on the parent's row too (a question in the child is the
+        // parent's question).
+        let parentChatId = parentSessionId.flatMap(UUID.init(uuidString:))
+        if let parentChatId {
+            await MainActor.run {
+                SessionActivityMonitor.shared.linkChild(taskId, toParent: parentChatId)
+            }
+        }
         let resumedNote = continueSessionId != nil ? " (continuing worker session)" : ""
         let folderNote = childFolder.inherited ? " in the requester's folder" : ""
         feed.emitPhase(
@@ -890,6 +899,9 @@ enum AgentDelegationDispatcher {
         }
         let result = completion.result
         let elapsed = Date().timeIntervalSince(started)
+        if parentChatId != nil {
+            await MainActor.run { SessionActivityMonitor.shared.unlinkChild(taskId) }
+        }
 
         // Artifact pass-through for EVERY terminal state: whatever the child
         // shared before completing, failing, or being cancelled is adopted
