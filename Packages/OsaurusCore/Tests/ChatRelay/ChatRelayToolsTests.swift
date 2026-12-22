@@ -452,3 +452,50 @@ struct ChatRelayToolsTests {
         #expect(filtered == ["osaurus_inspect"])
     }
 }
+
+@MainActor
+@Suite("Chat relay addressable sessions")
+struct ChatRelayAddressableSessionsTests {
+    private func ids(_ sessions: [ChatSessionData]) -> Set<UUID> {
+        Set(LiveChatRelayToolBackend.addressableSessions(sessions).map(\.id))
+    }
+
+    @Test func chatSourceIsIncluded() {
+        let s = ChatSessionData(source: .chat)
+        #expect(ids([s]) == [s.id])
+    }
+
+    @Test func everyNonChatSourceIsIncluded() {
+        let all = [
+            ChatSessionData(source: .imported),
+            ChatSessionData(source: .delegation),
+            ChatSessionData(source: .automation),
+            ChatSessionData(source: .schedule),
+        ]
+        #expect(ids(all) == Set(all.map(\.id)))
+    }
+
+    @Test func pinnedImportedChatIsIncluded() {
+        let s = ChatSessionData(source: .imported, pinned: true)
+        #expect(ids([s]) == [s.id])
+    }
+
+    @Test func archivedChatsAreExcludedForAnySource() {
+        let all = [
+            ChatSessionData(source: .chat, archived: true),
+            ChatSessionData(source: .imported, archived: true),
+            ChatSessionData(source: .delegation, archived: true),
+        ]
+        #expect(ids(all).isEmpty)
+    }
+
+    @Test func workspaceTeammateAgentChatIsExcluded() {
+        let teammate = ChatSessionData(
+            source: .chat,
+            workspace: WorkspaceSessionContext(workspaceId: "ws", agentAddress: "0xabc")
+        )
+        #expect(teammate.isWorkspaceAgentChat)
+        let plain = ChatSessionData(source: .chat)
+        #expect(ids([teammate, plain]) == [plain.id])
+    }
+}
