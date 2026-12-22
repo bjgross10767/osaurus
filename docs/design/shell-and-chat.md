@@ -49,9 +49,13 @@ Rules that follow from this:
   count of chats that are not archived) and is highlighted while the page
   is on screen. Chats of hidden built-ins (the Configurator's New Agent
   chats) are neither listed nor counted (`AllChatsModel.isListed`). An
-  open agent lists five chats (`chatsPerAgent`); when it has more,
-  `All N chats` opens the page filtered to it, and the list
-  never grows in place. While the sidebar search has a query, a last row
+  open agent lists five chats (`chatsPerAgent`); when it has more, a
+  `Show all N` row opens its full list in the rail and `Show less` folds
+  it back, and `All N chats` opens the page filtered to it. Each agent's
+  open or folded state and its show-all state are its own, several can be
+  open at once, and both are remembered across launches
+  (`chatSidebar.agentExpansion`, `chatSidebar.agentsShowingAll`); an agent
+  never toggled keeps the default (the active agent open). While the sidebar search has a query, a last row
   `Search messages for "<query>"` opens the page with that query. The
   sidebar search stays titles and names; message text is searched on the
   page. Deep link: `osaurus://chats/all`, with an optional `?agent=<id>`.
