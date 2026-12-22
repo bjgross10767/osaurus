@@ -1197,8 +1197,11 @@ public final class BackgroundTaskManager: ObservableObject {
         if let existing = reattach {
             // Same folder resolution as a fresh context: an explicit dispatch
             // folder, else the agent's sticky working folder. A workspace
-            // (remote teammate) target never gets a local folder.
-            let folder = workspacePrepared == nil ? Self.resolveDispatchFolder(for: request) : nil
+            // (remote teammate) target never gets a local folder. The
+            // person's own next message keeps the chat's folder instead.
+            let folder =
+                workspacePrepared == nil && !request.continuesWithUserTurn
+                ? Self.resolveDispatchFolder(for: request) : nil
             context = ExecutionContext(
                 reattaching: existing.data,
                 reusing: existing.live,
@@ -1211,6 +1214,7 @@ public final class BackgroundTaskManager: ObservableObject {
                 delegationWorkspaceMode: request.delegationWorkspaceMode,
                 callingAgentId: callingAgentId
             )
+            context.keepsSessionFolder = request.continuesWithUserTurn
         } else if let workspacePrepared {
             context = ExecutionContext(
                 id: request.id,
@@ -1340,6 +1344,19 @@ public final class BackgroundTaskManager: ObservableObject {
             }
             guard state.status.isActive else { return }
 
+            // The person's next message into a chat that would not answer
+            // it now (a local command, another Mac runs it, the local model
+            // is busy): `send` would return without a run, and the task
+            // would wait for one until the watchdog. End it with the reason.
+            if request.continuesWithUserTurn,
+                let refusal = DispatchSessionContinuation.sendRefusal(
+                    prompt: request.prompt, session: context.chatSession)
+            {
+                self.markCompleted(state, success: false, summary: refusal.message)
+                self.pumpQueue()
+                return
+            }
+
             // Agent DB attribution (spec §1.4 + §8). Only DB-enabled agents
             // bind `currentRunId` (the run's task id) and write a run
             // trace; for every other agent this is a no-op.
@@ -1453,7 +1470,9 @@ public final class BackgroundTaskManager: ObservableObject {
                 agentId: request.agentId,
                 workspace: request.workspaceTarget,
                 hostContinuation: request.taskIntent == .hostContinuation,
-                bringsHostText: !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                bringsHostText: !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                bringsUserTurn: request.continuesWithUserTurn && request.taskIntent != .hostContinuation
+                    && !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             )
         }
         guard request.reattachSession,
@@ -1530,13 +1549,15 @@ public final class BackgroundTaskManager: ObservableObject {
     /// is running it. Its latest turn must be the one to answer, unless the
     /// run is a `.hostContinuation` that brings its own (host text, a
     /// helper's report, becomes that turn) or picks up after a tool row (a
-    /// parked workflow call whose result has landed).
+    /// parked workflow call whose result has landed), or brings the person's
+    /// next message as its prompt (`bringsUserTurn`).
     private func lookupContinuedSession(
         _ id: UUID,
         agentId: UUID?,
         workspace: WorkspaceAgentRef? = nil,
         hostContinuation: Bool = false,
-        bringsHostText: Bool = false
+        bringsHostText: Bool = false,
+        bringsUserTurn: Bool = false
     ) -> (data: ChatSessionData, live: ChatSession?)? {
         let db = ConversationStores.current
         do { try db.open() } catch {
@@ -1544,9 +1565,12 @@ public final class BackgroundTaskManager: ObservableObject {
             return nil
         }
         guard backgroundTasks[id]?.status.isActive != true,
+            // A phone `/run` in this chat appends its turns when it ends;
+            // the person's next message must not land among them.
+            !(bringsUserTurn && RemoteSessionContinuation.isPhoneReplying(id)),
             let data = db.loadSession(id: id),
             Self.continues(data, agentId: agentId, workspace: workspace),
-            data.turns.last?.role == .user
+            data.turns.last?.role == .user || bringsUserTurn
                 || (hostContinuation && (bringsHostText || data.turns.last?.role == .tool))
         else { return nil }
         let live = ChatWindowManager.shared.session(forSessionId: id)
@@ -1554,6 +1578,9 @@ public final class BackgroundTaskManager: ObservableObject {
             ?? backgroundTasks[id]?.chatSession
         if let live {
             guard live.isAvailableForDispatchReattachment else { return nil }
+            // The prompt is the turn to answer, sent into the live copy,
+            // which holds the transcript it follows.
+            if bringsUserTurn { return (data, live) }
             // A live copy outranks the stored one, so it must already have
             // the turn to answer.
             if live.turns.last?.id != data.turns.last?.id {
