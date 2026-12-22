@@ -459,6 +459,12 @@ public final class ToolRegistry: ObservableObject {
             // `capabilities_discover` / `capabilities_load`.
             OsaurusInspectTool(),
             OsaurusHelpTool(),
+            // Chat-to-chat messaging. Always registered; the composer strips
+            // them unless the chat relay setting is on or the agent opts in,
+            // and they are never reachable from an external surface (a
+            // verified harness bridge call is the one carve-out).
+            ChatListTool(),
+            ChatSendTool(),
             // The Architect's draft tools. Always loaded so its schema is
             // stable; the composer strips them from every other agent
             // (`architectToolNames`) and each refuses outside an Architect
@@ -735,6 +741,10 @@ public final class ToolRegistry: ObservableObject {
         // the interactive approval modal.
         "update_skill",
         SkillAddTool.toolName,
+        // Chat-to-chat messaging acts as the calling chat, which an external
+        // surface has none of. A verified harness bridge call is the one
+        // exception (`ChatRelayPolicy.isVerifiedHarnessCall`).
+        ChatListTool.toolName, ChatSendTool.toolName,
         // Writes long-term memory that every later chat is primed with; an
         // external caller must not be able to plant facts.
         "remember",
@@ -802,6 +812,7 @@ public final class ToolRegistry: ObservableObject {
         guard ChatExecutionContext.isExternalSurface,
             externallyDeniedToolNames.contains(name)
         else { return false }
+        if ChatRelayPolicy.isVerifiedHarnessCall(name) { return false }
         if ChatExecutionContext.authenticatedHostFolderRoot != nil,
             hostFolderAllowedWhenAuthenticated.contains(name)
         {
@@ -3917,6 +3928,8 @@ public final class ToolRegistry: ObservableObject {
         SkillAddTool.toolName,
         // Few chats ask for a phone call.
         CallUserTool.toolName, ArrangeCallbackTool.toolName,
+        // Opt-in unless the chat relay setting gives them to every agent.
+        ChatListTool.toolName, ChatSendTool.toolName,
     ]
 
     /// Built-in tools deferred behind `capabilities` in a code-only working

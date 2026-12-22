@@ -1,0 +1,210 @@
+// Copyright © 2026 osaurus.
+
+import Foundation
+import os
+
+/// One chat sending a message to another by id. The decisions live in
+/// `ChatRelayEngine`; this wires it to the app:
+///   - a waking delivery goes through `HostContinuationInbox`, the same path
+///     a finished background process takes back to its chat (open and idle:
+///     sent now; busy: retried until free; closed: continued headless; all
+///     persisted across relaunch);
+///   - an automatic acknowledgement is appended to the sender's transcript
+///     without starting a run;
+///   - `ChatSession` reports human-typed turns (`noteHumanTurn`) and turn
+///     ends (`turnEnded`).
+/// Pending replies, loop-guard counts and unwritten acknowledgements are
+/// kept in `chat-history/chat-relay.json`.
+@MainActor
+final class ChatRelayService {
+    static let shared = ChatRelayService()
+
+    nonisolated private static let log = Logger(subsystem: "ai.osaurus", category: "chat.relay")
+
+    private let sink = ChatRelayLiveSink()
+    private lazy var engine = ChatRelayEngine(
+        state: ChatRelayStore.load(),
+        sink: sink,
+        persist: { ChatRelayStore.save($0) }
+    )
+    private var started = false
+
+    private init() {}
+
+    /// Loads saved state, drops what expired, and writes acknowledgements
+    /// left over from the last launch. Idempotent.
+    func start() {
+        guard !started else { return }
+        started = true
+        engine.prune()
+        engine.flushNotes(for: nil)
+    }
+
+    // MARK: - API for the chat tools
+
+    /// Sends `body` from `fromChatId` to `toChatId`, waking the receiver.
+    /// `fromChatId` must be the calling chat as bound by the host (never an
+    /// id the model supplied). `inReplyTo` nil: a new message, which the
+    /// receiver is asked to answer and is acknowledged automatically if it
+    /// doesn't. Set: a reply to that message, which needs none.
+    /// Throws `ChatRelaySendError`.
+    @discardableResult
+    func send(
+        fromChatId: UUID,
+        fromTitle: String,
+        toChatId: UUID,
+        body: String,
+        inReplyTo: UUID?
+    ) throws -> ChatRelayMessage {
+        start()
+        let message = try engine.send(
+            fromChatId: fromChatId,
+            fromTitle: fromTitle,
+            toChatId: toChatId,
+            body: body,
+            inReplyTo: inReplyTo
+        )
+        Self.log.info(
+            "relayed \(message.id, privacy: .public) from \(fromChatId, privacy: .public) to \(toChatId, privacy: .public)"
+        )
+        return message
+    }
+
+    // MARK: - Hooks from ChatSession
+
+    /// A turn that wasn't a host continuation started in `chatId` (a person
+    /// typed): the loop guard starts over for every pair it is in.
+    func noteHumanTurn(chatId: UUID) {
+        start()
+        engine.noteHumanTurn(chatId: chatId)
+    }
+
+    /// `chatId`'s turn ended. `transcriptHasUserText` tells whether a user
+    /// turn in its transcript contains the given text; a message counts as
+    /// delivered when its id is there.
+    func turnEnded(chatId: UUID, transcriptHasUserText: (String) -> Bool) {
+        start()
+        engine.turnEnded(chatId: chatId) { message in
+            transcriptHasUserText(message.id.uuidString.lowercased())
+        }
+    }
+}
+
+// MARK: - Delivery into real chats
+
+@MainActor
+final class ChatRelayLiveSink: ChatRelayDeliverySink {
+    nonisolated private static let log = Logger(subsystem: "ai.osaurus", category: "chat.relay")
+
+    private static func liveSession(_ id: UUID) -> ChatSession? {
+        LiveChatSessionRegistry.shared.liveSession(for: id)
+            ?? ChatWindowManager.shared.session(forSessionId: id)
+            ?? BackgroundTaskManager.shared.backgroundTasks[id]?.chatSession
+    }
+
+    private static func storedSummary(_ id: UUID) -> ChatSessionData? {
+        ChatSessionsManager.shared.sessions.first { $0.id == id }
+    }
+
+    func wake(chatId: UUID, text: String) -> Bool {
+        let agentId = Self.liveSession(chatId)?.agentId ?? Self.storedSummary(chatId)?.agentId
+        return HostContinuationInbox.shared.add(text: text, sessionId: chatId, agentId: agentId)
+    }
+
+    func record(chatId: UUID, text: String) -> ChatRelayRecordOutcome {
+        let turn = ChatTurnData(role: .user, content: text, createdAt: Date())
+        if let live = Self.liveSession(chatId) {
+            guard !live.isStreaming, live.awaitingClarify == nil else { return .busy }
+            live.appendHostedTurns([turn])
+            live.markHostedTranscriptChanged()
+            live.save()
+            return .recorded
+        }
+        guard var stored = ChatSessionStore.load(id: chatId) else {
+            Self.log.notice("dropped an acknowledgement for \(chatId, privacy: .public): the chat is gone")
+            return .gone
+        }
+        stored.turns.append(turn)
+        stored.updatedAt = Date()
+        ChatSessionsManager.shared.saveAsync(stored)
+        return .recorded
+    }
+
+    func title(of chatId: UUID) -> String? {
+        Self.liveSession(chatId)?.title ?? Self.storedSummary(chatId)?.title
+    }
+}
+
+// MARK: - Storage
+
+enum ChatRelayStore {
+    static var url: URL { OsaurusPaths.chatHistory().appendingPathComponent("chat-relay.json") }
+
+    static func load(from url: URL = ChatRelayStore.url) -> ChatRelayState {
+        guard let data = try? EncryptedFileStore.readPolicyAware(plaintextURL: url),
+            let state = try? JSONDecoder().decode(ChatRelayState.self, from: data)
+        else { return ChatRelayState() }
+        return state
+    }
+
+    /// Queues `state` for disk and returns at once (callers are on the main
+    /// actor).
+    static func save(_ state: ChatRelayState, to url: URL = ChatRelayStore.url) {
+        writer.enqueue(state, to: url)
+    }
+
+    /// Blocks until every queued save is on disk, or `timeout` passes.
+    static func flushSync(timeout: TimeInterval = 2) {
+        writer.flushSync(timeout: timeout)
+    }
+
+    private static let writer = Writer()
+
+    /// Writes on a serial background queue; only the newest pending state
+    /// is written, since each replaces the whole file.
+    final class Writer: @unchecked Sendable {
+        private let queue = DispatchQueue(label: "ai.osaurus.chat-relay.write", qos: .utility)
+        private let lock = NSLock()
+        private var pending: (state: ChatRelayState, url: URL)?
+        private var isDraining = false
+
+        func enqueue(_ state: ChatRelayState, to url: URL) {
+            lock.lock()
+            pending = (state, url)
+            let shouldSchedule = !isDraining
+            if shouldSchedule { isDraining = true }
+            lock.unlock()
+            guard shouldSchedule else { return }
+            queue.async { [self] in drain() }
+        }
+
+        func flushSync(timeout: TimeInterval) {
+            let done = DispatchSemaphore(value: 0)
+            queue.async { [self] in
+                drain()
+                done.signal()
+            }
+            _ = done.wait(timeout: .now() + timeout)
+        }
+
+        private func drain() {
+            while true {
+                lock.lock()
+                guard let job = pending else {
+                    isDraining = false
+                    lock.unlock()
+                    return
+                }
+                pending = nil
+                lock.unlock()
+                do {
+                    let data = try JSONEncoder().encode(job.state)
+                    try EncryptedFileStore.writePolicyAware(data, toPlaintextURL: job.url)
+                } catch {
+                    Logger(subsystem: "ai.osaurus", category: "chat.relay")
+                        .error("save failed: \(String(describing: error), privacy: .public)")
+                }
+            }
+        }
+    }
+}

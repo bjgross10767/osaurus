@@ -1,0 +1,88 @@
+// Copyright © 2026 osaurus.
+
+import Foundation
+
+public enum ChatRelayError: Error, Equatable, Sendable {
+    case emptyBody
+    case bodyTooLong(count: Int, limit: Int)
+}
+
+public enum ChatRelayFormatter {
+    public static let maxBodyLength = 8000
+    public static let maxTitleLength = 80
+
+    /// Trims whitespace/newlines; throws .emptyBody if empty, .bodyTooLong if
+    /// the trimmed body has more than maxBodyLength Characters. Returns the trimmed body.
+    public static func validatedBody(_ body: String) throws -> String {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { throw ChatRelayError.emptyBody }
+        if trimmed.count > maxBodyLength {
+            throw ChatRelayError.bodyTooLong(count: trimmed.count, limit: maxBodyLength)
+        }
+        return trimmed
+    }
+
+    /// Title for display in a label: newlines, carriage returns and tabs become
+    /// single spaces, double quotes are removed, runs of spaces collapse to
+    /// one, result trimmed; if longer than maxTitleLength Characters, cut to
+    /// maxTitleLength - 1 Characters and append "…". Empty result becomes "Untitled chat".
+    public static func displayTitle(_ title: String) -> String {
+        var s = ""
+        s.reserveCapacity(title.count)
+        for ch in title {
+            if ch == "\"" { continue }
+            if ch == "\n" || ch == "\r" || ch == "\t" || ch == "\r\n" {
+                s.append(" ")
+            } else {
+                s.append(ch)
+            }
+        }
+        var collapsed = ""
+        var lastWasSpace = false
+        for ch in s {
+            if ch == " " {
+                if lastWasSpace { continue }
+                lastWasSpace = true
+            } else {
+                lastWasSpace = false
+            }
+            collapsed.append(ch)
+        }
+        var result = collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if result.isEmpty { return "Untitled chat" }
+        if result.count > maxTitleLength {
+            result = String(result.prefix(maxTitleLength - 1)) + "…"
+        }
+        return result
+    }
+
+    /// The text delivered into the receiving chat.
+    public static func render(_ message: ChatRelayMessage) -> String {
+        let t = displayTitle(message.fromTitle)
+        let f = message.fromChatId.uuidString.lowercased()
+        let m = message.id.uuidString.lowercased()
+        let r = message.inReplyTo?.uuidString.lowercased()
+
+        if message.isAutoAck {
+            return "📨 \"\(t)\" received your message \(r ?? m) (automatic acknowledgement). No reply needed."
+        }
+        if let r {
+            return [
+                "📨 Reply from \"\(t)\" (chat id \(f)) to your message \(r):",
+                "",
+                message.body,
+                "",
+                "---",
+                "No reply needed.",
+            ].joined(separator: "\n")
+        }
+        return [
+            "📨 Message from \"\(t)\" (chat id \(f), message id \(m)):",
+            "",
+            message.body,
+            "",
+            "---",
+            "A reply is required. Answer with chat_send using to: \"\(f)\" and in_reply_to: \"\(m)\". If you have nothing to add, send a short acknowledgement.",
+        ].joined(separator: "\n")
+    }
+}
