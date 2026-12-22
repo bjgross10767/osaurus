@@ -3883,7 +3883,7 @@ public enum SettingsSearchIndex {
             title: "Projects",
             keywords: ["project", "group chats", "project settings", "manage projects"],
             disambiguation:
-                "Settings → Projects groups chats around shared instructions, knowledge, memory and a working folder; they appear in the chat sidebar below Agents. Not Workspaces (sharing with teammates)."
+                "Settings → Projects groups chats around shared instructions, knowledge, memory and a working folder; they appear at the top of the chat sidebar, above Agents; the sidebar can also create them. Not Workspaces (sharing with teammates)."
         ),
         .init(
             id: "projects.new",
