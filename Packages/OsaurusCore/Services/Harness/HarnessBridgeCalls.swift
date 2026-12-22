@@ -73,6 +73,15 @@ enum HarnessBridgeCall {
         }
     }
 
+    /// Whether a person can answer a question in the chat: a window shows it
+    /// and its turns come from that window, not an API, channel, automation,
+    /// delegation or shared-agent run. A seam for tests.
+    @MainActor
+    static var personCanAnswer: @MainActor (UUID) -> Bool = { chatId in
+        guard let session = ChatWindowManager.shared.session(forSessionId: chatId) else { return false }
+        return session.runtimeSource == .chat || session.runtimeSource == .imported
+    }
+
     /// The header value when it looks like a tool-use id, else nil. It only
     /// names a row of the token's own chat.
     static func toolCallId(fromHeader value: String?) -> String? {

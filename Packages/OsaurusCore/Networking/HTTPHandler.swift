@@ -15257,6 +15257,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     guard let harnessGrant else {
                         return !ToolRegistry.shared.requiresAgentContext(entry.name)
                     }
+                    guard entry.name != HarnessClarifyBridge.toolName else {
+                        return HarnessGrantStore.agentPolicyAllows(harnessGrant, toolName: entry.name)
+                            && HarnessClarifyBridge.canAsk(grant: harnessGrant)
+                    }
                     return HarnessGrantStore.agentPolicyAllows(harnessGrant, toolName: entry.name)
                 }
             }
@@ -15270,7 +15274,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     "name": e.name,
                     "description": narrowed
                         ? OsaurusInspectTool.architectDescription
-                        : bridgedClarify ? HarnessClarifyBridge.description : e.description,
+                        : bridgedClarify
+                            ? (architectInspect
+                                ? HarnessClarifyBridge.description : HarnessClarifyBridge.agentToolDescription)
+                            : e.description,
                 ]
                 if let params = narrowed ? OsaurusInspectTool.architectParameters : e.parameters {
                     obj["inputSchema"] = params.anyValue
@@ -15728,6 +15735,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let chatId = grant?.chatId
         if toolName == HarnessClarifyBridge.toolName, let chatId, grant?.agentId == Agent.architectId {
             return await HarnessClarifyBridge.execute(chatId: chatId, argumentsJSON: argumentsJSON)
+        }
+        if toolName == HarnessClarifyBridge.toolName, let grant, grant.agentId != Agent.architectId {
+            return await HarnessClarifyBridge.executeForAgent(grant: grant, argumentsJSON: argumentsJSON)
         }
         let sessionId = chatId?.uuidString ?? ChatExecutionContext.currentSessionId
         let execute: @Sendable () async throws -> String = {

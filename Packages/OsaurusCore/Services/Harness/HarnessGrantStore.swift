@@ -32,7 +32,7 @@ struct HarnessGrant: Sendable, Equatable {
         {
             return false
         }
-        if HarnessGrantStore.architectOnlyToolNames.contains(name) {
+        if HarnessGrantStore.namedOnlyToolNames.contains(name) {
             return allowedToolNames?.contains(name) == true
         }
         if name == HarnessGrantStore.configWriteToolName || name == "osaurus_import", !allowsConfigWrites {
@@ -77,10 +77,10 @@ final class HarnessGrantStore: @unchecked Sendable {
         PromptWorkingFolderTool.toolName,
     ]
 
-    /// Only a token that lists them by name (the Architect's) may call
-    /// these. `clarify` asks on the open chat's question card
-    /// (`HarnessClarifyBridge`); other agents ask in a plain reply.
-    static let architectOnlyToolNames: Set<String> = [HarnessClarifyBridge.toolName]
+    /// Only a token that lists them by name may call these. `clarify` asks
+    /// on the open chat's question card (`HarnessClarifyBridge`), and only
+    /// while a person can answer there (`HarnessClarifyBridge.canAsk`).
+    static let namedOnlyToolNames: Set<String> = [HarnessClarifyBridge.toolName]
 
     /// Tools that run their own Osaurus sub-loop on the agent's built-in
     /// model. A harness agent has no such model.
