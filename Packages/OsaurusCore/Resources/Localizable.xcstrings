@@ -63231,8 +63231,76 @@
         }
       }
     },
+    "Cache read" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Cache gelesen"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "캐시 읽기"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Чтение кэша"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "缓存读取"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "緩存讀取"
+          }
+        }
+      }
+    },
     "Cache was already empty" : {
       "extractionState" : "manual"
+    },
+    "Cache write" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Cache geschrieben"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "캐시 쓰기"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Запись в кэш"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "缓存写入"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "緩存寫入"
+          }
+        }
+      }
     },
     "Cache-enabled models" : {
       "localizations" : {
@@ -74751,6 +74819,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Claude Code 可以使用 Osaurus 工具並委派任務，但不能變更 Osaurus 設定。如需允許，請在下方開啟「允許變更 Osaurus 設定」。"
+          }
+        }
+      }
+    },
+    "Claude Code context: %@ tokens%@, %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Claude Code Kontext: %@ Tokens%@, %@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Claude Code 컨텍스트: 토큰 %@개%@, %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Контекст Claude Code: %@ токенов%@, %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Claude Code 上下文：%@ 个 token%@，%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Claude Code 上下文：%@ 個詞元%@，%@"
           }
         }
       }
@@ -190946,6 +191048,40 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "1.0 新功能"
+          }
+        }
+      }
+    },
+    "New input" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Neue Eingabe"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "새 입력"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Новый ввод"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "新输入"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "新輸入"
           }
         }
       }
@@ -327033,6 +327169,40 @@
         }
       }
     },
+    "The window size is estimated from the model name until Claude Code reports it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Die Fenstergröße wird anhand des Modellnamens geschätzt, bis Claude Code sie meldet."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Claude Code가 보고하기 전까지 창 크기는 모델 이름으로 추정한 값입니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Размер окна оценивается по названию модели, пока Claude Code его не сообщит."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在 Claude Code 报告之前，窗口大小根据模型名称估算。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在 Claude Code 回報之前，視窗大小會依模型名稱估算。"
+          }
+        }
+      }
+    },
     "The work task is still running. Dismissing will cancel the task." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -400904,6 +401074,40 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "最多同時 %lld 個"
+          }
+        }
+      }
+    },
+    "updated %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "aktualisiert %@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 업데이트됨"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "обновлено %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "更新于 %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "更新於 %@"
           }
         }
       }
