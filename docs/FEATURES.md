@@ -33,7 +33,7 @@ Canonical reference for all Osaurus features, their status, and documentation.
 | Onboarding (starter team, first-run chat) | Stable | Guide: guide-getting-started.md | Views/Onboarding/, Services/Onboarding/ (TeamSeeder.swift, OnboardingFirstRun.swift) |
 | Subagents & built-in helpers (Research, Files, Browser, Code) | Stable | SUBAGENT_TEAM_SPEC.md | Subagent/, Services/AgentDelegation/, Models/AgentDelegation/, Models/Agent/BuiltInWorker.swift |
 | Agent Runtimes (harness runtimes) | Stable   | HARNESS_RUNTIMES.md           | Services/Harness/, Views/Settings/AgentRuntimesView.swift                             |
-| Chat relay (chat-to-chat messaging) | Experimental | CHAT_RELAY.md          | Tools/ChatListTool.swift, Tools/ChatSendTool.swift, Tools/ChatHoldTool.swift, Tools/ChatArchiveTool.swift, Tools/ChatUnarchiveTool.swift, Services/ChatRelay/, Models/ChatRelay/ |
+| Chat relay (chat-to-chat messaging) | Experimental | CHAT_RELAY.md          | Tools/ChatListTool.swift, Tools/ChatSendTool.swift, Tools/ChatHoldTool.swift, Tools/ChatArchiveTool.swift, Tools/ChatUnarchiveTool.swift, Tools/ChatCreateTool.swift, Services/ChatRelay/, Models/ChatRelay/ |
 | Inbox & agent attention (approvals, notifications) | Stable | AGENT_ATTENTION.md | Services/Attention/, Views/Approvals/ApprovalsView.swift                         |
 | Workspaces & shared agents       | Stable    | OSAURUS_WORKSPACES.md         | Views/Workspaces/, Services/Spaces/                                                   |
 | Apple Apps (built-in, per-agent) | Stable    | APPLE_APPS.md                 | AppleApps/, Tools/ToolRegistry.swift, Services/Chat/SystemPromptComposer.swift, Views/Agent/AgentCapabilityManagerView.swift |
@@ -1478,7 +1478,7 @@ The post-scrub invariant only re-scans categories whose built-in regex toggle is
 | [ORCHESTRATOR.md](ORCHESTRATOR.md)                             | The default agent and how it routes work          |
 | [SUBAGENT_TEAM_SPEC.md](SUBAGENT_TEAM_SPEC.md)                 | Subagents, built-in helpers, and delegation       |
 | [HARNESS_RUNTIMES.md](HARNESS_RUNTIMES.md)                     | Agent Runtimes: external agent harnesses          |
-| [CHAT_RELAY.md](CHAT_RELAY.md)                                 | Chat relay: `chat_list` / `chat_send` / `chat_hold` messaging between chats; `chat_archive` / `chat_unarchive` |
+| [CHAT_RELAY.md](CHAT_RELAY.md)                                 | Chat relay: `chat_list` / `chat_send` / `chat_hold` messaging between chats; `chat_archive` / `chat_unarchive`; `chat_create` |
 | [AGENT_ATTENTION.md](AGENT_ATTENTION.md)                       | Inbox, owner approvals, and multi-party conversations |
 | [WORKFLOWS.md](WORKFLOWS.md)                                   | Workflows and the Architect                       |
 | [OSAURUS_WORKSPACES.md](OSAURUS_WORKSPACES.md)                 | Workspaces and shared agents                      |

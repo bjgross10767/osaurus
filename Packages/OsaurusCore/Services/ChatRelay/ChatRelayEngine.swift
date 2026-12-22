@@ -73,6 +73,20 @@ public enum ChatRelayHoldError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
+/// Why `chat_create` started no chat.
+public enum ChatRelayCreateError: Error, Equatable, Sendable, LocalizedError {
+    /// The calling chat already started `limit` chats in the last hour.
+    case rateLimited(limit: Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .rateLimited(let limit):
+            return "This chat has started \(limit) chats in the last hour, the most allowed. "
+                + "No chat was created; try again later."
+        }
+    }
+}
+
 /// The relay's decisions, with no UI: the loop guard, which messages are
 /// owed a reply, and what happens when a chat's turn ends. Every change is
 /// handed to `persist`; deliveries go to the injected sink.
@@ -81,6 +95,9 @@ final class ChatRelayEngine {
     /// Automatic exchanges (waking messages, either direction) allowed
     /// between two chats with no human-typed turn in either.
     static let maxAutomaticExchanges = 3
+    /// Chats one chat may start with `chat_create` per `creationWindow`.
+    static let maxChatsCreatedPerHour = 10
+    static let creationWindow: TimeInterval = 3600
     /// Pending replies and unrecorded notes older than this are dropped
     /// (a held message is settled by its hold deadline instead).
     static let maxAge: TimeInterval = 7 * 24 * 3600
@@ -161,6 +178,29 @@ final class ChatRelayEngine {
         }
         persist(state)
         return message
+    }
+
+    // MARK: - Creating chats
+
+    /// Throws `ChatRelayCreateError.rateLimited` when `chatId` may not start
+    /// another chat yet.
+    func checkCanCreate(by chatId: UUID) throws {
+        let since = now().addingTimeInterval(-Self.creationWindow)
+        let recent = state.createdChats.filter { $0.createdBy == chatId && $0.createdAt > since }.count
+        guard recent < Self.maxChatsCreatedPerHour else {
+            throw ChatRelayCreateError.rateLimited(limit: Self.maxChatsCreatedPerHour)
+        }
+    }
+
+    /// Records that `createdBy` started `chatId`.
+    func noteCreated(chatId: UUID, by createdBy: UUID) {
+        state.createdChats.append(ChatRelayCreatedChat(chatId: chatId, createdBy: createdBy, createdAt: now()))
+        persist(state)
+    }
+
+    /// The chat that started `chatId` with `chat_create`, if one did.
+    func creator(of chatId: UUID) -> UUID? {
+        state.createdChats.last { $0.chatId == chatId }?.createdBy
     }
 
     // MARK: - Holding

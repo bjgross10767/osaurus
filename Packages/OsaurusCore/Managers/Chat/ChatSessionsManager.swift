@@ -176,12 +176,13 @@ final class ChatSessionsManager: ObservableObject {
         refresh()
     }
 
-    /// Create a new session and return its ID
+    /// Create a new session and return its ID. A `title` other than the
+    /// default "New Chat" is kept: the auto-titler only replaces the default.
     @discardableResult
-    func createNew(selectedModel: String? = nil, agentId: UUID? = nil) -> UUID {
+    func createNew(selectedModel: String? = nil, agentId: UUID? = nil, title: String = "New Chat") -> UUID {
         let session = ChatSessionData(
             id: UUID(),
-            title: "New Chat",
+            title: title,
             createdAt: Date(),
             updatedAt: Date(),
             selectedModel: selectedModel,

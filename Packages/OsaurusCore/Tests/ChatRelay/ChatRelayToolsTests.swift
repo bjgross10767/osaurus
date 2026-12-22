@@ -61,6 +61,28 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
 
     var archiveCalls: [(UUID, Bool)] = []
 
+    struct Created: Equatable {
+        let id: UUID
+        let createdBy: UUID
+        let agentId: UUID
+        let title: String?
+        let open: Bool
+    }
+
+    var agentList: [ChatRelayAgentInfo] = []
+    var chatAgents: [UUID: UUID] = [:]
+    var created: [Created] = []
+    var createError: ChatRelayCreateError?
+
+    func agents() -> [ChatRelayAgentInfo] { agentList }
+    func agentId(ofChat chatId: UUID) -> UUID? { chatAgents[chatId] }
+    func createChat(createdBy: UUID, agentId: UUID, title: String?, open: Bool) throws -> UUID {
+        if let createError { throw createError }
+        let id = UUID()
+        created.append(Created(id: id, createdBy: createdBy, agentId: agentId, title: title, open: open))
+        return id
+    }
+
     func setArchived(chatId: UUID, archived: Bool) {
         archiveCalls.append((chatId, archived))
         stored = stored.map { info in
@@ -302,6 +324,9 @@ struct ChatRelayToolsTests {
                 throw ChatRelayHoldError.notPending(messageId)
             }
             func setArchived(chatId: UUID, archived: Bool) {}
+            func agents() -> [ChatRelayAgentInfo] { [] }
+            func agentId(ofChat chatId: UUID) -> UUID? { nil }
+            func createChat(createdBy: UUID, agentId: UUID, title: String?, open: Bool) throws -> UUID { UUID() }
         }
         let target = chat("Docs")
         let tool = ChatSendTool(backend: Failing(target))
@@ -580,6 +605,165 @@ struct ChatRelayToolsTests {
         #expect(backend.sent.isEmpty)
     }
 
+    // MARK: - chat_create
+
+    private let writer = ChatRelayAgentInfo(id: UUID(), name: "Writer", isHarnessAgent: false)
+    private let coder = ChatRelayAgentInfo(id: UUID(), name: "Coder", isHarnessAgent: true)
+    private let orchestrator = ChatRelayAgentInfo(id: Agent.defaultId, name: "Osaurus", isHarnessAgent: false)
+
+    private func createBackend() -> FakeRelayBackend {
+        let backend = FakeRelayBackend([])
+        backend.agentList = [orchestrator, writer, coder]
+        return backend
+    }
+
+    @Test func createDefaultsToTheCallingChatsAgent() async throws {
+        let me = UUID()
+        let backend = createBackend()
+        backend.chatAgents[me] = coder.id
+        let tool = ChatCreateTool(backend: backend)
+        let json = try await asNativeChat(me) { try result(try await tool.execute(argumentsJSON: "{}")) }
+        #expect(backend.created.count == 1)
+        let made = backend.created[0]
+        #expect(made.createdBy == me && made.agentId == coder.id && made.title == nil && made.open == false)
+        #expect(json["ok"] as? Bool == true)
+        #expect(json["chat_id"] as? String == made.id.uuidString.lowercased())
+        #expect(json["agent_id"] as? String == coder.id.uuidString.lowercased())
+        #expect(json["agent_name"] as? String == "Coder")
+        #expect(json["title"] as? String == "New Chat")
+        #expect(json["opened"] as? Bool == false)
+        #expect(json["message_id"] == nil)
+        // Empty create: no message goes anywhere.
+        #expect(backend.sent.isEmpty)
+
+        // A caller whose agent is unknown gets the Default agent.
+        let other = UUID()
+        _ = try await asNativeChat(other) { try await tool.execute(argumentsJSON: "{}") }
+        #expect(backend.created.last?.agentId == Agent.defaultId)
+    }
+
+    @Test func createWithANamedAgentByNameOrId() async throws {
+        let backend = createBackend()
+        let tool = ChatCreateTool(backend: backend)
+        try await asNativeChat(UUID()) {
+            _ = try await tool.execute(argumentsJSON: #"{"agent":"  writer ","title":"Draft the memo"}"#)
+            _ = try await tool.execute(argumentsJSON: #"{"agent":"\#(coder.id.uuidString)"}"#)
+        }
+        #expect(backend.created.map(\.agentId) == [writer.id, coder.id])
+        #expect(backend.created[0].title == "Draft the memo")
+    }
+
+    @Test func createRefusesAnAmbiguousOrUnknownAgent() async throws {
+        let backend = createBackend()
+        let twin = ChatRelayAgentInfo(id: UUID(), name: "WRITER", isHarnessAgent: false)
+        backend.agentList.append(twin)
+        let tool = ChatCreateTool(backend: backend)
+        try await asNativeChat(UUID()) {
+            let ambiguous = try await tool.execute(argumentsJSON: #"{"agent":"Writer"}"#)
+            #expect(ToolEnvelope.isError(ambiguous))
+            let message = ToolEnvelope.failureMessage(ambiguous)
+            #expect(message.contains(writer.id.uuidString.lowercased()))
+            #expect(message.contains(twin.id.uuidString.lowercased()))
+            #expect(message.contains("No chat was created"))
+
+            let unknown = try await tool.execute(argumentsJSON: #"{"agent":"Nobody"}"#)
+            #expect(ToolEnvelope.failureMessage(unknown).contains("No agent matches"))
+        }
+        #expect(backend.created.isEmpty)
+    }
+
+    @Test func createWithAMessageDeliversItThroughTheRelay() async throws {
+        let me = UUID()
+        let backend = createBackend()
+        backend.senderTitle = "Planner"
+        let tool = ChatCreateTool(backend: backend)
+        let json = try await asNativeChat(me) {
+            try result(
+                try await tool.execute(argumentsJSON: #"{"agent":"Writer","message":"Draft the release notes."}"#)
+            )
+        }
+        let made = try #require(backend.created.first)
+        #expect(
+            backend.sent == [
+                .init(from: me, fromTitle: "Planner", to: made.id, body: "Draft the release notes.", inReplyTo: nil)
+            ]
+        )
+        #expect((json["message_id"] as? String).flatMap(UUID.init(uuidString:)) != nil)
+        #expect((json["note"] as? String)?.contains("reply will arrive") == true)
+    }
+
+    @Test func createRefusesABadMessageBeforeCreatingAnything() async throws {
+        let backend = createBackend()
+        let tool = ChatCreateTool(backend: backend)
+        let long = String(repeating: "x", count: 8001)
+        try await asNativeChat(UUID()) {
+            for json in [
+                #"{"message":"   "}"#,
+                #"{"message":"\#(long)"}"#,
+                #"{"open":"yes"}"#,
+                #"{"agent":5}"#,
+                #"{"title":"\#(String(repeating: "t", count: 201))"}"#,
+                "not json",
+            ] {
+                let out = try await tool.execute(argumentsJSON: json)
+                #expect(ToolEnvelope.isError(out), "expected a failure for \(json.prefix(40))")
+            }
+        }
+        #expect(backend.created.isEmpty)
+    }
+
+    @Test func createOpensAWindowOnlyWhenAsked() async throws {
+        let backend = createBackend()
+        let tool = ChatCreateTool(backend: backend)
+        let opened = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"open":true}"#))
+        }
+        let background = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"open":false}"#))
+        }
+        #expect(backend.created.map(\.open) == [true, false])
+        #expect(opened["opened"] as? Bool == true)
+        #expect(background["opened"] as? Bool == false)
+    }
+
+    @Test func createReportsTheRateLimit() async throws {
+        let backend = createBackend()
+        backend.createError = .rateLimited(limit: 10)
+        let tool = ChatCreateTool(backend: backend)
+        let out = try await asNativeChat(UUID()) {
+            try await tool.execute(argumentsJSON: #"{"message":"hi"}"#)
+        }
+        #expect(ToolEnvelope.isError(out))
+        #expect(ToolEnvelope.failureMessage(out).contains("10 chats in the last hour"))
+        #expect(backend.sent.isEmpty)
+    }
+
+    @Test func createNeedsAChat() async throws {
+        let backend = createBackend()
+        let tool = ChatCreateTool(backend: backend)
+        let bare = try await tool.execute(argumentsJSON: "{}")
+        #expect(ToolEnvelope.failureMessage(bare).contains("no chat context"))
+        let external = try await ChatExecutionContext.$isExternalSurface.withValue(true) {
+            try await ChatExecutionContext.$currentSessionId.withValue(UUID().uuidString) {
+                try await tool.execute(argumentsJSON: "{}")
+            }
+        }
+        #expect(ToolEnvelope.isError(external))
+        #expect(backend.created.isEmpty)
+    }
+
+    @Test func listShowsWhichChatCreatedAChat() async throws {
+        let creator = UUID()
+        var made = chat("Spawned", daysAgo: 1)
+        made.createdBy = creator
+        let plain = chat("Plain", daysAgo: 2)
+        let tool = ChatListTool(backend: FakeRelayBackend([made, plain]))
+        let json = try await asNativeChat(UUID()) { try result(try await tool.execute(argumentsJSON: "{}")) }
+        let rows = try #require(json["chats"] as? [[String: Any]])
+        #expect(rows[0]["created_by"] as? String == creator.uuidString.lowercased())
+        #expect(rows[1]["created_by"] == nil)
+    }
+
     // MARK: - Sender identity
 
     @Test func senderComesFromTheNativeChatContextNotFromArguments() async throws {
@@ -646,7 +830,7 @@ struct ChatRelayToolsTests {
         #expect(ToolRegistry.externallyDeniedToolNames.contains("chat_send"))
         #expect(ToolRegistry.externallyDeniedToolNames.contains("chat_hold"))
         #expect(ExternalMCPToolPolicy.externalMCPDenialMessage(for: "chat_hold") != nil)
-        for name in ["chat_archive", "chat_unarchive"] {
+        for name in ["chat_archive", "chat_unarchive", "chat_create"] {
             #expect(ToolRegistry.externallyDeniedToolNames.contains(name))
             #expect(ExternalMCPToolPolicy.externalMCPDenialMessage(for: name) != nil)
             #expect(!ExternalMCPToolPolicy.isToolVisibleToExternalMCP(name: name, enabled: true))
@@ -662,10 +846,12 @@ struct ChatRelayToolsTests {
             #expect(ToolRegistry.isDeniedForCurrentSurface("chat_hold"))
             #expect(ToolRegistry.isDeniedForCurrentSurface("chat_archive"))
             #expect(ToolRegistry.isDeniedForCurrentSurface("chat_unarchive"))
+            #expect(ToolRegistry.isDeniedForCurrentSurface("chat_create"))
             try await ChatExecutionContext.$harnessChatId.withValue(UUID()) {
                 #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_send"))
                 #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_hold"))
                 #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_archive"))
+                #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_create"))
                 // The carve-out is only for the two chat tools.
                 #expect(ToolRegistry.isDeniedForCurrentSurface("file_write"))
             }
@@ -674,7 +860,11 @@ struct ChatRelayToolsTests {
 
     @Test func bothToolsAreRegisteredBuiltIns() {
         let names = Set(ToolRegistry.makeBuiltInToolSet().builtIns.map(\.name))
-        #expect(names.isSuperset(of: ["chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive"]))
+        #expect(
+            names.isSuperset(of: [
+                "chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive", "chat_create",
+            ])
+        )
     }
 
     // MARK: - The global setting
@@ -715,6 +905,7 @@ struct ChatRelayToolsTests {
             #expect(ChatHoldTool().defaultPermissionPolicy == .ask)
             #expect(ChatArchiveTool().defaultPermissionPolicy == .ask)
             #expect(ChatUnarchiveTool().defaultPermissionPolicy == .ask)
+            #expect(ChatCreateTool().defaultPermissionPolicy == .ask)
         }
         await withSetting(true) {
             #expect(ChatSendTool().defaultPermissionPolicy == .auto)
@@ -722,6 +913,7 @@ struct ChatRelayToolsTests {
             #expect(ChatHoldTool().defaultPermissionPolicy == .auto)
             #expect(ChatArchiveTool().defaultPermissionPolicy == .auto)
             #expect(ChatUnarchiveTool().defaultPermissionPolicy == .auto)
+            #expect(ChatCreateTool().defaultPermissionPolicy == .auto)
         }
     }
 
@@ -739,11 +931,15 @@ struct ChatRelayToolsTests {
                         .map(\.function.name)
                 )
                 #expect(
-                    resolved.isDisjoint(with: ["chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive"])
+                    resolved.isDisjoint(with: [
+                        "chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive", "chat_create",
+                    ])
                 )
                 let surface = HarnessToolSurface.names(agentId: agent.id, allowsConfigWrites: false)
                 #expect(
-                    surface.isDisjoint(with: ["chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive"])
+                    surface.isDisjoint(with: [
+                        "chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive", "chat_create",
+                    ])
                 )
                 _ = await manager.delete(id: agent.id)
             }
@@ -764,12 +960,16 @@ struct ChatRelayToolsTests {
                         .map(\.function.name)
                 )
                 #expect(
-                    resolved.isSuperset(of: ["chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive"])
+                    resolved.isSuperset(of: [
+                        "chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive", "chat_create",
+                    ])
                 )
 
                 let surface = HarnessToolSurface.names(agentId: agent.id, allowsConfigWrites: false)
                 #expect(
-                    surface.isSuperset(of: ["chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive"])
+                    surface.isSuperset(of: [
+                        "chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive", "chat_create",
+                    ])
                 )
 
                 // The default agent (the Orchestrator) gets them too.
@@ -794,6 +994,7 @@ struct ChatRelayToolsTests {
                 #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_send"))
                 #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_hold"))
                 #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_archive"))
+                #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_create"))
                 _ = await manager.delete(id: agent.id)
             }
         }

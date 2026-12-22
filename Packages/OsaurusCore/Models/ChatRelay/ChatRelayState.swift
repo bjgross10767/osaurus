@@ -2,9 +2,23 @@
 
 import Foundation
 
+/// A chat `chat_create` started, and the chat that started it.
+public struct ChatRelayCreatedChat: Codable, Equatable, Sendable {
+    public let chatId: UUID
+    public let createdBy: UUID
+    public let createdAt: Date
+
+    public init(chatId: UUID, createdBy: UUID, createdAt: Date) {
+        self.chatId = chatId
+        self.createdBy = createdBy
+        self.createdAt = createdAt
+    }
+}
+
 /// What the chat relay keeps across launches: messages still owed a reply,
-/// the loop guard's counts, and automatic acknowledgements waiting for
-/// their chat to be idle. Pure data; `ChatRelayEngine` changes it.
+/// the loop guard's counts, automatic acknowledgements waiting for their
+/// chat to be idle, and the chats other chats created. Pure data;
+/// `ChatRelayEngine` changes it.
 public struct ChatRelayState: Codable, Equatable, Sendable {
     /// New messages (`requiresReply`) whose receiver has not replied yet.
     public var pendingReplies: [ChatRelayMessage]
@@ -14,15 +28,28 @@ public struct ChatRelayState: Codable, Equatable, Sendable {
     /// Automatic acknowledgements not yet written into the sender's chat,
     /// because it was running a turn when they were made.
     public var unrecordedNotes: [ChatRelayMessage]
+    /// Chats started with `chat_create`, oldest first.
+    public var createdChats: [ChatRelayCreatedChat]
 
     public init(
         pendingReplies: [ChatRelayMessage] = [],
         exchangeCounts: [String: Int] = [:],
-        unrecordedNotes: [ChatRelayMessage] = []
+        unrecordedNotes: [ChatRelayMessage] = [],
+        createdChats: [ChatRelayCreatedChat] = []
     ) {
         self.pendingReplies = pendingReplies
         self.exchangeCounts = exchangeCounts
         self.unrecordedNotes = unrecordedNotes
+        self.createdChats = createdChats
+    }
+
+    /// Fields added after the first release decode as empty when missing.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        pendingReplies = try container.decodeIfPresent([ChatRelayMessage].self, forKey: .pendingReplies) ?? []
+        exchangeCounts = try container.decodeIfPresent([String: Int].self, forKey: .exchangeCounts) ?? [:]
+        unrecordedNotes = try container.decodeIfPresent([ChatRelayMessage].self, forKey: .unrecordedNotes) ?? []
+        createdChats = try container.decodeIfPresent([ChatRelayCreatedChat].self, forKey: .createdChats) ?? []
     }
 
     /// The same key whichever chat is the sender.

@@ -94,6 +94,30 @@ final class ChatRelayService {
         return held
     }
 
+    /// Starts a new, empty chat with `agentId` for `createdBy` (the calling
+    /// chat as bound by the host), through `ChatSessionsManager.createNew`,
+    /// the same headless creation the app uses elsewhere. `open`: shown in a
+    /// new window; otherwise it only joins the sidebar. Throws
+    /// `ChatRelayCreateError` when `createdBy` started too many chats lately.
+    func createChat(createdBy: UUID, agentId: UUID, title: String?, open: Bool) throws -> UUID {
+        start()
+        try engine.checkCanCreate(by: createdBy)
+        let manager = ChatSessionsManager.shared
+        let id = title.map { manager.createNew(agentId: agentId, title: $0) } ?? manager.createNew(agentId: agentId)
+        engine.noteCreated(chatId: id, by: createdBy)
+        if open, let data = manager.session(for: id) {
+            ChatWindowManager.shared.openSessionInNewWindow(data, agentId: agentId)
+        }
+        Self.log.info("\(createdBy, privacy: .public) created \(id, privacy: .public)")
+        return id
+    }
+
+    /// The chat that started `chatId` with `chat_create`, if one did.
+    func creator(of chatId: UUID) -> UUID? {
+        start()
+        return engine.creator(of: chatId)
+    }
+
     // MARK: - Hooks from ChatSession
 
     /// A turn that wasn't a host continuation started in `chatId` (a person
@@ -130,8 +154,13 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
         ChatSessionsManager.shared.sessions.first { $0.id == id }
     }
 
+    /// The chat's agent, from its live session or its stored row.
+    static func agentId(of chatId: UUID) -> UUID? {
+        liveSession(chatId)?.agentId ?? storedSummary(chatId)?.agentId
+    }
+
     func wake(chatId: UUID, text: String) -> Bool {
-        let agentId = Self.liveSession(chatId)?.agentId ?? Self.storedSummary(chatId)?.agentId
+        let agentId = Self.agentId(of: chatId)
         return HostContinuationInbox.shared.add(text: text, sessionId: chatId, agentId: agentId)
     }
 
