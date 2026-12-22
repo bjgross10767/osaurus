@@ -2,8 +2,8 @@
 //  ProjectsView.swift
 //  osaurus
 //
-//  Settings → Projects: the only place projects are created, edited and
-//  deleted. The chat sidebar lists existing projects below Agents, each
+//  Settings → Projects: where projects are edited and deleted (the chat
+//  sidebar can also create one from a name). The chat sidebar lists existing projects above Agents, each
 //  with its chats and a New Chat that starts with the project's default
 //  agent.
 //
@@ -72,7 +72,7 @@ struct ProjectsView: View {
         SettingsPage {
             SettingsPageHeader(
                 title: "Projects",
-                subtitle: "Group chats around shared instructions, knowledge and a working folder. Projects appear in the chat sidebar below Agents.",
+                subtitle: "Group chats around shared instructions, knowledge and a working folder. Projects appear in the chat sidebar above Agents.",
                 count: projectManager.projects.count,
                 primary: {
                     SettingsButton(.primary, "New Project", icon: "plus") { isCreating = true }
