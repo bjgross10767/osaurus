@@ -23,6 +23,9 @@ struct ClaudeCodeRateLimitEntry: Codable, Equatable, Sendable {
     var utilization: Double?
     var resetsAt: Date?
     var updatedAt: Date
+    /// When `utilization` was reported; older than `updatedAt` once a later
+    /// event for the same window left it out. nil without a utilization.
+    var utilizationUpdatedAt: Date?
 
     init(
         runtimeId: UUID,
@@ -42,6 +45,7 @@ struct ClaudeCodeRateLimitEntry: Codable, Equatable, Sendable {
         self.utilization = utilization
         self.resetsAt = resetsAt
         self.updatedAt = updatedAt
+        self.utilizationUpdatedAt = utilization == nil ? nil : updatedAt
     }
 
     init(
@@ -65,6 +69,21 @@ struct ClaudeCodeRateLimitEntry: Codable, Equatable, Sendable {
         )
     }
 
+    /// This entry with what it left out filled in from `stored`, the row it
+    /// replaces, while both describe the same window: the same reset time, or
+    /// none given and the stored one still ahead.
+    func fillingGaps(from stored: ClaudeCodeRateLimitEntry) -> ClaudeCodeRateLimitEntry {
+        guard utilization == nil, let storedReset = stored.resetsAt, storedReset > updatedAt,
+            resetsAt == nil || resetsAt == storedReset
+        else { return self }
+        var merged = self
+        merged.resetsAt = storedReset
+        merged.utilization = stored.utilization
+        merged.utilizationUpdatedAt =
+            stored.utilization == nil ? nil : stored.utilizationUpdatedAt ?? stored.updatedAt
+        return merged
+    }
+
     private enum CodingKeys: String, CodingKey {
         case runtimeId = "runtime_id"
         case runtimeName = "runtime_name"
@@ -73,6 +92,7 @@ struct ClaudeCodeRateLimitEntry: Codable, Equatable, Sendable {
         case status, utilization
         case resetsAt = "resets_at"
         case updatedAt = "updated_at"
+        case utilizationUpdatedAt = "utilization_updated_at"
     }
 
     /// Emit explicit nulls so the row shape is stable for readers.
@@ -86,6 +106,7 @@ struct ClaudeCodeRateLimitEntry: Codable, Equatable, Sendable {
         try c.encode(utilization, forKey: .utilization)
         try c.encode(resetsAt, forKey: .resetsAt)
         try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(utilizationUpdatedAt, forKey: .utilizationUpdatedAt)
     }
 }
 
@@ -112,9 +133,12 @@ actor ClaudeCodeRateLimitStore {
         self.coalesceDelay = coalesceDelay
     }
 
-    /// Replaces the row for the same runtime and type, keeps the rest.
-    func record(_ entry: ClaudeCodeRateLimitEntry) {
+    /// Replaces the row for the same runtime and type, keeps the rest. A
+    /// utilization the event left out is kept within the same window.
+    func record(_ event: ClaudeCodeRateLimitEntry) {
         loadIfNeeded()
+        let stored = entries.last { $0.runtimeId == event.runtimeId && $0.rateLimitType == event.rateLimitType }
+        let entry = stored.map(event.fillingGaps(from:)) ?? event
         entries.removeAll { $0.runtimeId == entry.runtimeId && $0.rateLimitType == entry.rateLimitType }
         entries.append(entry)
         guard flushTask == nil else { return }

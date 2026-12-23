@@ -80,6 +80,55 @@ struct ClaudeCodeRateLimitStoreTests {
         #expect(limits.contains { $0["runtime_id"] as? String == b.uuidString })
     }
 
+    @Test func anOmittedUtilizationIsKeptOnlyWithinItsWindow() {
+        let id = UUID()
+        let reset = Date(timeIntervalSince1970: 10_000)
+        func event(_ utilization: Double?, resets: Date?, at seconds: TimeInterval) -> ClaudeCodeRateLimitEntry {
+            ClaudeCodeRateLimitEntry(
+                runtimeId: id,
+                runtimeName: "Claude Code",
+                configDir: nil,
+                rateLimitType: "five_hour",
+                status: "allowed",
+                utilization: utilization,
+                resetsAt: resets,
+                updatedAt: Date(timeIntervalSince1970: seconds)
+            )
+        }
+        let stored = event(0.4, resets: reset, at: 100)
+        for resets in [reset, nil] {
+            let kept = event(nil, resets: resets, at: 200).fillingGaps(from: stored)
+            #expect(kept.utilization == 0.4)
+            #expect(kept.resetsAt == reset)
+            #expect(kept.updatedAt == Date(timeIntervalSince1970: 200))
+            #expect(kept.utilizationUpdatedAt == Date(timeIntervalSince1970: 100))
+            // Its age stays that of the report through further gaps.
+            let again = event(nil, resets: nil, at: 300).fillingGaps(from: kept)
+            #expect(again.utilizationUpdatedAt == Date(timeIntervalSince1970: 100))
+        }
+        let next = reset.addingTimeInterval(18_000)
+        #expect(event(nil, resets: next, at: 200).fillingGaps(from: stored).utilization == nil)
+        #expect(event(nil, resets: nil, at: 10_001).fillingGaps(from: stored).utilization == nil)
+        #expect(event(0.5, resets: reset, at: 200).fillingGaps(from: stored).utilization == 0.5)
+    }
+
+    @Test func theStoreKeepsAnOmittedUtilization() async throws {
+        let url = tempFile()
+        let s = store(url)
+        let a = UUID()
+        var first = entry(a, "five_hour", utilization: 0.4)
+        var second = entry(a, "five_hour", utilization: nil)
+        first.resetsAt = Date().addingTimeInterval(3600)
+        second.resetsAt = first.resetsAt
+        await s.record(first)
+        await s.record(second)
+        await s.flush()
+        let limits = try #require(try read(url)["limits"] as? [[String: Any]])
+        #expect(limits.count == 1)
+        #expect(limits.first?["utilization"] as? Double == 0.4)
+        #expect(limits.first?["utilization_updated_at"] is String)
+    }
+
     @Test func fileModeIsOwnerOnly() async throws {
         let url = tempFile()
         let s = store(url)
