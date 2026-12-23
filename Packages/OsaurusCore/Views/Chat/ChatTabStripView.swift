@@ -1270,8 +1270,8 @@ private struct WindowEdgeReader: NSViewRepresentable {
 }
 
 /// Compact twin of the sidebar's `SessionActivityRing`, sized for the tab
-/// avatar: spinning accent gradient while the agent works, steady warning
-/// ring while the run waits for input, error ring with a red X once its last
+/// avatar: spinning accent gradient while the agent works, warning ring
+/// with a question mark while the run waits for input, error ring with a red X once its last
 /// turn failed.
 private struct TabActivityRing: View {
     let status: SessionActivityMonitor.Status
@@ -1312,17 +1312,21 @@ private struct TabActivityRing: View {
                     .onDisappear { isSpinning = false }
             }
         case .waitingForInput:
-            ring(theme.status.warning.foreground)
+            badgedRing(theme.status.warning.foreground, glyph: "questionmark.circle.fill")
         case .failed:
-            ring(theme.status.error.foreground)
-                .overlay(alignment: .bottomTrailing) {
-                    Image(systemName: "xmark.circle.fill")
-                        .glyphSize(.micro, weight: .semibold)
-                        .foregroundColor(theme.status.error.foreground)
-                        .background(Circle().fill(theme.surface.canvas))
-                        .offset(x: 3, y: 3)
-                }
+            badgedRing(theme.status.error.foreground, glyph: "xmark.circle.fill")
         }
+    }
+
+    private func badgedRing(_ color: Color, glyph: String) -> some View {
+        ring(color)
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: glyph)
+                    .glyphSize(.micro, weight: .semibold)
+                    .foregroundColor(color)
+                    .background(Circle().fill(theme.surface.canvas))
+                    .offset(x: 3, y: 3)
+            }
     }
 
     private func ring(_ color: Color) -> some View {

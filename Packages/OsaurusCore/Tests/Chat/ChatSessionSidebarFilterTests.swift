@@ -266,6 +266,18 @@ struct ChatSessionSidebarFilterTests {
         #expect(ChatSessionSidebar.navigatorVisibleChats(chats, cap: 20, activeIds: [ids[7]]).map(\.id) == ids)
     }
 
+    @Test("An agent row shows a status only for chats that are out of sight")
+    func agentRowStatusSkipsChatsOnScreen() {
+        let pinned = UUID(), hidden = UUID(), idle = UUID()
+        let marks: [UUID: SessionActivityMonitor.Status] = [pinned: .waitingForInput, hidden: .working]
+        func status(_ onScreen: Set<UUID>) -> SessionActivityMonitor.Status? {
+            ChatSessionSidebar.agentRowStatus(chatIds: [pinned, hidden, idle], onScreen: onScreen, indicators: marks)
+        }
+        #expect(status([]) == .waitingForInput)
+        #expect(status([pinned]) == .working)
+        #expect(status([pinned, hidden]) == nil)
+    }
+
     @Test("Show all lists every chat; off keeps the cap and pins live chats past it")
     func agentVisibleChatsShowAll() {
         let chats = Array(repeating: 0, count: 12).map { _ in Chat() }

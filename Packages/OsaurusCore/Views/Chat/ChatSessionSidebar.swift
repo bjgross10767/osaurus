@@ -362,8 +362,8 @@ struct ChatSessionSidebar: View {
             }
             let recent = navigatorChats(for: agent.id)
             let showingAll = agentsShowingAll.contains(agent.id)
-            let live = Set(activityMonitor.statuses.keys)
-            let visible = Self.agentVisibleChats(recent, showAll: showingAll, activeIds: live)
+            let marked = Set(activityMonitor.indicators.keys)
+            let visible = Self.agentVisibleChats(recent, showAll: showingAll, activeIds: marked)
             ForEach(visible) { chat in
                 navigatorConversationRow(chat, agent: agent)
             }
@@ -1115,7 +1115,8 @@ struct ChatSessionSidebar: View {
         if !collapsed {
             let recent = navigatorProjectChats(for: project)
             let count = visibleChatCounts[project.id] ?? 5
-            let visible = Self.navigatorVisibleChats(recent, cap: count, activeIds: Set(activityMonitor.statuses.keys))
+            let marked = Set(activityMonitor.indicators.keys)
+            let visible = Self.navigatorVisibleChats(recent, cap: count, activeIds: marked)
             ForEach(visible) { chat in
                 if let agent = agentManager.agent(for: chat.agentId) {
                     navigatorConversationRow(chat, agent: agent, showsAgentAvatar: true)
@@ -2224,8 +2225,40 @@ struct ChatSessionSidebar: View {
         agentDragOrder = nil
     }
 
-    /// Roll the per-session activity up to the agent: `.working` wins over
-    /// `.waitingForInput`; nil when none of the agent's sessions are live.
+    /// Chats with a status whose own row is on screen: under Pinned, an
+    /// open project or an open agent. Each shows its own mark. A chat with a
+    /// status is never cut by a group's cap, so an open group shows it.
+    private var markedChatsOnScreen: Set<UUID> {
+        let marked = Set(activityMonitor.indicators.keys)
+        guard !marked.isEmpty else { return [] }
+        var ids: Set<UUID> = []
+        if !pinnedCollapsed || isFilteringNavigator { ids.formUnion(filteredPinnedItems.map(\.item.id)) }
+        if !projectsCollapsed || isFilteringNavigator {
+            for project in filteredProjects where !isProjectCollapsed(project) {
+                ids.formUnion(navigatorProjectChats(for: project).map(\.id))
+            }
+        }
+        if !agentsCollapsed || isFilteringNavigator {
+            for agent in filteredLocalAgents where isAgentExpanded(agent) {
+                ids.formUnion(navigatorChats(for: agent.id).map(\.id))
+            }
+        }
+        return ids.intersection(marked)
+    }
+
+    /// Pure rule (testable): the status an agent's row shows. A chat whose
+    /// own row is on screen carries its own mark, so the agent only speaks
+    /// for the chats that are out of sight.
+    nonisolated static func agentRowStatus(
+        chatIds: some Sequence<UUID>,
+        onScreen: Set<UUID>,
+        indicators: [UUID: SessionActivityMonitor.Status]
+    ) -> SessionActivityMonitor.Status? {
+        SessionActivityMonitor.rollUp(chatIds.filter { !onScreen.contains($0) }.compactMap { indicators[$0] })
+    }
+
+    /// The agent row's status, from its chats that aren't on screen; nil
+    /// when none of those has one.
     private func activityStatus(for agent: Agent) -> SessionActivityMonitor.Status? {
         // Inbound shared-agent runs are ordinary session-backed tasks and
         // roll up through the per-session map below like any other run.
@@ -2233,10 +2266,10 @@ struct ChatSessionSidebar: View {
         guard !statuses.isEmpty else { return nil }
         // Chats with a teammate's shared agent roll up to that agent's row,
         // not to the local agent whose tab hosted them.
-        let sessions = ChatSessionsManager.shared.sessions.lazy
+        let chatIds = ChatSessionsManager.shared.sessions.lazy
             .filter { !$0.isWorkspaceAgentChat && ($0.agentId ?? Agent.defaultId) == agent.id }
-            .compactMap { statuses[$0.id] }
-        return SessionActivityMonitor.rollUp(sessions)
+            .map(\.id)
+        return Self.agentRowStatus(chatIds: chatIds, onScreen: markedChatsOnScreen, indicators: statuses)
     }
 
     /// Session ids of this agent's live (non-workspace-chat) sessions, in
@@ -4584,7 +4617,7 @@ private struct AvatarActivityOutline<Content: View>: View {
 
 /// Quiet live-run mark for compact navigator rows and collapsed group
 /// headers: a short comet arc circling a faint track while the run works,
-/// a warning dot when it waits on the user, a red X when its last turn
+/// a question mark when it waits on the user, a red X when its last turn
 /// failed. `ringsAvatar` draws the same
 /// states as a ring around the avatar it overlays instead.
 struct NavigatorActivityIndicator: View {
@@ -4599,7 +4632,6 @@ struct NavigatorActivityIndicator: View {
     private static let diameter: CGFloat = 11
     private static let avatarGap: CGFloat = 2
     private static let lineWidth: CGFloat = 1.5
-    private static let dotDiameter: CGFloat = 6
 
     var body: some View {
         Group {
@@ -4631,34 +4663,28 @@ struct NavigatorActivityIndicator: View {
                 )
                 .transition(transition)
             case .waitingForInput:
-                if ringsAvatar {
-                    NavigatorAttentionMark(color: theme.status.warning.foreground, ring: outline, lineWidth: Self.lineWidth)
-                        .transition(transition)
-                } else {
-                    NavigatorAttentionMark(color: theme.status.warning.foreground)
-                        .frame(width: Self.dotDiameter, height: Self.dotDiameter)
-                        .transition(transition)
-                }
+                attention(outline, color: theme.status.warning.foreground, glyph: "questionmark.circle.fill")
             case .failed:
-                if ringsAvatar {
-                    let errorColor = theme.status.error.foreground
-                    NavigatorAttentionMark(color: errorColor, ring: outline, lineWidth: Self.lineWidth)
-                        .overlay(alignment: .bottomTrailing) { failureBadge.offset(x: 2, y: 2) }
-                        .transition(transition)
-                } else {
-                    failureBadge.transition(transition)
-                }
+                attention(outline, color: theme.status.error.foreground, glyph: "xmark.circle.fill")
             }
         }
     }
 
-    /// Red X for a failed chat: the compact row's mark, or the badge on
-    /// the ring around its avatar.
-    private var failureBadge: some View {
-        Image(systemName: "xmark.circle.fill")
-            .glyphSize(.micro, weight: .semibold)
-            .foregroundColor(theme.status.error.foreground)
+    /// A chat that needs the user: its glyph alone in a compact row, or as
+    /// the badge on the ring around the row's avatar.
+    @ViewBuilder
+    private func attention(_ outline: RoundedRectangle, color: Color, glyph: String) -> some View {
+        let badge = Image(systemName: glyph)
+            .glyphSize(ringsAvatar ? .micro : .caption, weight: .semibold)
+            .foregroundColor(color)
             .background(Circle().fill(theme.surface.canvas))
+        if ringsAvatar {
+            NavigatorAttentionMark(color: color, ring: outline, lineWidth: Self.lineWidth)
+                .overlay(alignment: .bottomTrailing) { badge.offset(x: 3, y: 3) }
+                .transition(transition)
+        } else {
+            badge.transition(transition)
+        }
     }
 
     private var transition: AnyTransition {
@@ -4717,34 +4743,28 @@ private struct NavigatorActivityComet: View {
     }
 }
 
-/// Warning dot (or ring, when `ring` is set) that settles in with one soft
+/// Attention ring around an avatar that settles in with one soft
 /// pulse on arrival and then holds still: no looping blink.
 private struct NavigatorAttentionMark: View {
     let color: Color
-    var ring: RoundedRectangle? = nil
+    let ring: RoundedRectangle
     var lineWidth: CGFloat = 1.5
 
     @Environment(\.theme) private var theme
     @State private var isPulsed = false
 
     var body: some View {
-        Group {
-            if let ring {
-                ring.stroke(color, lineWidth: lineWidth)
-            } else {
-                Circle().fill(color)
-            }
-        }
         // A ring around an avatar is already large; it only breathes.
-        .scaleEffect(isPulsed ? (ring == nil ? 1.35 : 1.1) : 1)
-        .onAppear {
-            guard let rise = theme.motion.timed(.easeOut, duration: 0.18),
-                let settle = theme.motion.timed(.easeOut, duration: 0.32)
-            else { return }
-            withAnimation(rise) { isPulsed = true } completion: {
-                withAnimation(settle) { isPulsed = false }
+        ring.stroke(color, lineWidth: lineWidth)
+            .scaleEffect(isPulsed ? 1.1 : 1)
+            .onAppear {
+                guard let rise = theme.motion.timed(.easeOut, duration: 0.18),
+                    let settle = theme.motion.timed(.easeOut, duration: 0.32)
+                else { return }
+                withAnimation(rise) { isPulsed = true } completion: {
+                    withAnimation(settle) { isPulsed = false }
+                }
             }
-        }
     }
 }
 
