@@ -20,7 +20,8 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
         + "Each entry has its id, title, last active time, whether it is open, whether its "
         + "agent is a Claude Code (harness) agent, whether it is archived, and `created_by` when "
         + "another chat started it with `chat_create`, and `project` (its name) when it is in a "
-        + "project. Give `project` (a name or id) to list only that project's chats. Archived chats are "
+        + "project, and `waiting_messages` when messages sent to it are queued (they arrive in order). "
+        + "Give `project` (a name or id) to list only that project's chats. Archived chats are "
         + "left out unless `archived` is \"only\" or \"include\". Your own chat is not listed."
 
     public let parameters: JSONValue? = .object([
@@ -160,6 +161,7 @@ public final class ChatListTool: OsaurusTool, PermissionedTool, @unchecked Senda
             ]
             if let createdBy = chat.createdBy { row["created_by"] = createdBy.uuidString.lowercased() }
             if let project = chat.projectName { row["project"] = project }
+            if chat.waitingMessages > 0 { row["waiting_messages"] = chat.waitingMessages }
             return row
         }
         return ToolEnvelope.success(

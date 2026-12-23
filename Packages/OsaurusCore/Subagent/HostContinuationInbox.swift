@@ -156,6 +156,12 @@ final class HostContinuationInbox {
         return true
     }
 
+    /// Whether `add` would keep a result for the chat now (it has not had
+    /// `maxChain` continuations in a row). Changes nothing.
+    func acceptsMore(sessionId: UUID) -> Bool {
+        (state.chains[sessionId.uuidString.lowercased()] ?? 0) < Self.maxChain
+    }
+
     /// The user (or any surface other than the inbox) gave the chat a turn:
     /// its chain starts over.
     func noteTurn(sessionId: UUID) {

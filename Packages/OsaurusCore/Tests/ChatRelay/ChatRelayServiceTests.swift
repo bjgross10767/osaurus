@@ -11,10 +11,12 @@ private final class FakeSink: ChatRelayDeliverySink {
     var recorded: [(chatId: UUID, text: String)] = []
     var busy: Set<UUID> = []
     var refusesWake = false
+    /// Chats that won't be woken (their wake limit is reached).
+    var refusesWakeFor: Set<UUID> = []
     var titles: [UUID: String] = [:]
 
     func wake(chatId: UUID, text: String) -> Bool {
-        guard !refusesWake else { return false }
+        guard !refusesWake, !refusesWakeFor.contains(chatId) else { return false }
         woken.append((chatId, text))
         return true
     }
@@ -96,35 +98,48 @@ struct ChatRelayServiceTests {
         #expect(saves == 1)
     }
 
-    @Test("a refused wake delivers nothing and counts nothing")
-    func refusedWake() {
+    @Test("a refused wake queues the message and counts nothing until it goes")
+    func refusedWake() throws {
         let sink = FakeSink()
         sink.refusesWake = true
         let engine = makeEngine(sink)
-        #expect(throws: ChatRelaySendError.notDelivered) {
-            try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
-        }
-        #expect(engine.state == ChatRelayState())
+        let receipt = try engine.submit(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
+        #expect(receipt.delivery == .queued(position: 1, reason: .wakeLimit))
+        #expect(sink.woken.isEmpty)
+        #expect(engine.state.queued.map(\.message.id) == [receipt.message.id])
+        #expect(engine.state.exchangeCounts.isEmpty)
+        sink.refusesWake = false
+        engine.drainQueues()
+        #expect(sink.woken.map(\.text) == [ChatRelayFormatter.render(receipt.message)])
+        #expect(engine.state.queued.isEmpty)
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 1)
     }
 
-    @Test("the loop guard trips on the 4th new message and resets after a human turn")
+    @Test("the loop guard pauses the 4th new message instead of refusing it; a human turn delivers it")
     func loopGuard() throws {
         let sink = FakeSink()
         let engine = makeEngine(sink)
         try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "1", inReplyTo: nil)
         try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "2", inReplyTo: nil)
         try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "3", inReplyTo: nil)
-        #expect(throws: ChatRelaySendError.loopGuard(limit: 3)) {
-            try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "4", inReplyTo: nil)
-        }
+        let paused = try engine.submit(fromChatId: b, fromTitle: "B", toChatId: a, body: "4", inReplyTo: nil)
+        #expect(paused.delivery == .queued(position: 1, reason: .loopPause))
         #expect(sink.woken.count == 3)
-        // Another pair is unaffected.
-        try engine.send(fromChatId: c, fromTitle: "C", toChatId: a, body: "x", inReplyTo: nil)
-        // A person types in B: the A-B pair starts over.
+        // Another pair is not paused, but A gets its messages in order: C's waits behind B's.
+        let fromC = try engine.submit(fromChatId: c, fromTitle: "C", toChatId: a, body: "x", inReplyTo: nil)
+        #expect(fromC.delivery == .queued(position: 2, reason: .loopPause))
+        // A different receiver is not held up.
+        let toB = try engine.submit(fromChatId: c, fromTitle: "C", toChatId: b, body: "y", inReplyTo: nil)
+        #expect(toB.delivery == .delivered)
+        #expect(sink.woken.count == 4)
+        // A person types in B: the A-B pair starts over and A's queue drains in order.
         engine.noteHumanTurn(chatId: b)
-        try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "4", inReplyTo: nil)
-        #expect(sink.woken.count == 5)
-        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 1)
+        #expect(sink.woken.count == 6)
+        #expect(sink.woken[4].text == ChatRelayFormatter.render(paused.message))
+        #expect(sink.woken[5].text == ChatRelayFormatter.render(fromC.message))
+        #expect(engine.state.queued.isEmpty)
+        // Released by a person, so B's did not count; C's did.
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == nil)
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(c, a)] == 1)
     }
 
@@ -154,7 +169,7 @@ struct ChatRelayServiceTests {
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 1)
     }
 
-    @Test("in_reply_to naming no pending message counts and can be refused")
+    @Test("in_reply_to naming no pending message counts and can be paused")
     func inReplyToIsNoGuardBypass() throws {
         let sink = FakeSink()
         let engine = makeEngine(sink)
@@ -170,14 +185,15 @@ struct ChatRelayServiceTests {
         #expect(cited.regarding == first.id)
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 3)
         #expect(engine.state.pendingReplies.map { $0.id } == [first.id, unknown.id, cited.id])
-        // Limit reached: a non-pending in_reply_to is refused like any new message.
-        #expect(throws: ChatRelaySendError.loopGuard(limit: 3)) {
-            try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "z", inReplyTo: UUID())
-        }
-        // The real reply still goes through, and so does a second one from the receiver.
+        // Limit reached: the real reply still goes through, and so does a second one from the receiver.
         try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "done", inReplyTo: first.id)
         let second = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "again", inReplyTo: first.id)
         #expect(second.inReplyTo == first.id)
+        #expect(sink.woken.count == 5)
+        // A non-pending in_reply_to is paused like any new message.
+        let z = try engine.submit(fromChatId: b, fromTitle: "B", toChatId: a, body: "z", inReplyTo: UUID())
+        #expect(z.delivery == .queued(position: 1, reason: .loopPause))
+        #expect(sink.woken.count == 5)
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 3)
     }
 
@@ -297,12 +313,17 @@ struct ChatRelayServiceTests {
         engine.turnEnded(chatId: a) { _ in true }
         #expect(Set(sink.recorded.map(\.chatId)) == Set(others))
         #expect(sink.recorded.count == others.count)
-        // The loop guard applies: a fourth "reply" from the same outsider is refused.
+        // The loop guard applies: a fourth "reply" from the same outsider is paused.
         try engine.send(fromChatId: others[0], fromTitle: "Other", toChatId: a, body: "2", inReplyTo: original.id)
         try engine.send(fromChatId: others[0], fromTitle: "Other", toChatId: a, body: "3", inReplyTo: original.id)
-        #expect(throws: ChatRelaySendError.loopGuard(limit: 3)) {
-            try engine.send(fromChatId: others[0], fromTitle: "Other", toChatId: a, body: "4", inReplyTo: original.id)
-        }
+        let fourth = try engine.submit(
+            fromChatId: others[0],
+            fromTitle: "Other",
+            toChatId: a,
+            body: "4",
+            inReplyTo: original.id
+        )
+        #expect(fourth.delivery == .queued(position: 1, reason: .loopPause))
     }
 
     @Test("a message about one the receiver did not send says so without \"your\"")
@@ -752,9 +773,9 @@ struct ChatRelayServiceTests {
         // After a "relaunch" the guard still holds and the pending message is still owed.
         let sink2 = FakeSink()
         let relaunched = makeEngine(sink2, state: loaded)
-        #expect(throws: ChatRelaySendError.loopGuard(limit: 3)) {
-            try relaunched.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "4", inReplyTo: nil)
-        }
+        let paused = try relaunched.submit(fromChatId: b, fromTitle: "B", toChatId: a, body: "4", inReplyTo: nil)
+        #expect(paused.delivery == .queued(position: 1, reason: .loopPause))
+        #expect(sink2.woken.isEmpty)
         relaunched.turnEnded(chatId: b) { $0.id == message.id }
         #expect(sink2.recorded.count == 1)
         #expect(sink2.recorded[0].chatId == a)

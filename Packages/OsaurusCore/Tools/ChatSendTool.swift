@@ -22,7 +22,10 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
         + "(late or more than once is fine); any other send naming `in_reply_to` arrives as a new message about that one, which "
         + "needs its own reply. Pass `reply_needed: false` for a message that needs no answer (a status "
         + "update, a result): the other chat is told no reply is needed and no automatic "
-        + "acknowledgement comes back, though a reply it sends anyway still arrives."
+        + "acknowledgement comes back, though a reply it sends anyway still arrives. A valid message is never "
+        + "refused: when the other chat can't take it yet (the loop guard paused the two chats, or that chat "
+        + "was woken too many times in a row), the result says `status: \"queued\"` with its place in line, "
+        + "and it arrives in the order sent once a person types there. Do not send it again; end your turn."
 
     public let parameters: JSONValue? = .object([
         "type": .string("object"),
@@ -160,7 +163,7 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
             case .resolved(let target):
                 let senderTitle = backend.title(of: senderId) ?? "Untitled chat"
                 do {
-                    let sent = try backend.send(
+                    let receipt = try backend.send(
                         fromChatId: senderId,
                         fromTitle: senderTitle,
                         toChatId: target.id,
@@ -168,32 +171,54 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
                         inReplyTo: inReplyTo,
                         replyNeeded: replyNeeded
                     )
-                    var note: String
-                    if sent.inReplyTo != nil {
-                        note = "Delivered as a reply. No answer is required."
-                    } else if sent.replyNeeded {
-                        note =
-                            "Delivered. A reply will arrive in this chat as a new turn; end your turn instead "
-                            + "of waiting."
+                    let sent = receipt.message
+                    let queued: (position: Int, reason: ChatRelayQueueReason)?
+                    if case .queued(let position, let reason) = receipt.delivery {
+                        queued = (position, reason)
                     } else {
-                        note =
-                            "Delivered. No reply was asked for and no automatic acknowledgement will come; if "
-                            + "the other chat replies anyway, it arrives in this chat as a new turn."
+                        queued = nil
                     }
-                    if let about = sent.regarding?.uuidString.lowercased() {
-                        note =
-                            "Delivered as a new message about \(about), not as a reply: only the chat that "
-                            + "message was sent to can reply to it, and only to the chat that sent it. "
-                            + note
+                    // What kind of message it is, then what happens next.
+                    var parts: [String] = []
+                    if let queued {
+                        parts.append(ChatRelayToolResults.queuedNote(position: queued.position, reason: queued.reason))
                     }
+                    let status = queued == nil ? "Delivered" : "Accepted"
+                    if sent.inReplyTo != nil {
+                        parts.append("\(status) as a reply. No answer is required.")
+                    } else {
+                        if let about = sent.regarding?.uuidString.lowercased() {
+                            parts.append(
+                                "\(status) as a new message about \(about), not as a reply: only the chat that "
+                                    + "message was sent to can reply to it, and only to the chat that sent it."
+                            )
+                        } else if queued == nil {
+                            parts.append("Delivered.")
+                        }
+                        parts.append(
+                            sent.replyNeeded
+                                ? "A reply will arrive in this chat as a new turn; end your turn instead of waiting."
+                                : "No reply was asked for and no automatic acknowledgement will come; if the other "
+                                    + "chat replies anyway, it arrives in this chat as a new turn."
+                        )
+                    }
+                    if queued == nil {
+                        parts.append("If that chat is running a turn now, it gets the message when that turn ends.")
+                    }
+                    let note = parts.joined(separator: " ")
                     var result: [String: Any] = [
                         "message_id": sent.id.uuidString.lowercased(),
                         "to_chat_id": target.id.uuidString.lowercased(),
                         "to_title": target.title,
                         "is_reply": sent.inReplyTo != nil,
                         "reply_needed": sent.requiresReply,
-                        "note": note,
+                        "status": queued == nil ? "delivered" : "queued",
                     ]
+                    if let queued {
+                        result["queue_position"] = queued.position
+                        result["queue_reason"] = ChatRelayToolResults.queueReasonCode(queued.reason)
+                    }
+                    result["note"] = note
                     if let about = sent.regarding { result["regarding"] = about.uuidString.lowercased() }
                     return ToolEnvelope.success(tool: name, result: result)
                 } catch let error as ChatRelaySendError {

@@ -38,6 +38,8 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
     /// When set, an `in_reply_to` outside it is sent as a new message about
     /// that one, as the relay does for a chat that may not answer it.
     var answerable: Set<UUID>?
+    /// When set, sends are reported as queued with this place and reason.
+    var queueAs: (position: Int, reason: ChatRelayQueueReason)?
 
     init(_ stored: [ChatRelayChatInfo]) { self.stored = stored }
 
@@ -51,7 +53,7 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
         body: String,
         inReplyTo: UUID?,
         replyNeeded: Bool
-    ) throws -> ChatRelayMessage {
+    ) throws -> ChatRelaySendReceipt {
         sent.append(
             Sent(
                 from: fromChatId,
@@ -63,7 +65,7 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
             )
         )
         let isReply = inReplyTo.map { answerable?.contains($0) ?? true } ?? false
-        return ChatRelayMessage(
+        let message = ChatRelayMessage(
             fromChatId: fromChatId,
             fromTitle: fromTitle,
             toChatId: toChatId,
@@ -72,6 +74,9 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
             regarding: isReply ? nil : inReplyTo,
             replyNeeded: replyNeeded
         )
+        let delivery: ChatRelayDelivery =
+            queueAs.map { .queued(position: $0.position, reason: $0.reason) } ?? .delivered
+        return ChatRelaySendReceipt(message: message, delivery: delivery)
     }
 
     var archiveCalls: [(UUID, Bool)] = []
@@ -419,6 +424,60 @@ struct ChatRelayToolsTests {
         #expect(replyNeeded["type"] as? String == "boolean")
     }
 
+    @Test func aQueuedSendSaysQueuedWithItsPlaceAndReasonAndNeverNothingWasSent() async throws {
+        let docs = chat("Docs")
+        let backend = FakeRelayBackend([docs])
+        backend.queueAs = (position: 2, reason: .loopPause)
+        let tool = ChatSendTool(backend: backend)
+
+        let response = try await asNativeChat(UUID()) {
+            try object(try await tool.execute(argumentsJSON: #"{"to":"Docs","message":"next step"}"#))
+        }
+        #expect(response["ok"] as? Bool != false)
+        let result = try #require(response["result"] as? [String: Any])
+        #expect(result["status"] as? String == "queued")
+        #expect(result["queue_position"] as? Int == 2)
+        #expect(result["queue_reason"] as? String == "loop_pause")
+        let note = try #require(result["note"] as? String)
+        #expect(note.contains("Queued, not lost"))
+        #expect(note.contains("number 2 in line"))
+        #expect(note.contains("Do not send it again"))
+        #expect(!note.contains("Nothing was sent"))
+        #expect(!note.contains("Delivered"))
+
+        backend.queueAs = (position: 1, reason: .wakeLimit)
+        let woken = try await asNativeChat(UUID()) {
+            try object(try await tool.execute(argumentsJSON: #"{"to":"Docs","message":"again"}"#))
+        }
+        let wokenResult = try #require(woken["result"] as? [String: Any])
+        #expect(wokenResult["queue_reason"] as? String == "wake_limit")
+        #expect((wokenResult["note"] as? String)?.contains("next in line") == true)
+
+        backend.queueAs = nil
+        let delivered = try await asNativeChat(UUID()) {
+            try object(try await tool.execute(argumentsJSON: #"{"to":"Docs","message":"done"}"#))
+        }
+        let deliveredResult = try #require(delivered["result"] as? [String: Any])
+        #expect(deliveredResult["status"] as? String == "delivered")
+        #expect(deliveredResult["queue_position"] == nil)
+        #expect(ChatSendTool().description.contains("queued"))
+    }
+
+    @Test func chatListShowsWaitingMessages() async throws {
+        var busy = chat("Busy")
+        busy.waitingMessages = 3
+        let idle = chat("Idle")
+        let tool = ChatListTool(backend: FakeRelayBackend([busy, idle]))
+        let response = try await asNativeChat(UUID()) {
+            try object(try await tool.execute(argumentsJSON: "{}"))
+        }
+        let result = try #require(response["result"] as? [String: Any])
+        let rows = try #require(result["chats"] as? [[String: Any]])
+        let byTitle = Dictionary(uniqueKeysWithValues: rows.map { ($0["title"] as? String ?? "", $0) })
+        #expect(byTitle["Busy"]?["waiting_messages"] as? Int == 3)
+        #expect(byTitle["Idle"]?["waiting_messages"] == nil)
+    }
+
     @Test func sendFailuresFromTheServiceAreReported() async throws {
         final class Failing: ChatRelayToolBackend {
             let target: ChatRelayChatInfo
@@ -432,8 +491,8 @@ struct ChatRelayToolsTests {
                 body: String,
                 inReplyTo: UUID?,
                 replyNeeded: Bool
-            ) throws -> ChatRelayMessage {
-                throw ChatRelaySendError.loopGuard(limit: 3)
+            ) throws -> ChatRelaySendReceipt {
+                throw ChatRelaySendError.invalidBody(.bodyTooLong(count: 9000, limit: 8000))
             }
             func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage {
                 throw ChatRelayHoldError.notPending(messageId)
@@ -460,7 +519,7 @@ struct ChatRelayToolsTests {
             try await tool.execute(argumentsJSON: #"{"to":"Docs","message":"hi"}"#)
         }
         #expect(ToolEnvelope.isError(result))
-        #expect(ToolEnvelope.failureMessage(result).contains("3 messages"))
+        #expect(ToolEnvelope.failureMessage(result).contains("the limit is 8000"))
     }
 
     // MARK: - chat_hold

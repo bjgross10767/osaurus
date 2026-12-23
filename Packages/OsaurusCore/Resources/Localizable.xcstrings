@@ -1436,6 +1436,78 @@
         }
       }
     },
+    "%lld messages from other chats are waiting. Click to deliver them now." : {
+      "comment" : "Sidebar badge help: messages the chat relay is holding for this chat.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld Nachrichten aus anderen Chats warten. Klicken, um sie jetzt zuzustellen."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다른 채팅에서 온 메시지 %lld개가 대기 중입니다. 클릭하면 지금 전달합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидают сообщения из других чатов: %lld. Нажмите, чтобы доставить их сейчас."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有 %lld 条来自其他聊天的消息正在等待。点击立即投递。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有 %lld 則來自其他聊天的訊息正在等待。按一下即可立即投遞。"
+          }
+        }
+      }
+    },
+    "Deliver Waiting Messages" : {
+      "comment" : "Sidebar chat menu item and badge label: hand over the messages the chat relay is holding for this chat.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wartende Nachrichten zustellen"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대기 중인 메시지 전달"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Доставить ожидающие сообщения"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "投递等待中的消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "投遞等待中的訊息"
+          }
+        }
+      }
+    },
     "Off. Chat in Osaurus and Sync with your iPhone still work." : {
       "comment" : "Settings and server UI text (ServerView.swift)."
     },
@@ -166606,6 +166678,40 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "圍繞共享的指令、知識和工作資料夾對聊天進行分組。專案顯示在聊天側邊欄的“代理”上方。"
+          }
+        }
+      }
+    },
+    "Group chats around shared instructions, knowledge and a working folder. Projects appear in the chat sidebar below Agents." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gruppiere Chats um gemeinsame Anweisungen, Wissen und einen Arbeitsordner. Projekte erscheinen in der Chat-Seitenleiste unter Agenten."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "공유 지침, 지식, 작업 폴더를 중심으로 채팅을 묶습니다. 프로젝트는 채팅 사이드바의 에이전트 아래에 표시됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Объединяйте чаты вокруг общих инструкций, знаний и рабочей папки. Проекты отображаются на боковой панели чата под агентами."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "围绕共享的指令、知识和工作文件夹对聊天进行分组。项目显示在聊天侧边栏的“智能体”下方。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "圍繞共享的指令、知識和工作資料夾對聊天進行分組。專案顯示在聊天側邊欄的“代理”下方。"
           }
         }
       }

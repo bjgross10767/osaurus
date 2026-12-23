@@ -20,6 +20,8 @@ struct ChatRelayChatInfo: Sendable, Equatable {
     var projectId: UUID? = nil
     /// That project's name, when the project still exists.
     var projectName: String? = nil
+    /// Messages accepted for this chat that are still queued.
+    var waitingMessages: Int = 0
 }
 
 /// A project the chat tools can name.
@@ -45,7 +47,8 @@ protocol ChatRelayToolBackend {
     func chats() -> [ChatRelayChatInfo]
     /// The chat's current title, nil when unknown.
     func title(of chatId: UUID) -> String?
-    /// Delivers through the relay; `replyNeeded` false asks for no reply.
+    /// Sends through the relay: delivered now or queued in order, never
+    /// refused for a valid message. `replyNeeded` false asks for no reply.
     func send(
         fromChatId: UUID,
         fromTitle: String,
@@ -53,7 +56,7 @@ protocol ChatRelayToolBackend {
         body: String,
         inReplyTo: UUID?,
         replyNeeded: Bool
-    ) throws -> ChatRelayMessage
+    ) throws -> ChatRelaySendReceipt
     /// Defers the automatic acknowledgement of `messageId`, which must be
     /// waiting for a reply from `chatId`. Returns the held message.
     func hold(messageId: UUID, chatId: UUID, note: String?) throws -> ChatRelayMessage
@@ -112,7 +115,8 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
                     isArchived: session.archived,
                     createdBy: ChatRelayService.shared.creator(of: session.id),
                     projectId: session.projectId,
-                    projectName: ProjectManager.shared.project(for: session.projectId)?.name
+                    projectName: ProjectManager.shared.project(for: session.projectId)?.name,
+                    waitingMessages: ChatRelayService.shared.waitingCount(for: session.id)
                 )
             }
     }
@@ -128,7 +132,7 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
         body: String,
         inReplyTo: UUID?,
         replyNeeded: Bool
-    ) throws -> ChatRelayMessage {
+    ) throws -> ChatRelaySendReceipt {
         try ChatRelayService.shared.send(
             fromChatId: fromChatId,
             fromTitle: fromTitle,
@@ -226,6 +230,34 @@ enum ChatRelayDateFormat {
 
 /// Envelopes the chat tools share.
 enum ChatRelayToolResults {
+    /// `queue_reason` in a tool result.
+    static func queueReasonCode(_ reason: ChatRelayQueueReason) -> String {
+        switch reason {
+        case .loopPause: return "loop_pause"
+        case .wakeLimit: return "wake_limit"
+        }
+    }
+
+    /// Tells the sender a message was queued, why, and not to resend it.
+    static func queuedNote(position: Int, reason: ChatRelayQueueReason) -> String {
+        let why: String
+        switch reason {
+        case .loopPause:
+            why =
+                "messages to that chat are paused: two chats sent each other "
+                + "\(ChatRelayEngine.maxAutomaticExchanges) messages with no person typing in either. They go "
+                + "when a person types in one of those chats or the owner chooses Deliver Waiting Messages."
+        case .wakeLimit:
+            why =
+                "that chat has been woken \(HostContinuationInbox.maxChain) times in a row without a person "
+                + "typing in it. Messages go when a person types there or the owner chooses Deliver Waiting "
+                + "Messages."
+        }
+        let place = position == 1 ? "next in line" : "number \(position) in line"
+        return "Queued, not lost: this message is \(place) for that chat because \(why) It will arrive in the "
+            + "order it was sent. Do not send it again."
+    }
+
     /// A title matched several chats: nothing was done, and the matches are
     /// listed so the caller can retry with an id. `outcome` completes
     /// "Nothing was ..." ("sent", "changed").

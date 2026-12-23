@@ -3608,6 +3608,7 @@ private struct SessionRow: View {
     @Environment(\.themedAlertScope) private var alertScope
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var fileChanges = FileChangeSummaryStore.shared
+    @ObservedObject private var relay = ChatRelayService.shared
     @State private var isHovered = false
     /// Local buffer for the rename TextField. Kept on the row (not the
     /// sidebar) so focus churn during popover dismissal cannot desync it
@@ -3698,6 +3699,7 @@ private struct SessionRow: View {
                     if let summary = fileChanges.summary(for: session.id), summary.setCount > 0 {
                         fileChangesBadge(summary)
                     }
+                    if waitingMessages > 0 { relayWaitingBadge(waitingMessages) }
                     Spacer(minLength: 0)
                 }
                 Group {
@@ -3902,6 +3904,10 @@ private struct SessionRow: View {
             .help(navigatorActivityLine ?? session.title)
             .accessibilityValue(Text(verbatim: [navigatorActivityLine, formatRelativeDate(session.updatedAt)]
                 .compactMap { $0 }.joined(separator: ", ")))
+            if waitingMessages > 0 {
+                relayWaitingBadge(waitingMessages)
+                    .padding(.leading, environmentTheme.space.s4)
+            }
             // The age and the ⋯ share one slot; the menu stays mounted so it
             // can present, and the age keeps its width while hidden so the
             // slot never resizes on hover. Selection mode hides the ⋯; the
@@ -3983,6 +3989,16 @@ private struct SessionRow: View {
                     }
                     Divider()
                 }
+        if waitingMessages > 0 {
+            Button(action: deliverWaitingMessages) {
+                Label {
+                    Text("Deliver Waiting Messages", bundle: .module)
+                } icon: {
+                    Image(systemName: "tray.and.arrow.down")
+                }
+            }
+            Divider()
+        }
                 if let openInNewWindow = onOpenInNewWindow {
                     Button {
                         openInNewWindow()
@@ -4178,6 +4194,39 @@ private struct SessionRow: View {
 
     /// File history badge: outstanding changed files (or a dimmed icon when
     /// every change was reverted). Opens the chat's File Changes inspector.
+    /// Messages other chats sent here that the chat relay is still holding
+    /// (loop guard pause or wake limit).
+    private var waitingMessages: Int { relay.waitingCount(for: session.id) }
+
+    private func deliverWaitingMessages() {
+        ChatRelayService.shared.deliverWaitingMessages(to: session.id)
+    }
+
+    /// The waiting-messages count; a click delivers them now, in order.
+    private func relayWaitingBadge(_ count: Int) -> some View {
+        let color = theme.status.warning.foreground
+        return Button(action: deliverWaitingMessages) {
+            HStack(spacing: theme.space.s2) {
+                Image(systemName: "tray.and.arrow.down")
+                    .glyphSize(.tiny, weight: .bold)
+                Text(verbatim: "\(count)")
+                    .componentInspectionText(
+                        41, role: .caption, fallback: .micro, monospacedDigit: true, weight: 600, theme: theme)
+            }
+            .foregroundColor(color)
+            .padding(.horizontal, theme.space.s4)
+            .frame(height: 14)
+            .background(
+                RoundedRectangle(cornerRadius: theme.radius.small, style: .continuous)
+                    .fill(theme.wash(behind: color))
+            )
+        }
+        .buttonStyle(.plain)
+        .help(Text("\(count) messages from other chats are waiting. Click to deliver them now.", bundle: .module))
+        .accessibilityLabel(Text("Deliver Waiting Messages", bundle: .module))
+        .accessibilityValue(Text(verbatim: "\(count)"))
+    }
+
     private func fileChangesBadge(_ summary: FileChangeSessionSummary) -> some View {
         let active = summary.outstandingFiles > 0
         let color = active ? theme.text.link : theme.text.tertiary
