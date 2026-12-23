@@ -7,16 +7,22 @@ import os
 /// `ChatRelayEngine`; this wires it to the app:
 ///   - a waking delivery goes through `HostContinuationInbox`, the same path
 ///     a finished background process takes back to its chat (open and idle:
-///     sent now; busy: retried until free; closed: continued headless; all
-///     persisted across relaunch);
+///     sent now; busy: retried until free, one at a time in the order
+///     added; closed: continued headless; all persisted across relaunch);
+///   - a message that can't be handed over yet (loop guard pause, wake
+///     limit, or an earlier message for the same chat still waiting) stays
+///     in the engine's queue and is tried again at every turn end and human
+///     turn, every `queueRetryInterval` while anything waits, and at launch;
 ///   - an automatic acknowledgement is appended to the sender's transcript
 ///     without starting a run;
 ///   - `ChatSession` reports human-typed turns (`noteHumanTurn`) and turn
 ///     ends (`turnEnded`).
-/// Pending replies (with any `chat_hold`), loop-guard counts and unwritten
-/// acknowledgements are kept in `chat-history/chat-relay.json`.
+/// Pending replies (with any `chat_hold`), loop-guard counts, unwritten
+/// acknowledgements and queued messages are kept in
+/// `chat-history/chat-relay.json`. `waitingCounts` drives the sidebar's
+/// waiting-messages badge.
 @MainActor
-final class ChatRelayService {
+final class ChatRelayService: ObservableObject {
     static let shared = ChatRelayService()
 
     nonisolated private static let log = Logger(subsystem: "ai.osaurus", category: "chat.relay")
@@ -25,24 +31,36 @@ final class ChatRelayService {
     private lazy var engine = ChatRelayEngine(
         state: ChatRelayStore.load(),
         sink: sink,
-        persist: { ChatRelayStore.save($0) }
+        persist: { [weak self] state in
+            ChatRelayStore.save(state)
+            self?.stateChanged()
+        }
     )
     private var started = false
     private var holdTimer: Task<Void, Never>?
+    private var queueTimer: Task<Void, Never>?
     /// How often held messages are checked for a passed deadline.
     static let holdCheckInterval: Duration = .seconds(600)
+    /// How often queued messages are tried again while any wait.
+    static let queueRetryInterval: Duration = .seconds(30)
+
+    /// Messages waiting to be handed to each chat, by chat id.
+    @Published private(set) var waitingCounts: [UUID: Int] = [:]
 
     private init() {}
 
     /// Loads saved state, drops what expired, settles holds past their
-    /// deadline, writes acknowledgements left over from the last launch, and
-    /// starts the periodic hold check. Idempotent.
+    /// deadline, writes acknowledgements left over from the last launch,
+    /// hands over queued messages that can go, and starts the periodic hold
+    /// check. Idempotent.
     func start() {
         guard !started else { return }
         started = true
         engine.prune()
         engine.expireHolds()
         engine.flushNotes(for: nil)
+        engine.drainQueues()
+        stateChanged()
         holdTimer = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.holdCheckInterval)
@@ -52,17 +70,42 @@ final class ChatRelayService {
         }
     }
 
+    /// Publishes the waiting counts and keeps the retry timer running while
+    /// anything waits.
+    private func stateChanged() {
+        let counts = engine.waitingCounts
+        if counts != waitingCounts { waitingCounts = counts }
+        if counts.isEmpty {
+            queueTimer?.cancel()
+            queueTimer = nil
+        } else if queueTimer == nil {
+            queueTimer = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: Self.queueRetryInterval)
+                    guard let self, !Task.isCancelled else { return }
+                    self.engine.drainQueues()
+                    if self.engine.state.queued.isEmpty {
+                        self.queueTimer = nil
+                        return
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - API for the chat tools
 
-    /// Sends `body` from `fromChatId` to `toChatId`, waking the receiver.
+    /// Sends `body` from `fromChatId` to `toChatId`, waking the receiver now
+    /// or, when messages are waiting for it, in turn after them.
     /// `fromChatId` must be the calling chat as bound by the host (never an
     /// id the model supplied). `inReplyTo` nil: a new message, which the
     /// receiver is asked to answer and is acknowledged automatically if it
     /// doesn't. Set: a reply to that message, which needs none, when
     /// `fromChatId` is its receiver and `toChatId` its sender, even after it
-    /// was answered or acknowledged; otherwise a new message about it (see `ChatRelayEngine.send`).
+    /// was answered or acknowledged; otherwise a new message about it (see `ChatRelayEngine.submit`).
     /// `replyNeeded` false: a new message that asks for no reply and gets no
-    /// automatic acknowledgement. Throws `ChatRelaySendError`.
+    /// automatic acknowledgement. Throws `ChatRelaySendError` only for an
+    /// invalid body or a send to the sender's own chat.
     @discardableResult
     func send(
         fromChatId: UUID,
@@ -71,9 +114,9 @@ final class ChatRelayService {
         body: String,
         inReplyTo: UUID?,
         replyNeeded: Bool = true
-    ) throws -> ChatRelayMessage {
+    ) throws -> ChatRelaySendReceipt {
         start()
-        let message = try engine.send(
+        let receipt = try engine.submit(
             fromChatId: fromChatId,
             fromTitle: fromTitle,
             toChatId: toChatId,
@@ -81,10 +124,30 @@ final class ChatRelayService {
             inReplyTo: inReplyTo,
             replyNeeded: replyNeeded
         )
-        Self.log.info(
-            "relayed \(message.id, privacy: .public) from \(fromChatId, privacy: .public) to \(toChatId, privacy: .public)"
-        )
-        return message
+        let id = receipt.message.id
+        switch receipt.delivery {
+        case .delivered:
+            Self.log.info(
+                "relayed \(id, privacy: .public) from \(fromChatId, privacy: .public) to \(toChatId, privacy: .public)"
+            )
+        case .queued(let position, let reason):
+            Self.log.info(
+                """
+                queued \(id, privacy: .public) from \(fromChatId, privacy: .public) to \(toChatId, privacy: .public) \
+                at \(position) (\(reason.rawValue, privacy: .public))
+                """
+            )
+        }
+        return receipt
+    }
+
+    /// The owner chose Deliver Waiting Messages for `chatId`: its wake limit
+    /// starts over and every message waiting for it goes, in order.
+    func deliverWaitingMessages(to chatId: UUID) {
+        start()
+        HostContinuationInbox.shared.noteTurn(sessionId: chatId)
+        engine.deliverWaiting(to: chatId)
+        Self.log.info("delivered waiting messages to \(chatId, privacy: .public) at the owner's request")
     }
 
     /// `chatId` will answer `messageId` later: its automatic acknowledgement
@@ -135,10 +198,17 @@ final class ChatRelayService {
     // MARK: - Hooks from ChatSession
 
     /// A turn that wasn't a host continuation started in `chatId` (a person
-    /// typed): the loop guard starts over for every pair it is in.
+    /// typed): the loop guard starts over for every pair it is in, messages
+    /// paused between it and other chats are released, and the queues are
+    /// tried again.
     func noteHumanTurn(chatId: UUID) {
         start()
         engine.noteHumanTurn(chatId: chatId)
+    }
+
+    /// Messages waiting to be handed to `chatId`.
+    func waitingCount(for chatId: UUID) -> Int {
+        waitingCounts[chatId] ?? 0
     }
 
     /// `chatId`'s turn ended. `transcriptHasUserText` tells whether a user
@@ -174,6 +244,8 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
     }
 
     func wake(chatId: UUID, text: String) -> Bool {
+        // Asked first, so the retry timer doesn't log a refusal every pass.
+        guard HostContinuationInbox.shared.acceptsMore(sessionId: chatId) else { return false }
         let agentId = Self.agentId(of: chatId)
         return HostContinuationInbox.shared.add(text: text, sessionId: chatId, agentId: agentId)
     }

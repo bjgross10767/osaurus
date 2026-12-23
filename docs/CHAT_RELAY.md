@@ -4,7 +4,7 @@ One chat can message another by name. Built-in tools do it: `chat_list` finds th
 
 ## What happens to a message
 
-1. The sender calls `chat_send`. The message becomes a new user turn in the target chat and wakes it. A chat that is busy gets the message when it is free. A closed chat is resumed in the background. Delivery reuses the host-continuation path that returns a finished background process to its chat (`Subagent/HostContinuationInbox.swift`), so it survives a relaunch.
+1. The sender calls `chat_send`. A valid message is always accepted: it becomes a new user turn in the target chat and wakes it, now or, when it has to wait, later and in order (see [Queue](#queue)). A chat that is busy gets the message when it is free. A closed chat is resumed in the background. Delivery reuses the host-continuation path that returns a finished background process to its chat (`Subagent/HostContinuationInbox.swift`), so it survives a relaunch.
 2. The text the receiver sees names the sender and tells it to answer with `chat_send` (`to` = the sender's chat id, `in_reply_to` = the message id), or to call `chat_hold` first when it will answer later.
 3. A reply is expected for a new message unless the sender passed `reply_needed: false` (see [No reply needed](#no-reply-needed)). If the receiver's turn ends without one, and it did not hold the message, the service sends an automatic acknowledgement back. A bare acknowledgement is written into the sender's transcript without waking it. A reply with content wakes the sender.
 4. A message sent with `in_reply_to` is a reply, and never asks for another reply, whenever the sending chat is the one that message was sent to and it goes back to the message's sender. That holds even when the message was already answered, acknowledged automatically, held, or past its hold deadline: a late real answer is a reply, so two chats can't ping-pong. Any other `chat_send` naming `in_reply_to` is delivered as a new message about that one (below).
@@ -25,6 +25,21 @@ The delivered text carries the reply instructions, so it can travel: a person ca
 
 The same applies to a send that goes to someone other than the message's sender and to an unknown id. The relay remembers who sent each new message to whom for 7 days (`routes` in `chat-relay.json`); after that an id counts as unknown. A second reply, or a late reply after the automatic acknowledgement, from the receiver back to the sender is still a reply.
 
+## Queue
+
+Messages between chats are never refused or dropped for delivery reasons. Each chat gets the messages sent to it in the order they were sent, whoever sent them.
+
+- Every accepted message joins its receiver's queue (`queued` in `chat-relay.json`, saved with the rest of the relay state, so it survives a relaunch). It is handed to the receiving chat only when no earlier message for that chat is still waiting.
+- Handed over means given to `HostContinuationInbox`, which keeps one list per chat in the order added, delivers one at a time (the next once the previous turn has ended) and saves it across relaunch. The relay does not queue a message just because the receiver is running a turn; the inbox holds it until the turn ends, in order.
+- A message waits in the relay's queue for one of two reasons:
+  - **Loop pause**: the two chats reached the [loop guard](#loop-guard). New messages between them (not replies) are paused rather than refused.
+  - **Wake limit**: the receiver has been continued `HostContinuationInbox.maxChain` (3) times in a row by background results with no person typing in it, so the inbox won't wake it again yet.
+  Everything behind the first waiting message for a chat waits too, so the order holds.
+- The queue is tried again at the end of every chat's turn, when a person types in any chat, every 30 seconds while anything waits (`ChatRelayService.queueRetryInterval`), and at launch.
+- A person typing in either chat of a paused pair releases every message then waiting between them (they go without being counted by the guard), and resets that chat's wake limit. The owner can do the same from the sidebar: a chat with waiting messages shows a small tray badge with the count; clicking it, or choosing **Deliver Waiting Messages** from the chat's menu, resets that chat's wake limit and delivers its queue in order.
+- A message still queued after 7 days (`ChatRelayEngine.maxQueuedAge`) is dropped and the drop is logged (`chat.relay`). Nothing else removes a queued message.
+- A queued message is bookkept as accepted: it has its message id, a reply to it is recognized, and it is owed a reply. The automatic acknowledgement only follows once it is actually in the receiver's transcript.
+
 ## Tools
 
 ### `chat_list`
@@ -36,7 +51,7 @@ The same applies to a send that goes to someone other than the message's sender 
 | `archived` | no | `exclude` (default) lists active chats, `only` archived chats, `include` both |
 | `project`  | no | Only chats in this project (name or id; see [Projects](#projects)) |
 
-Returns chats sorted by last activity, newest first. Each entry has `id` (lowercase UUID), `title`, `last_active` (ISO 8601), `is_open` (open in a window or held by a live session), `is_harness_agent`, `archived`, `created_by` (the chat that started it with `chat_create`) when set, and `project` (the project's name) when the chat is in one. The caller's own chat is left out. The result also carries `total_matching` and `truncated`.
+Returns chats sorted by last activity, newest first. Each entry has `id` (lowercase UUID), `title`, `last_active` (ISO 8601), `is_open` (open in a window or held by a live session), `is_harness_agent`, `archived`, `created_by` (the chat that started it with `chat_create`) when set, `project` (the project's name) when the chat is in one, and `waiting_messages` when messages sent to it are queued. The caller's own chat is left out. The result also carries `total_matching` and `truncated`.
 
 ### `chat_send`
 
@@ -47,7 +62,10 @@ Returns chats sorted by last activity, newest first. Each entry has `id` (lowerc
 | `in_reply_to` | no  | Id of a message sent to this chat that is being answered (see [Replies only from the receiver](#replies-only-from-the-receiver)) |
 | `reply_needed` | no | Default `true`. `false`: the receiver is told no reply is needed and no automatic acknowledgement is sent (see [No reply needed](#no-reply-needed)) |
 
-A title matches exactly after trimming, ignoring case. On success the result has `message_id`, `to_chat_id`, `to_title`, `is_reply` (whether it was delivered as the reply to `in_reply_to`), `reply_needed` (whether the receiver was asked to reply), `regarding` (the referenced id, when `in_reply_to` was given but the send was not a reply) and a note on what happens next.
+A title matches exactly after trimming, ignoring case. On success the result has `message_id`, `to_chat_id`, `to_title`, `is_reply` (whether it was delivered as the reply to `in_reply_to`), `reply_needed` (whether the receiver was asked to reply), `regarding` (the referenced id, when `in_reply_to` was given but the send was not a reply), `status` and a note on what happens next.
+
+- `status: "delivered"`: handed to the receiving chat. It starts a turn there now, or when the chat's current turn ends.
+- `status: "queued"`: accepted and waiting in the receiver's queue (see [Queue](#queue)). `queue_position` is its place in line (1 is next) and `queue_reason` is `loop_pause` or `wake_limit`. The note says why in plain words and tells the sender not to send it again and to end its turn; the message arrives in order once the queue moves.
 
 | Situation | Result |
 | --------- | ------ |
@@ -56,7 +74,7 @@ A title matches exactly after trimming, ignoring case. On success the result has
 | Two or more chats match the title | Error listing every match (id, title, last active), nothing sent. Retry with the id |
 | `to` is the caller's own chat | Error, nothing sent |
 | Empty or over-long message | Error, nothing sent |
-| Loop guard (below) | Error, nothing sent |
+| Loop guard reached, or the receiver's wake limit (below) | Accepted, `status: "queued"` |
 
 ### `chat_hold`
 
@@ -105,8 +123,8 @@ Titles resolve the same way as for `chat_send`: exact after trimming, ignoring c
 
 - Agent names match exactly after trimming, ignoring case. A name shared by several agents creates nothing and lists them (id, name); retry with the id. Hidden built-in agents and the Architect can't be named. Native and harness agents both work.
 - The chat is created through `ChatSessionsManager.createNew`, the existing headless creator: an empty chat row (source `.chat`, not archived) saved to the chat store and added to the sidebar list, so `chat_list` and `chat_send` reach it. With `open: true`, `ChatWindowManager.openSessionInNewWindow` then shows it.
-- Without `message` the chat is empty and idle. With one, the message goes through the relay exactly as a `chat_send` from the calling chat: it is labelled with the sender, wakes the new chat (run headless when it is not open), requires a reply, and the loop guard, automatic acknowledgement and `chat_hold` all apply. The reply comes back to the calling chat. A message that is empty or too long is refused before anything is created; one the relay refuses after creation is reported in `message_error`, and the chat stays.
-- The result has `ok`, `chat_id`, `title`, `agent_id`, `agent_name`, `opened`, `project_id` and `project_name` when a project was given, and `message_id` when a message was delivered.
+- Without `message` the chat is empty and idle. With one, the message goes through the relay exactly as a `chat_send` from the calling chat: it is labelled with the sender, wakes the new chat (run headless when it is not open), requires a reply, and the loop guard, the queue, automatic acknowledgement and `chat_hold` all apply. The reply comes back to the calling chat. A message that is empty or too long is refused before anything is created; any other error after creation is reported in `message_error`, and the chat stays.
+- The result has `ok`, `chat_id`, `title`, `agent_id`, `agent_name`, `opened`, `project_id` and `project_name` when a project was given, and `message_id` and `message_status` (`delivered` or `queued`) when a message was given.
 - A chat may start at most 10 chats an hour (`ChatRelayEngine.maxChatsCreatedPerHour`); more are refused with a clear error, before anything (chat or project) is created.
 - Each created chat is recorded with the chat that created it (`createdChats` in `chat-relay.json`), which `chat_list` shows as `created_by`. Nothing is ever deleted; archive with `chat_archive`.
 
@@ -130,9 +148,9 @@ A [project](PROJECTS.md) groups chats that share instructions, knowledge and mem
 
 ## Loop guard
 
-At most 3 automatic exchanges (new messages in either direction) are allowed between the same two chats without a person typing in either of them. After that a new message between the pair is refused with a clear error until someone types in one of the chats.
+At most 3 automatic exchanges (new messages in either direction, counted when handed over) are allowed between the same two chats without a person typing in either of them. After that a new message between the pair is accepted and paused in the receiver's [queue](#queue) until someone types in one of the chats or the owner chooses Deliver Waiting Messages; then the queue drains in order.
 
-Replies are exempt. A `chat_send` whose `in_reply_to` names a message the target sent to the caller (open, answered, acknowledged, held or expired, including one sent with `reply_needed: false`) is never refused by the guard and does not count. A reply never asks for another reply, so answering cannot start a loop. A `chat_send` whose `in_reply_to` names anything else (an unknown id, a message sent to another chat, the caller's own message) counts like a new message and can be refused; if allowed it is delivered as a new message about the referenced one, which needs its own reply.
+Replies are exempt. A `chat_send` whose `in_reply_to` names a message the target sent to the caller (open, answered, acknowledged, held or expired, including one sent with `reply_needed: false`) is never paused by the guard and does not count. A reply never asks for another reply, so answering cannot start a loop. A reply still keeps its place in line: if an earlier message to the same chat is waiting, the reply arrives after it. A `chat_send` whose `in_reply_to` names anything else (an unknown id, a message sent to another chat, the caller's own message) counts like a new message and can be paused; it is delivered as a new message about the referenced one, which needs its own reply.
 
 ## Setting
 
@@ -159,7 +177,9 @@ Harness agents reach the tools through the `osaurus mcp` bridge. With the settin
 | Tools | `Tools/ChatListTool.swift`, `Tools/ChatSendTool.swift`, `Tools/ChatHoldTool.swift`, `Tools/ChatArchiveTool.swift`, `Tools/ChatUnarchiveTool.swift`, `Tools/ChatCreateTool.swift`, `Tools/ChatSetProjectTool.swift` |
 | Tool backend and sender lookup | `Services/ChatRelay/ChatRelayToolBackend.swift` |
 | Address resolution | `Services/ChatRelay/ChatAddressResolver.swift`, `ChatRelayProjectResolver.swift` (projects) |
-| Delivery, replies, holds, acknowledgements, loop guard | `Services/ChatRelay/ChatRelayService.swift`, `ChatRelayEngine.swift` |
+| Delivery, queue, replies, holds, acknowledgements, loop guard | `Services/ChatRelay/ChatRelayService.swift`, `ChatRelayEngine.swift` |
+| Relay state (queue included) | `Models/ChatRelay/ChatRelayState.swift` |
+| Waiting-messages badge and Deliver Waiting Messages | `Views/Chat/ChatSessionSidebar.swift` (`SessionRow`) |
 | Message type and rendering | `Models/ChatRelay/ChatRelayMessage.swift`, `Services/ChatRelay/ChatRelayFormatter.swift` |
 | Setting | `Models/ChatRelay/ChatRelayConfiguration.swift` |
 | Tests | `Tests/ChatRelay/` |

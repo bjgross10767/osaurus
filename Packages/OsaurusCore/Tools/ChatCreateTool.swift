@@ -239,7 +239,7 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
             }
             if let messageRaw {
                 do {
-                    let sent = try backend.send(
+                    let receipt = try backend.send(
                         fromChatId: callerId,
                         fromTitle: backend.title(of: callerId) ?? "Untitled chat",
                         toChatId: chatId,
@@ -247,10 +247,17 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
                         inReplyTo: nil,
                         replyNeeded: true
                     )
-                    result["message_id"] = sent.id.uuidString.lowercased()
-                    result["note"] =
-                        "Created and delivered. A reply will arrive in this chat as a new turn; end your turn "
-                        + "instead of waiting."
+                    result["message_id"] = receipt.message.id.uuidString.lowercased()
+                    let next = "A reply will arrive in this chat as a new turn; end your turn instead of waiting."
+                    if case .queued(let position, let reason) = receipt.delivery {
+                        result["message_status"] = "queued"
+                        result["note"] =
+                            "Created. " + ChatRelayToolResults.queuedNote(position: position, reason: reason) + " "
+                            + next
+                    } else {
+                        result["message_status"] = "delivered"
+                        result["note"] = "Created and delivered. " + next
+                    }
                 } catch {
                     // The chat exists either way; say so rather than invite a
                     // retry that would start a second one.

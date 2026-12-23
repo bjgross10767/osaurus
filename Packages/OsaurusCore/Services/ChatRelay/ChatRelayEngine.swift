@@ -1,6 +1,7 @@
 // Copyright © 2026 osaurus.
 
 import Foundation
+import os
 
 /// How writing a note into a chat without waking it went.
 public enum ChatRelayRecordOutcome: Sendable, Equatable {
@@ -25,17 +26,12 @@ protocol ChatRelayDeliverySink: AnyObject {
     func title(of chatId: UUID) -> String?
 }
 
-/// Why `send` delivered nothing.
+/// Why `send` accepted nothing. Only caller mistakes: a valid message to
+/// another chat is always accepted, delivered now or queued.
 public enum ChatRelaySendError: Error, Equatable, Sendable, LocalizedError {
     case invalidBody(ChatRelayError)
     /// The sender addressed its own chat.
     case isSender
-    /// The two chats have had `limit` automatic exchanges with no
-    /// human-typed turn in either.
-    case loopGuard(limit: Int)
-    /// The receiving chat would not take the message (it has been woken too
-    /// many times in a row by background results).
-    case notDelivered
 
     public var errorDescription: String? {
         switch self {
@@ -45,13 +41,28 @@ public enum ChatRelaySendError: Error, Equatable, Sendable, LocalizedError {
             return "The message is \(count) characters; the limit is \(limit)."
         case .isSender:
             return "A chat can't send a message to itself."
-        case .loopGuard(let limit):
-            return "These two chats have exchanged \(limit) messages with no one typing in either. "
-                + "Nothing was sent; a person has to write in one of them before they can message each other again."
-        case .notDelivered:
-            return "The receiving chat has been woken too many times in a row without a person typing in it. "
-                + "Nothing was sent."
         }
+    }
+}
+
+/// What became of an accepted message.
+public enum ChatRelayDelivery: Equatable, Sendable {
+    /// Handed to the receiving chat: it starts a turn there now, or when the
+    /// chat's current turn ends.
+    case delivered
+    /// Kept in the receiver's queue. `position` 1 is next; `reason` is why
+    /// the queue is waiting.
+    case queued(position: Int, reason: ChatRelayQueueReason)
+}
+
+/// An accepted message and what became of it.
+public struct ChatRelaySendReceipt: Equatable, Sendable {
+    public let message: ChatRelayMessage
+    public let delivery: ChatRelayDelivery
+
+    public init(message: ChatRelayMessage, delivery: ChatRelayDelivery) {
+        self.message = message
+        self.delivery = delivery
     }
 }
 
@@ -94,14 +105,25 @@ public enum ChatRelayCreateError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
-/// The relay's decisions, with no UI: the loop guard, which messages are
-/// owed a reply, and what happens when a chat's turn ends. Every change is
-/// handed to `persist`; deliveries go to the injected sink.
+/// The relay's decisions, with no UI: the loop guard, the per-receiver
+/// queue, which messages are owed a reply, and what happens when a chat's
+/// turn ends. Every change is handed to `persist`; deliveries go to the
+/// injected sink.
+///
+/// Every valid message is accepted. It is handed to its receiver only when
+/// no earlier message for that receiver is still queued, so each chat gets
+/// its messages in the order they were sent, whoever sent them. A message
+/// that can't go yet (the loop guard paused its pair, or the receiver won't
+/// be woken again until a person types there) waits in `state.queued`, and
+/// the queue drains in order when that changes.
 @MainActor
 final class ChatRelayEngine {
+    nonisolated private static let log = Logger(subsystem: "ai.osaurus", category: "chat.relay")
+
     /// Automatic exchanges (waking messages, either direction) allowed
-    /// between two chats with no human-typed turn in either.
-    static let maxAutomaticExchanges = 3
+    /// between two chats with no human-typed turn in either. Past it, new
+    /// messages between them wait in the queue.
+    nonisolated static let maxAutomaticExchanges = 3
     /// Chats one chat may start with `chat_create` per `creationWindow`.
     static let maxChatsCreatedPerHour = 10
     static let creationWindow: TimeInterval = 3600
@@ -110,6 +132,10 @@ final class ChatRelayEngine {
     static let maxAge: TimeInterval = 7 * 24 * 3600
     /// How long `chat_hold` defers the automatic acknowledgement.
     static let holdDuration: TimeInterval = 24 * 3600
+    /// A queued message still waiting after this long is dropped, and logged:
+    /// its receiver has had a week in which no person typed there or
+    /// delivered it.
+    static let maxQueuedAge: TimeInterval = 7 * 24 * 3600
 
     private(set) var state: ChatRelayState
     private let sink: ChatRelayDeliverySink
@@ -130,19 +156,7 @@ final class ChatRelayEngine {
 
     // MARK: - Sending
 
-    /// Validates and delivers a message that wakes `toChatId`. `inReplyTo`
-    /// makes it a reply whenever `fromChatId` is the receiver of that
-    /// message and it goes back to the message's sender, whether the message
-    /// is still waiting, already answered, acknowledged automatically, held
-    /// or past its hold: it settles the message if still open, needs no
-    /// answer, and is exempt from the loop guard. Any other send is a new
-    /// message, owed a reply and counted by the guard; one that names an
-    /// `inReplyTo` it may not answer (another chat's message, a chat a person
-    /// pasted the message into, an unknown id) is delivered as a new message
-    /// about that one, and the named message is left as it was. `replyNeeded` false (a new message
-    /// only): the receiver is told no reply is needed, and gets no automatic
-    /// acknowledgement, but a reply it sends anyway is still a reply.
-    /// Returns the message delivered.
+    /// `submit`, for callers that only need the message.
     @discardableResult
     func send(
         fromChatId: UUID,
@@ -152,6 +166,40 @@ final class ChatRelayEngine {
         inReplyTo: UUID?,
         replyNeeded: Bool = true
     ) throws -> ChatRelayMessage {
+        try submit(
+            fromChatId: fromChatId,
+            fromTitle: fromTitle,
+            toChatId: toChatId,
+            body: body,
+            inReplyTo: inReplyTo,
+            replyNeeded: replyNeeded
+        ).message
+    }
+
+    /// Validates and accepts a message that wakes `toChatId`: it is handed
+    /// over now when nothing is waiting ahead of it, else queued (see the
+    /// type's note). Throws only for an invalid body or a send to the
+    /// sender's own chat. `inReplyTo`
+    /// makes it a reply whenever `fromChatId` is the receiver of that
+    /// message and it goes back to the message's sender, whether the message
+    /// is still waiting, already answered, acknowledged automatically, held
+    /// or past its hold: it settles the message if still open, needs no
+    /// answer, and is never paused by the loop guard. Any other send is a new
+    /// message, owed a reply and counted by the guard; one that names an
+    /// `inReplyTo` it may not answer (another chat's message, a chat a person
+    /// pasted the message into, an unknown id) is a new message about that
+    /// one, and the named message is left as it was. `replyNeeded` false (a
+    /// new message only): the receiver is told no reply is needed, and gets
+    /// no automatic acknowledgement, but a reply it sends anyway is still a
+    /// reply.
+    func submit(
+        fromChatId: UUID,
+        fromTitle: String,
+        toChatId: UUID,
+        body: String,
+        inReplyTo: UUID?,
+        replyNeeded: Bool = true
+    ) throws -> ChatRelaySendReceipt {
         let validated: String
         do {
             validated = try ChatRelayFormatter.validatedBody(body)
@@ -159,15 +207,10 @@ final class ChatRelayEngine {
             throw ChatRelaySendError.invalidBody(error)
         }
         guard fromChatId != toChatId else { throw ChatRelaySendError.isSender }
-        let key = ChatRelayState.pairKey(fromChatId, toChatId)
-        let count = state.exchangeCounts[key] ?? 0
         // A reply never asks for another, so answering what is owed can't
         // start a loop.
         let answered = inReplyTo.flatMap { route(of: $0) }.flatMap {
             $0.toChatId == fromChatId && $0.fromChatId == toChatId ? $0 : nil
-        }
-        guard answered != nil || count < Self.maxAutomaticExchanges else {
-            throw ChatRelaySendError.loopGuard(limit: Self.maxAutomaticExchanges)
         }
         let regarding = answered == nil ? inReplyTo : nil
         let message = ChatRelayMessage(
@@ -184,13 +227,11 @@ final class ChatRelayEngine {
         let regardsReceiversMessage =
             regarding.flatMap { route(of: $0) }.map { $0.fromChatId == toChatId } ?? false
         let text = ChatRelayFormatter.render(message, regardsReceiversMessage: regardsReceiversMessage)
-        guard sink.wake(chatId: toChatId, text: text) else {
-            throw ChatRelaySendError.notDelivered
-        }
+        // Accepted: the bookkeeping is done now, whether it goes now or
+        // later. A pending reply is only acknowledged once it is in the
+        // receiver's transcript (`turnEnded`), so a queued one is safe.
         if let answered {
             state.pendingReplies.removeAll { $0.id == answered.messageId }
-        } else {
-            state.exchangeCounts[key] = count + 1
         }
         if message.acceptsReply {
             state.pendingReplies.append(message)
@@ -203,8 +244,91 @@ final class ChatRelayEngine {
                 )
             )
         }
+        state.queued.append(ChatRelayQueuedMessage(message: message, text: text, queuedAt: message.createdAt))
+        drainQueue(for: toChatId)
         persist(state)
-        return message
+        return ChatRelaySendReceipt(message: message, delivery: delivery(of: message.id, to: toChatId))
+    }
+
+    // MARK: - Queue
+
+    /// Where `messageId` stands: delivered once it left the queue.
+    private func delivery(of messageId: UUID, to receiver: UUID) -> ChatRelayDelivery {
+        let line = state.queued.filter { $0.message.toChatId == receiver }
+        guard let index = line.firstIndex(where: { $0.message.id == messageId }) else { return .delivered }
+        return .queued(position: index + 1, reason: line.first?.reason ?? .wakeLimit)
+    }
+
+    /// Messages waiting for `chatId`, oldest first.
+    func queuedMessages(for chatId: UUID) -> [ChatRelayQueuedMessage] {
+        state.queued.filter { $0.message.toChatId == chatId }
+    }
+
+    /// Waiting messages per receiving chat.
+    var waitingCounts: [UUID: Int] {
+        state.queued.reduce(into: [:]) { $0[$1.message.toChatId, default: 0] += 1 }
+    }
+
+    /// Hands `receiver`'s queued messages over in order until one can't go:
+    /// a new message whose pair is at the loop guard's limit (unless a
+    /// person released it), or one the receiver won't be woken for. The
+    /// first that can't go records why, and everything behind it waits.
+    /// Returns whether anything changed; the caller persists.
+    @discardableResult
+    private func drainQueue(for receiver: UUID) -> Bool {
+        var changed = false
+        while let index = state.queued.firstIndex(where: { $0.message.toChatId == receiver }) {
+            let item = state.queued[index]
+            let message = item.message
+            let key = ChatRelayState.pairKey(message.fromChatId, receiver)
+            let count = state.exchangeCounts[key] ?? 0
+            let counted = message.inReplyTo == nil && !item.released
+            if counted, count >= Self.maxAutomaticExchanges {
+                changed = setReason(.loopPause, at: index) || changed
+                break
+            }
+            guard sink.wake(chatId: receiver, text: item.text) else {
+                changed = setReason(.wakeLimit, at: index) || changed
+                break
+            }
+            state.queued.remove(at: index)
+            if counted { state.exchangeCounts[key] = count + 1 }
+            changed = true
+        }
+        return changed
+    }
+
+    private func setReason(_ reason: ChatRelayQueueReason, at index: Int) -> Bool {
+        guard state.queued[index].reason != reason else { return false }
+        state.queued[index].reason = reason
+        return true
+    }
+
+    /// Tries every receiver's queue again, oldest receiver first. Called at
+    /// turn ends, after a human turn, on a timer while anything waits, and
+    /// at launch.
+    func drainQueues() {
+        var receivers: [UUID] = []
+        for item in state.queued where !receivers.contains(item.message.toChatId) {
+            receivers.append(item.message.toChatId)
+        }
+        var changed = false
+        for receiver in receivers {
+            changed = drainQueue(for: receiver) || changed
+        }
+        if changed { persist(state) }
+    }
+
+    /// The owner chose Deliver Waiting Messages for `chatId`: every message
+    /// waiting for it is released from the loop guard's pause and the queue
+    /// drains in order. (The service resets the receiver's wake limit first.)
+    func deliverWaiting(to chatId: UUID) {
+        guard state.queued.contains(where: { $0.message.toChatId == chatId }) else { return }
+        for index in state.queued.indices where state.queued[index].message.toChatId == chatId {
+            state.queued[index].released = true
+        }
+        drainQueue(for: chatId)
+        persist(state)
     }
 
     /// Who sent the new message `id` to whom, while the relay remembers it.
@@ -313,23 +437,35 @@ final class ChatRelayEngine {
 
     // MARK: - Turns
 
-    /// A person typed in `chatId`: every pair it is part of starts over.
+    /// A person typed in `chatId`: every pair it is part of starts over, the
+    /// messages waiting between it and any other chat are released from the
+    /// loop guard's pause, and every queue is tried again (the service has
+    /// already reset this chat's wake limit).
     func noteHumanTurn(chatId: UUID) {
         let id = chatId.uuidString.lowercased()
-        let before = state.exchangeCounts.count
+        let before = state
         state.exchangeCounts = state.exchangeCounts.filter { key, _ in
             !key.split(separator: "|").contains { $0 == id }
         }
-        if state.exchangeCounts.count != before { persist(state) }
+        for index in state.queued.indices {
+            let message = state.queued[index].message
+            if message.fromChatId == chatId || message.toChatId == chatId {
+                state.queued[index].released = true
+            }
+        }
+        drainQueues()
+        if state != before { persist(state) }
     }
 
     /// `chatId` finished a turn. Each message it was sent, that is in its
     /// transcript (`delivered`), that needs a reply, and that it did not
     /// answer and did not hold, gets an automatic acknowledgement back to its
     /// sender, recorded without waking it. A message that needs no reply
-    /// stays open for one until it is answered or pruned. Notes waiting for this chat to be idle are written now, and
-    /// expired holds (any chat) are settled.
+    /// stays open for one until it is answered or pruned. Notes waiting for
+    /// this chat to be idle are written now, expired holds (any chat) are
+    /// settled, and queued messages (any chat) are tried again.
     func turnEnded(chatId: UUID, delivered: (ChatRelayMessage) -> Bool) {
+        defer { drainQueues() }
         expireHolds()
         var changed = flushNotes(for: chatId)
         let unanswered = state.pendingReplies.filter {
@@ -378,13 +514,25 @@ final class ChatRelayEngine {
         return changed
     }
 
-    /// Drops unheld pending replies, notes and routes older than `maxAge`.
+    /// Drops unheld pending replies, notes and routes older than `maxAge`,
+    /// and logs and drops queued messages older than `maxQueuedAge`.
     func prune() {
         let cutoff = now().addingTimeInterval(-Self.maxAge)
         let before = state
         state.pendingReplies.removeAll { $0.hold == nil && $0.createdAt < cutoff }
         state.unrecordedNotes.removeAll { $0.createdAt < cutoff }
         state.routes.removeAll { $0.createdAt < cutoff }
+        let queueCutoff = now().addingTimeInterval(-Self.maxQueuedAge)
+        for item in state.queued where item.queuedAt < queueCutoff {
+            Self.log.notice(
+                """
+                dropped queued message \(item.message.id, privacy: .public) from \
+                \(item.message.fromChatId, privacy: .public) to \(item.message.toChatId, privacy: .public): \
+                still waiting after 7 days
+                """
+            )
+        }
+        state.queued.removeAll { $0.queuedAt < queueCutoff }
         if state != before { persist(state) }
     }
 }
