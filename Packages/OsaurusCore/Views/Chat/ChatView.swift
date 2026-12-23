@@ -2909,7 +2909,7 @@ final class ChatSession: ObservableObject {
     /// XML-entity-escaped so that a hostile document cannot forge a closing
     /// `</attached_document>` tag or inject bracketed pseudo-tool markers that
     /// would otherwise reach the model as control text.
-    static func buildUserMessageText(content: String, attachments: [Attachment]) -> String {
+    nonisolated static func buildUserMessageText(content: String, attachments: [Attachment]) -> String {
         let docs = attachments.filter(\.isDocument)
         guard !docs.isEmpty else { return content }
 
@@ -3103,13 +3103,13 @@ final class ChatSession: ObservableObject {
         xmlEscape(normalizedAttachmentName(raw))
     }
 
-    private static func normalizedAttachmentName(_ raw: String) -> String {
+    private nonisolated static func normalizedAttachmentName(_ raw: String) -> String {
         let basename = (raw as NSString).lastPathComponent
         let trimmed = basename.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "attachment" : trimmed
     }
 
-    private static func attachedDocumentAttributes(for attachment: Attachment, rawName: String) -> String {
+    private nonisolated static func attachedDocumentAttributes(for attachment: Attachment, rawName: String) -> String {
         var attributes: [(name: String, value: String)] = [
             ("name", normalizedAttachmentName(rawName))
         ]
@@ -3124,7 +3124,7 @@ final class ChatSession: ObservableObject {
             .joined(separator: " ")
     }
 
-    private static func xmlEscape(_ s: String) -> String {
+    private nonisolated static func xmlEscape(_ s: String) -> String {
         s
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")

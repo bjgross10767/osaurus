@@ -284,7 +284,8 @@ enum DispatchSessionContinuation {
         prompt: String,
         agentId: UUID,
         sessionId: UUID,
-        externalSurface: Bool
+        externalSurface: Bool,
+        attachments: [Attachment] = []
     ) -> DispatchRequest {
         var request = DispatchRequest(
             prompt: prompt,
@@ -295,6 +296,7 @@ enum DispatchSessionContinuation {
             continueSessionId: sessionId
         )
         request.continuesWithUserTurn = true
+        request.attachments = attachments
         return request
     }
 }

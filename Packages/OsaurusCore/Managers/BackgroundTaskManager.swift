@@ -1415,7 +1415,8 @@ public final class BackgroundTaskManager: ObservableObject {
                                                             context.chatSession.nextSendAuthor = request.author
                                                             if let startFailure = await context.start(
                                                                 prompt: request.prompt, taskIntent: request.taskIntent,
-                                                                generationOverrides: request.generationOverrides)
+                                                                generationOverrides: request.generationOverrides,
+                                                                attachments: request.attachments)
                                                             {
                                                                 // A rejected start never flips isStreaming. Complete this
                                                                 // registered task explicitly rather than waiting forever
@@ -1474,7 +1475,8 @@ public final class BackgroundTaskManager: ObservableObject {
                 hostContinuation: request.taskIntent == .hostContinuation,
                 bringsHostText: !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                 bringsUserTurn: request.continuesWithUserTurn && request.taskIntent != .hostContinuation
-                    && !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && (!request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || !request.attachments.isEmpty)
             )
         }
         guard request.reattachSession,

@@ -201,6 +201,9 @@ public struct DispatchRequest: Sendable {
     /// end on a user turn. Set by `/agents/{id}/dispatch` with
     /// `osaurus_session_id` only (docs/MOBILE_PROTOCOL.md, dispatch).
     var continuesWithUserTurn = false
+    /// Files sent with `prompt`, on the same user turn. Set by
+    /// `/agents/{id}/dispatch` with `osaurus_attachments` only.
+    var attachments: [Attachment] = []
     /// Set by `SyncHostRunner`: the run's tool approvals go to this sync
     /// conversation. Bound as `ChatExecutionContext.syncReviewerScope`.
     let syncReviewerScope: String?

@@ -140,7 +140,11 @@ enum MultiPartyTranscript {
         guard multiParty, turn.role == .user, let author = turn.author else { return message }
         return ChatMessage(
             role: message.role,
-            content: (turn.injectedContextPrefix ?? "") + labelled(turn.content, author: author),
+            content: (turn.injectedContextPrefix ?? "")
+                + labelled(
+                    ChatSession.buildUserMessageText(content: turn.content, attachments: turn.attachments),
+                    author: author
+                ),
             tool_calls: message.tool_calls,
             tool_call_id: message.tool_call_id
         )

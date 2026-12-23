@@ -4757,7 +4757,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         else { return request }
 
         var enriched = request
-        let query = request.messages.last(where: { $0.role == "user" })?.content ?? ""
+        let asked = request.messages.last(where: { $0.role == "user" })
+        let query = asked?.sentTurn?.text ?? asked?.content ?? ""
         await PluginManager.shared.ensurePromptCatalogReady()
         let composed = await SystemPromptComposer.composeChatContext(
             agentId: agentUUID,
@@ -5352,9 +5353,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// with, and `/agents/{id}/workflows/…` runs them (`HostedWorkflowHost`).
     /// `dispatch_continue`: `POST /agents/{id}/dispatch` takes `osaurus_session_id` and sends the
     /// prompt into that chat (`DispatchSessionContinuation`).
+    /// `run_attachments`, `dispatch_attachments`: those routes take
+    /// `osaurus_attachments` from the owner (`RequestAttachments`).
     static let connectFeatures = [
         "session_create", "host_history", "conversation_events", "caller_v2", "context_usage", "voice_call_context",
-        HostedWorkflowHost.feature, "dispatch_continue",
+        HostedWorkflowHost.feature, "dispatch_continue", "run_attachments", "dispatch_attachments",
     ]
 
     /// The Action Bar a client shows for `agent`: its own, else for the
@@ -8636,12 +8639,16 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// an authenticated remote (Secure Channel, agent-scoped), the run also
     /// gets host file tools (`file_read`/`file_write`/`file_edit`) confined to
     /// that folder.
+    ///
+    /// `ready` is the same request coming back once its
+    /// `osaurus_attachments` have been read (`readRunAttachments`).
     private func handleAgentRunEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
         path: String,
         startTime: Date,
-        userAgent: String?
+        userAgent: String?,
+        ready: AgentRunWithAttachments? = nil
     ) {
         // Hard-require end-to-end encryption for remote agent runs: a
         // non-loopback plaintext request (including relay-origin traffic)
@@ -8657,8 +8664,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         }
 
         let data: Data
-        let requestBodyString: String?
-        if let body = stateRef.value.requestBodyBuffer {
+        var requestBodyString: String?
+        if let ready {
+            data = Data()
+            requestBodyString = ready.loggedBody
+        } else if let body = stateRef.value.requestBodyBuffer {
             var bodyCopy = body
             let bytes = bodyCopy.readBytes(length: bodyCopy.readableBytes) ?? []
             data = Data(bytes)
@@ -8673,8 +8683,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         // server-side. The shared `ChatCompletionRequest` decoder requires
         // `model`, so inject an empty value when the caller omitted it; the
         // resolver below maps empty/"default" → the agent's effective model.
-        let runDecodeData = Self.injectingEmptyModelIfMissing(data)
-        guard var decodedReq = try? JSONDecoder().decode(ChatCompletionRequest.self, from: runDecodeData) else {
+        guard
+            var decodedReq = ready?.request
+                ?? (try? JSONDecoder().decode(
+                    ChatCompletionRequest.self,
+                    from: Self.injectingEmptyModelIfMissing(data)
+                ))
+        else {
             sendResponse(
                 context: context,
                 version: head.version,
@@ -8693,10 +8708,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             )
             return
         }
+        let rawAttachments = decodedReq.osaurus_attachments
+        decodedReq.osaurus_attachments = nil
+        if rawAttachments != nil { requestBodyString = RequestAttachments.loggedBody(data) }
         // Host-history mode: this Mac's transcript is the conversation, so
         // the caller contributes its system messages and one new user
         // message only (docs/MOBILE_PROTOCOL.md §21.3).
-        if decodedReq.osaurus_history == "host", decodedReq.session_id?.isEmpty == false {
+        if ready == nil, decodedReq.osaurus_history == "host", decodedReq.session_id?.isEmpty == false {
             guard let trimmed = MultiPartyTranscript.hostModeMessages(decodedReq.messages) else {
                 let message = "In host-history mode the last message must be the caller's user message."
                 sendResponse(
@@ -8843,6 +8861,21 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 responseStatus: Int(refusal.status.code),
                 startTime: startTime,
                 errorMessage: refusal.message
+            )
+            return
+        }
+
+        if let rawAttachments {
+            readRunAttachments(
+                rawAttachments,
+                request: req,
+                agentId: agentId,
+                loggedBody: requestBodyString,
+                head: head,
+                context: context,
+                path: path,
+                startTime: startTime,
+                userAgent: userAgent
             )
             return
         }
@@ -9309,6 +9342,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 modelOverride: model
             )
             var messages = enrichedReq.messages
+            // Enrichment rebuilds the user message; the turn a chat saves for
+            // it goes back on.
+            if let sentTurn = req.messages.last(where: { $0.role == "user" })?.sentTurn,
+                let index = messages.lastIndex(where: { $0.role == "user" })
+            {
+                messages[index].sentTurn = sentTurn
+            }
             // Osaurus Connect: continuing one of the Mac's own chats. Its
             // stored turns become the context, and the turns this run adds
             // are appended back to it below (docs/MOBILE_PROTOCOL.md §14.5).
@@ -9338,7 +9378,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             // request messages and everything the loop appends).
             let persistFrom = SendableInt(0)
             if let continuedSessionId {
-                let history = await RemoteSessionContinuation.history(for: continuedSessionId)
+                let pickerItems = await ModelPickerItemCache.shared.currentItems()
+                let history = await RemoteSessionContinuation.history(
+                    for: continuedSessionId,
+                    supportsImages: ChatSession.modelSupportsImages(modelId: model, pickerItems: pickerItems)
+                )
                 // Keep the composed system prompt first, then the stored
                 // conversation, then this request's new messages.
                 let systemCount = messages.prefix(while: { $0.role == "system" }).count
@@ -10689,6 +10733,137 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         )
     }
 
+    /// A `/run` request whose `osaurus_attachments` are on its messages.
+    private struct AgentRunWithAttachments {
+        let request: ChatCompletionRequest
+        let loggedBody: String?
+    }
+
+    /// Reads a run's `osaurus_attachments` before the stream opens, so a
+    /// refusal is a plain HTTP status, then hands the request back to
+    /// `handleAgentRunEndpoint` with the files on its last user message.
+    private func readRunAttachments(
+        _ raw: JSONValue,
+        request: ChatCompletionRequest,
+        agentId: UUID,
+        loggedBody: String?,
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        let cors = stateRef.value.corsHeaders
+        guard callerMayReadChatContent(context) else {
+            sendAttachmentRefusal(
+                .ownerOnly,
+                requestBody: loggedBody,
+                cors: cors,
+                head: head,
+                context: context,
+                path: path,
+                startTime: startTime,
+                userAgent: userAgent
+            )
+            return
+        }
+        let loop = context.eventLoop
+        let ctx = NIOLoopBound(context, eventLoop: loop)
+        let hop = Self.makeHop(channel: context.channel, loop: loop)
+        _ = runRequestTask(priority: .userInitiated) {
+            do {
+                let items = try RequestAttachments.check(raw.anyValue)
+                let attachments = try await RequestAttachments.attachments(from: items)
+                if attachments.hasImages, let model = await Self.modelWithoutVision(for: request, agentId: agentId) {
+                    throw RequestAttachments.Refusal.noVision(model: model)
+                }
+                var run = request
+                if !attachments.isEmpty {
+                    guard let messages = RequestAttachments.adding(attachments, to: request.messages) else {
+                        throw RequestAttachments.Refusal.invalid("Attachments need a user message to go with.")
+                    }
+                    run.messages = messages
+                }
+                let ready = AgentRunWithAttachments(request: run, loggedBody: loggedBody)
+                hop {
+                    self.handleAgentRunEndpoint(
+                        head: head,
+                        context: ctx.value,
+                        path: path,
+                        startTime: startTime,
+                        userAgent: userAgent,
+                        ready: ready
+                    )
+                }
+            } catch {
+                let refusal = error as? RequestAttachments.Refusal ?? .invalid("The attachments can't be read.")
+                hop {
+                    self.sendAttachmentRefusal(
+                        refusal,
+                        requestBody: loggedBody,
+                        cors: cors,
+                        head: head,
+                        context: ctx.value,
+                        path: path,
+                        startTime: startTime,
+                        userAgent: userAgent
+                    )
+                }
+            }
+        }
+    }
+
+    /// The model an owner's run will use, when it can't read pictures (the
+    /// composer's own check). Nil when it can, and when the run is refused
+    /// for another reason anyway (a harness agent, no model).
+    private static func modelWithoutVision(for request: ChatCompletionRequest, agentId: UUID) async -> String? {
+        let named = request.model.isEmpty || request.model == "default" ? nil : request.model
+        let (isHarness, configured) = await MainActor.run {
+            let manager = AgentManager.shared
+            return (
+                manager.effectiveHarness(for: agentId) != nil,
+                manager.lockedModel(for: agentId) ?? named ?? manager.effectiveModel(for: agentId)
+            )
+        }
+        guard !isHarness else { return nil }
+        var model = configured
+        if model == nil {
+            model = await ModelRuntime.shared.cachedModelSummaries().first(where: { $0.isCurrent })?.name
+        }
+        guard let model, !model.isEmpty else { return nil }
+        let pickerItems = await ModelPickerItemCache.shared.currentItems()
+        return ChatSession.modelSupportsImages(modelId: model, pickerItems: pickerItems) ? nil : model
+    }
+
+    private func sendAttachmentRefusal(
+        _ refusal: RequestAttachments.Refusal,
+        requestBody: String?,
+        cors: [(String, String)],
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        sendResponse(
+            context: context,
+            version: head.version,
+            status: refusal.status,
+            headers: [("Content-Type", "application/json; charset=utf-8")] + cors,
+            body: refusal.bodyJSON
+        )
+        logRequest(
+            method: "POST",
+            path: path,
+            userAgent: userAgent,
+            requestBody: requestBody,
+            responseBody: refusal.bodyJSON,
+            responseStatus: Int(refusal.status.code),
+            startTime: startTime,
+            errorMessage: refusal.message
+        )
+    }
+
     // MARK: - Dispatch & Task Endpoints
 
     nonisolated static func shouldBindExternalSurfaceForDispatch(isLoopback: Bool) -> Bool {
@@ -10730,7 +10905,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             var bodyCopy = body
             let bytes = bodyCopy.readBytes(length: bodyCopy.readableBytes) ?? []
             data = Data(bytes)
-            requestBodyString = String(decoding: data, as: UTF8.self)
+            requestBodyString = RequestAttachments.loggedBody(data)
         } else {
             data = Data()
             requestBodyString = nil
@@ -10766,6 +10941,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let authedKeyNonce: String? = isLoopback ? nil : inboundConnectionInfo()?.accessKeyId
         // The gate `/agents/{id}/run` applies to `osaurus_session_id`.
         let ownerCaller = callerOwnsThisMac(context)
+        let mayAttach = callerMayReadChatContent(context)
 
         runRequestTask(priority: .userInitiated) {
             // Workspace-minted keys are refused here: a detached dispatch has
@@ -10904,9 +11080,34 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 return
             }
 
+            // The owner's pictures and documents. One that can't be taken
+            // refuses the dispatch with its reason; nothing is sent.
+            let attachments: [Attachment]
+            do {
+                let raw = json[RequestAttachments.field]
+                if let raw, !(raw is NSNull), !mayAttach { throw RequestAttachments.Refusal.ownerOnly }
+                attachments = try await RequestAttachments.attachments(from: RequestAttachments.check(raw))
+            } catch {
+                let refusal = error as? RequestAttachments.Refusal ?? .invalid("The attachments can't be read.")
+                hop {
+                    self.sendAttachmentRefusal(
+                        refusal,
+                        requestBody: requestBodyString,
+                        cors: cors,
+                        head: head,
+                        context: ctx.value,
+                        path: path,
+                        startTime: logStartTime,
+                        userAgent: logUserAgent
+                    )
+                }
+                return
+            }
+
             // Empty/whitespace prompts make `ChatSession.send` no-op, leaving
             // the dispatched task hanging in `.running` until the watchdog.
-            guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            // With files the message can be empty, as in the Mac's composer.
+            guard !attachments.isEmpty || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 hop {
                     var headers = [("Content-Type", "application/json; charset=utf-8")]
                     headers.append(contentsOf: cors)
@@ -10988,11 +11189,12 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                         prompt: prompt,
                         agentId: agentId,
                         sessionId: continuedSessionId,
-                        externalSurface: Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback)
+                        externalSurface: Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback),
+                        attachments: attachments
                     )
                 }
             } else {
-                request = DispatchRequest(
+                var fresh = DispatchRequest(
                     id: requestId,
                     prompt: prompt,
                     agentId: agentId,
@@ -11002,6 +11204,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     externalSessionKey: externalSessionKey,
                     externalSurface: Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback)
                 )
+                fresh.attachments = attachments
+                request = fresh
             }
 
             let handle: DispatchHandle?

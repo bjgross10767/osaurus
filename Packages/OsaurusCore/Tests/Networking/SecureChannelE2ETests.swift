@@ -364,6 +364,68 @@ struct SecureChannelE2ETests {
         #expect(String(decoding: data, as: UTF8.self).contains("secure_channel_required"))
     }
 
+    // MARK: - Attachments (`osaurus_attachments`)
+
+    /// A remote owner may send files inside the Secure Channel (the list is
+    /// read and its own fault named); an agent-scoped key gets 403.
+    @Test func secureAttachments_ownerIsRead_scopedKeyIsRefused() async throws {
+        let scopedKey = try TokenBuilder.build(privateKey: agentKey, iss: agentAddress, aud: agentAddress)
+        let validator = APIKeyValidator.forAlice(agentAddress: agentAddress, extraWhitelist: [agentAddress])
+        try await ChatHistoryTestStorage.run {
+            let agent = try addAddressedAgent(name: "Attachments gate", index: 0, address: agentAddress)
+            let server = try await startSecureTestServer(trustLoopback: true, validator: validator)
+
+            func call(_ route: String, _ body: String, key: String) async throws -> (status: Int, text: String) {
+                let session = try establishSession()
+                let inner = SecureChannel.InnerRequest(
+                    method: "POST",
+                    path: "/agents/\(agent.id.uuidString)/\(route)",
+                    authorization: "Bearer \(key)",
+                    accept: "application/json",
+                    contentType: "application/json",
+                    body: Data(body.utf8).base64urlEncoded
+                )
+                let (sealed, requestSeq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
+                var request = try secureCallRequest(server: server, call: sealed)
+                request.setValue("1", forHTTPHeaderField: HTTPHandler.relayOriginHeaderName)
+                let (data, _) = try await URLSession.shared.data(for: request)
+                let response = try SecureChannelClient.openBufferedResponse(
+                    data,
+                    opener: session.makeResponseOpener(requestSeq: requestSeq)
+                )
+                let bytes = response.body.flatMap { Data(base64urlEncoded: $0) } ?? Data()
+                return (response.status, String(decoding: bytes, as: UTF8.self))
+            }
+
+            let item = #"[{"type":"document","filename":"a.txt","mime":"application/pdf","data":"aGk="}]"#
+            let bodies = [
+                ("run", #"{"messages":[{"role":"user","content":"hi"}],"osaurus_attachments":\#(item)}"#),
+                ("dispatch", #"{"prompt":"hi","osaurus_attachments":\#(item)}"#),
+            ]
+            var answers: [(route: String, owner: (status: Int, text: String), scoped: (status: Int, text: String))] = []
+            var failure: Error?
+            do {
+                for (route, body) in bodies {
+                    answers.append(
+                        (
+                            route, try await call(route, body, key: TestAuth.bearerToken),
+                            try await call(route, body, key: scopedKey)
+                        )
+                    )
+                }
+            } catch {
+                failure = error
+            }
+            _ = await AgentManager.shared.delete(id: agent.id)
+            await server.shutdown()
+            if let failure { throw failure }
+            for (route, owner, scoped) in answers {
+                #expect(owner.status == 415 && owner.text.contains("unsupported_attachment"), "\(route): \(owner.text)")
+                #expect(scoped.status == 403 && scoped.text.contains("owner_only"), "\(route): \(scoped.text)")
+            }
+        }
+    }
+
     // MARK: - Dispatch Continuing A Chat (`osaurus_session_id`)
 
     /// A paired peer's agent-scoped key may dispatch to its agent, but only
