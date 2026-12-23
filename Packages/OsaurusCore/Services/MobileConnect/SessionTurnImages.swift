@@ -111,8 +111,8 @@ enum SessionTurnImages {
         guard SharedArtifact.sanitizeArtifactFilename(contextId) == contextId,
             SharedArtifact.sanitizeArtifactFilename(filename) == filename
         else { return nil }
-        let url = OsaurusPaths.contextArtifactsDir(contextId: contextId).appendingPathComponent(filename)
-        return existingFile(url, under: OsaurusPaths.artifactsDir())
+        let folder = OsaurusPaths.contextArtifactsDir(contextId: contextId)
+        return existingFile(folder.appendingPathComponent(filename), under: folder)
     }
 
     /// `url` with symlinks resolved, when it is an existing regular file

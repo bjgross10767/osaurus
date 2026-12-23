@@ -1139,7 +1139,9 @@ applies and nothing is sent to the model. Fields without a value (`icon`,
 
 `PUT {"model":"<id>","option":"<option id or thinking>","value":"high" | true | null}`
 stores one choice (`null` resets it) and answers with the same body as
-`POST`. `404 unknown_option`, `400 invalid_value`.
+`POST`. `404 unknown_option`, `400 invalid_value`, and `404 model_not_found`
+for an id that is not a 12.1 row. A `PUT` from another machine needs the
+Secure Channel, as do `PUT /models/favorites` and every owner write.
 
 A local bundle with a native MTP head also gets a last `nativeMTPDepth`
 option (`off` / `auto`, meaning Off (AR) / On (Adaptive)). Default resolution is bundle-aware: a usable Flash-Next native head enables Adaptive; a compatible bundled Qwen27B DFlash2 drafter enables DFlash2. Explicit Off takes precedence. Capability discovery must not require loading weights.
@@ -1150,7 +1152,9 @@ per-model choice; setting it writes that setting, `null` meaning `off`.
 
 `{"key":"<favorite_key from 12.1>","favorite":true}` adds the model to the
 Mac's favourites (`false` removes it), as the heart on a picker row does, and
-answers with the whole list: `{"favorites":["…"]}`.
+answers with the whole list: `{"favorites":["…"]}`. A key no picker row shows
+is `400 unknown_favorite_key`, though a stored one may still be removed; a
+key over 512 characters is `400 invalid_request`.
 
 ### 12.5 Image models
 
@@ -1472,9 +1476,14 @@ nothing twice. An existing chat is never replaced.
 - An older phone chat (a hosted row the Mac shows read-only) becomes an
   ordinary chat the first time the phone continues it, unless a Mac tab
   or window holds it then; the next run tries again.
-- While a dispatch is replying in the chat (the dispatch route below, a
-  schedule), a run that names it ends at once with an in-band error that
-  starts `session_busy:`; retry when that reply ends.
+- A run that names a chat refuses up front, with the dispatch route's codes
+  below: `400 invalid_request` (not a UUID) before the stream opens;
+  `session_not_found` (unless the paired phone's `osaurus_create_session`
+  starts it), `session_agent_mismatch`, and `session_busy` while a dispatch is
+  replying in it, as an in-band error event whose `code` is that value and
+  whose message starts with it. Retry a busy chat when that reply ends.
+  A caller that isn't the owner has its `osaurus_session_id` ignored, as
+  before: no refusal and no chat.
 
 **Continuing a chat through `POST /agents/{id}/dispatch`.** A coder agent
 (a Claude Code harness chat) refuses `/run`, so its chats are continued
@@ -1488,7 +1497,8 @@ through the dispatch route instead. The body takes an optional
 The prompt becomes that chat's next user turn, an ordinary one as if typed
 at the Mac, and the chat's agent answers it in the chat (in its open Mac
 window when there is one). The response is the usual
-`202 {"id", "status": "running", "poll_url"}`, and `id` is the chat's own id,
+`202 {"id", "status": "running", "poll_url", "osaurus_session_id"}`, and `id` (repeated as
+`osaurus_session_id`) is the chat's own id,
 so `GET /v1/tasks/{id}` follows the reply and a client that compares it to
 the chat it sent into reloads that same chat. `title`, `session_id` and
 `external_session_key` are ignored when `osaurus_session_id` is present.
@@ -1605,10 +1615,12 @@ result names it (`context_id`, `filename` in the marker's metadata), so a
 client can show an image while the run is still going, before the chat is
 saved, or open a page or document shared by path. `Content-Type` follows
 the file's extension. Only files in `~/.osaurus/artifacts/` are served:
-`404 artifact_not_found` for a file outside it, a missing one, a directory,
+`404 artifact_not_found` for a file outside the chat's own folder there, a missing one, a directory,
 or a name `share_artifact` would not have written. `413 artifact_too_large` for a file over 100 MB:
-the body goes out whole. Owner-only, and over the Secure Channel only (426 otherwise),
-though it is a read.
+the body goes out whole, always as a download (`Content-Disposition:
+attachment`, `X-Content-Type-Options: nosniff`). Owner-only (`403
+owner_only` otherwise); from another machine over the Secure Channel only
+(426 otherwise), though it is a read.
 
 ### 14.13 `GET /sessions/{id}/context?agent_id=…&model=…`
 

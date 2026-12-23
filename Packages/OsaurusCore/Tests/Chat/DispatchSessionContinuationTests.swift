@@ -371,7 +371,7 @@ struct DispatchSessionContinuationTests {
             #expect(refusal == .busy)
             #expect(refusal?.code == "session_busy")
             #expect(RemoteSessionContinuation.isDispatchReplying(chat.id, manager: manager))
-            #expect(RemoteSessionContinuation.dispatchReplyingMessage.hasPrefix("session_busy:"))
+            #expect(DispatchSessionContinuation.streamErrorMessage(.busy).hasPrefix("session_busy:"))
             // M4: a dispatcher nil for this chat is reported as busy, its
             // real reason.
             #expect(

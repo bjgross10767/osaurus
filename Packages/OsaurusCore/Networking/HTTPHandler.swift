@@ -1310,6 +1310,15 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     startTime: startTime,
                     userAgent: userAgent
                 )
+            } else if let route = ModelsAPIRoute(method: head.method, path: path) {
+                handleModelsAPIRoute(
+                    route,
+                    head: head,
+                    context: context,
+                    path: path,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
             } else if head.method == .GET, path == "/agents" {
                 handleListAgents(head: head, context: context, startTime: startTime, userAgent: userAgent)
             } else if path.hasPrefix("/agents/"), Self.isHostedWorkflowPath(path),
@@ -5541,6 +5550,153 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let keyNonce: String?
     }
 
+    /// The `ModelsAPI` routes (`/models/picker`, `/models/options`,
+    /// `/models/favorites`, `/agents/{id}/coder-model`,
+    /// `/agents/{id}/coder-skills`, `/artifacts/…`): the caller rule the
+    /// route names, then its answer. Writes take the owner-channel rule of
+    /// every owner route that changes something; a shared file is sent only
+    /// over the Secure Channel to a remote caller, as before #3851.
+    private func handleModelsAPIRoute(
+        _ route: ModelsAPIRoute,
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        let method = head.method.rawValue
+        let cors = stateRef.value.corsHeaders
+        let sendJSON: @Sendable (ChannelHandlerContext, HTTPResponseStatus, String) -> Void = { context, status, body in
+            self.sendResponse(
+                context: context,
+                version: head.version,
+                status: status,
+                headers: [("Content-Type", "application/json; charset=utf-8")] + cors,
+                body: body
+            )
+            self.logRequest(
+                method: method,
+                path: path,
+                userAgent: userAgent,
+                requestBody: nil,
+                responseBody: body,
+                responseStatus: Int(status.code),
+                startTime: startTime
+            )
+        }
+        func reply(_ status: HTTPResponseStatus, _ body: String) { sendJSON(context, status, body) }
+        let owner = callerOwnsThisMac(context)
+        var agentId: UUID?
+        if let raw = route.agentPathId {
+            agentId =
+                raw.lowercased() == "default"
+                ? Agent.defaultId : UUID(uuidString: raw) ?? AgentIdentityRegistry.shared.agentId(forAddress: raw)
+            guard agentId != nil else {
+                reply(.badRequest, #"{"error":"invalid_agent_id","message":"Invalid agent id in path."}"#)
+                return
+            }
+        }
+        // A non-owner with no key audience can't be confined to an agent.
+        guard owner || stateRef.value.authedAudience != nil || route.access == .owner else {
+            sendOwnerOnlyForbidden(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+            return
+        }
+        switch route.access {
+        case .owner:
+            guard owner else {
+                sendOwnerOnlyForbidden(
+                    head: head,
+                    context: context,
+                    path: path,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+                return
+            }
+        case .ownerOrPathAgent:
+            if !owner, let agentId,
+                let rejection = Agent.rejectBuiltInForExternalSurface(agentId, source: "http/agents/coder").map({
+                    (code: $0.code, message: $0.message)
+                }) ?? agentScopeRejection(forAgentId: agentId)
+            {
+                reply(.forbidden, #"{"error":"\#(rejection.code)","message":"\#(rejection.message)"}"#)
+                return
+            }
+        }
+        if route.readsOwnerData,
+            sendSecureChannelUpgradeRequiredIfNeeded(
+                head: head,
+                context: context,
+                path: path,
+                startTime: startTime,
+                userAgent: userAgent
+            )
+        {
+            return
+        }
+        if route.isWrite,
+            requiresOwnerChannel(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+        {
+            return
+        }
+        var body = Data()
+        if var buffer = stateRef.value.requestBodyBuffer {
+            body = Data(buffer.readBytes(length: buffer.readableBytes) ?? [])
+        }
+        let loop = context.eventLoop
+        let ctx = NIOLoopBound(context, eventLoop: loop)
+        let hop = Self.makeHop(channel: context.channel, loop: loop)
+        _ = runRequestTask(priority: .userInitiated) {
+            let answer = await ModelsAPI.respond(route, agentId: agentId, body: body)
+            let file: (data: Data, type: String, disposition: String)?
+            if case .file(let url, let type) = answer {
+                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                    hop {
+                        sendJSON(
+                            ctx.value,
+                            .notFound,
+                            #"{"error":"artifact_not_found","message":"No shared file has that name."}"#
+                        )
+                    }
+                    return
+                }
+                file = (data, type, ModelsAPI.contentDisposition(filename: url.lastPathComponent))
+            } else {
+                file = nil
+            }
+            hop {
+                guard let file else {
+                    if case .json(let status, let json) = answer { sendJSON(ctx.value, status, json) }
+                    return
+                }
+                let context = ctx.value
+                var responseHead = HTTPResponseHead(version: head.version, status: .ok)
+                var headers = HTTPHeaders()
+                headers.add(name: "Content-Type", value: file.type)
+                headers.add(name: "Content-Length", value: String(file.data.count))
+                headers.add(name: "Cache-Control", value: "no-store")
+                headers.add(name: "X-Content-Type-Options", value: "nosniff")
+                headers.add(name: "Content-Disposition", value: file.disposition)
+                for (name, value) in cors { headers.add(name: name, value: value) }
+                responseHead.headers = headers
+                var buffer = context.channel.allocator.buffer(capacity: file.data.count)
+                buffer.writeBytes(file.data)
+                context.write(NIOAny(HTTPServerResponsePart.head(responseHead)), promise: nil)
+                context.write(NIOAny(HTTPServerResponsePart.body(.byteBuffer(buffer))), promise: nil)
+                context.writeAndFlush(NIOAny(HTTPServerResponsePart.end(nil as HTTPHeaders?)), promise: nil)
+                self.logRequest(
+                    method: method,
+                    path: path,
+                    userAgent: userAgent,
+                    requestBody: nil,
+                    responseBody: "<\(file.data.count) bytes \(file.type)>",
+                    responseStatus: 200,
+                    startTime: startTime
+                )
+            }
+        }
+    }
+
     private func sendOwnerOnlyForbidden(head: HTTPRequestHead, context: ChannelHandlerContext, path: String, startTime: Date, userAgent: String?) {
         var headers = [("Content-Type", "application/json; charset=utf-8")]
         headers.append(contentsOf: stateRef.value.corsHeaders)
@@ -8456,6 +8612,30 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             return
         }
 
+        // `osaurus_session_id` names one of this Mac's chats. Only the owner
+        // may continue one; anyone else's is ignored, as before. An owner's
+        // that is not a chat id is refused before the stream opens.
+        if ownerRun, let raw = req.osaurus_session_id, UUID(uuidString: raw) == nil {
+            let refusal = DispatchSessionContinuation.Refusal.invalidSessionId
+            sendResponse(
+                context: context,
+                version: head.version,
+                status: refusal.status,
+                headers: [("Content-Type", "application/json; charset=utf-8")] + stateRef.value.corsHeaders,
+                body: refusal.bodyJSON
+            )
+            logRequest(
+                method: "POST",
+                path: path,
+                userAgent: userAgent,
+                requestBody: requestBodyString,
+                responseStatus: Int(refusal.status.code),
+                startTime: startTime,
+                errorMessage: refusal.message
+            )
+            return
+        }
+
         // The owner's phone names its run so the reply outlives the connection
         // (docs/MOBILE_PROTOCOL.md §6.4). The same id while that run is live is
         // the phone sending the request again on its other route, having heard
@@ -8684,6 +8864,46 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 return
             }
 
+            // Continuing a chat (§14.5): an unknown chat, another agent's, or
+            // one a dispatch is replying in (its reply and this run's turns
+            // would interleave) ends the run with the reason, never a run
+            // without the chat. Same checks as the dispatch route.
+            if includeToolDetail, let raw = req.osaurus_session_id, let id = UUID(uuidString: raw),
+                let refusal = await MainActor.run(body: {
+                    DispatchSessionContinuation.runRefusal(
+                        sessionId: id,
+                        agentId: agentId,
+                        callerOwnsThisMac: ownerRun,
+                        startsChat: req.osaurus_create_session == true
+                            && RemoteSessionContinuation.isPairedPhoneKey(callerKeyNonce)
+                    )
+                })
+            {
+                let msg = DispatchSessionContinuation.streamErrorMessage(refusal)
+                RemoteAgentRunLog.serverError(
+                    "run agent=\(agentId.uuidString) REFUSED session=\(id.uuidString) error=\(refusal.code)"
+                )
+                hop {
+                    writerBound.value.writeStructuredError(
+                        message: msg,
+                        type: "invalid_request_error",
+                        code: refusal.code,
+                        context: ctx.value
+                    )
+                    writerBound.value.writeEnd(ctx.value)
+                }
+                logSelf.logRequest(
+                    method: "POST",
+                    path: path,
+                    userAgent: logUserAgent,
+                    requestBody: logRequestBody,
+                    responseStatus: 200,
+                    startTime: logStartTime,
+                    errorMessage: msg
+                )
+                return
+            }
+
             // Resolve model: a Mode 2 caller omits `model` (decoded as empty),
             // and older clients send the "default" sentinel. Both resolve to
             // the agent's effective model server-side.
@@ -8819,31 +9039,6 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                         PeerCallNotifier.shared.notifyAgentRun(peerKey: peerCallKey, agentName: agentName)
                     }
                 }
-            }
-
-            // Continuing a chat (§14.5) is refused while a dispatch is
-            // replying in it: its reply and this run's turns would interleave.
-            if includeToolDetail, let raw = req.osaurus_session_id, let id = UUID(uuidString: raw),
-                await MainActor.run(body: { RemoteSessionContinuation.isDispatchReplying(id) })
-            {
-                let msg = RemoteSessionContinuation.dispatchReplyingMessage
-                RemoteAgentRunLog.serverError(
-                    "run agent=\(agentId.uuidString) REFUSED session=\(id.uuidString) error=session_busy"
-                )
-                hop {
-                    writerBound.value.writeError(msg, context: ctx.value)
-                    writerBound.value.writeEnd(ctx.value)
-                }
-                logSelf.logRequest(
-                    method: "POST",
-                    path: path,
-                    userAgent: logUserAgent,
-                    requestBody: logRequestBody,
-                    responseStatus: 200,
-                    startTime: logStartTime,
-                    errorMessage: msg
-                )
-                return
             }
 
             // Mount the agent's host workspace folder when an authenticated
@@ -10622,7 +10817,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     )
                 }
                 let pollUrl = "/v1/tasks/\(resolvedId)"
-                let resp: [String: Any] = ["id": resolvedId, "status": "running", "poll_url": pollUrl]
+                // The dispatch's chat is the task's own id: named once more
+                // as the chat, so a client need not poll to learn it.
+                let resp: [String: Any] = [
+                    "id": resolvedId, "status": "running", "poll_url": pollUrl, "osaurus_session_id": resolvedId,
+                ]
                 responseBody =
                     (try? JSONSerialization.data(withJSONObject: resp, options: .osaurusCanonical))
                     .flatMap { String(decoding: $0, as: UTF8.self) }

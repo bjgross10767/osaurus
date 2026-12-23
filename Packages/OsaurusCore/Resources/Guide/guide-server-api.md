@@ -65,6 +65,20 @@ OpenAI's Codex CLI can run against your local models. Settings → Server → Co
 - Tools set to Ask are declined on an HTTP run, since nobody can click the card, except for your iPhone and the approved `osaurus agent run` in a terminal, which answer it.
 - Dangerous tools (`file_write`, `file_edit`, `shell_run`, `git_commit`, …) are denied to external HTTP callers by default. An authenticated remote run (Secure Channel, agent-scoped key) of an agent with a working folder gets `file_read`, `file_write` and `file_edit` confined to that folder.
 
+## Model picker, Claude Code model and shared files
+
+Owner routes for your own clients (a phone, a script), answered from the same source the Mac's controls read. Each needs a key or the command's approval like any other locked route; an agent-scoped key gets `403 owner_only` except where noted. Errors are `{"error": "<code>", "message": "…"}`.
+
+- `GET /models/picker`: the picker's rows in its tab order, and the favourites: `{"favorites": ["…"], "models": [{"id", "name", "provider", "source", "tab", "tab_title", "favorite_key", "kind", "available", "vision", "thinking", "encrypted", …}]}`.
+- `POST /models/options` with `{"model": "<id>"}`: that model's Model Options rows, `{"model", "thinking", "options": [{"id", "label", "kind", "selected", "segments", …}]}`. `PUT` with `{"model", "option", "value"}` stores one (`null` resets it). `404 model_not_found`, `404 unknown_option`, `400 invalid_value`.
+- `PUT /models/favorites` with `{"key": "<favorite_key>", "favorite": true}`: adds or removes a favourite; answers `{"favorites": [...]}`. A key no picker row shows is `400 unknown_favorite_key` (a stored one may still be removed).
+- `GET /agents/{id}/coder-model`: a Claude Code agent's Claude model and choices, `{"agent_id", "runtime": {"id", "name"}, "model", "label", "effort", "choices": [{"id", "label"}]}`. `PUT` with `{"model": "<choice id>"}` stores it (owner only). An agent that doesn't run on Claude Code gets `404 not_claude_code_agent`. An agent-scoped key may read its own agent's.
+- `GET /agents/{id}/coder-skills`: the skills that agent's Claude Code runtime loads, `{"agent_id", "runtime", "skills": [{"name", "description"}]}`.
+- `GET /artifacts/{context id}/{filename}`: a file an agent shared, only from that chat's folder in `~/.osaurus/artifacts/`, always sent as a download.
+- `osaurus_session_id` on `POST /agents/{id}/dispatch` and `POST /agents/{id}/run` continues one of your chats (owner only); a chat that can't take the message is refused with its reason (`session_not_found`, `session_agent_mismatch`, `session_busy`, …). Dispatch answers with the chat's id as `osaurus_session_id`.
+
+From another machine, writes (`PUT`) and the `/agents` and `/artifacts` routes need the Secure Channel (`426 secure_channel_required` over plain HTTP); a reverse proxy on this Mac counts as local while network exposure is off. Full shapes: docs/OpenAI_API_GUIDE.md.
+
 ## Sessions and caching
 
 Pass an optional `session_id` to group turns; KV-cache reuse is automatic. Prefix caching, paged KV, and the on-disk cache are configured in Settings → Server → Performance → Cache (cache changes unload loaded models to take effect); they are not part of the declarative configuration document.

@@ -11,8 +11,10 @@
 //
 //  Every way it can't go is refused with its reason; a new chat is never
 //  started in its place, and a message the chat would not answer (a local
-//  command, a chat another Mac runs) is refused up front rather than
-//  accepted as a task that never starts.
+//  command, a chat another Mac runs, a busy local model) is refused up front rather than
+//  accepted as a task that never starts. `/agents/{id}/run` applies the
+//  same owner rule and refusal codes to its own `osaurus_session_id`
+//  (`runRefusal`).
 //
 
 import Foundation
@@ -175,6 +177,35 @@ enum DispatchSessionContinuation {
         )
     }
 
+    /// Whether `/agents/{id}/run` may continue `sessionId`: the same owner
+    /// rule and refusals as the dispatch above, for the chats `/run` loads
+    /// (`RemoteSessionContinuation.isContinuable`, the phone's own hosted
+    /// rows included). `startsChat` is `osaurus_create_session` sent with a
+    /// paired phone's key: an id no chat has yet is then the chat the run
+    /// starts. Any other caller naming an unknown id is refused.
+    @MainActor
+    static func runRefusal(
+        sessionId: UUID,
+        agentId: UUID,
+        callerOwnsThisMac: Bool,
+        startsChat: Bool,
+        manager: BackgroundTaskManager = .shared
+    ) -> Refusal? {
+        guard callerOwnsThisMac else { return .ownerOnly }
+        guard RemoteSessionContinuation.isContinuable(sessionId),
+            let data = ChatSessionsManager.shared.session(for: sessionId)
+        else { return startsChat ? nil : .sessionNotFound }
+        guard (data.agentId ?? Agent.defaultId) == agentId else { return .agentMismatch }
+        if RemoteSessionContinuation.isDispatchReplying(sessionId, manager: manager) { return .busy }
+        return nil
+    }
+
+    /// The in-band error a streaming `/run` ends with for `refusal`: the
+    /// code first, so a client can tell the cases apart.
+    static func streamErrorMessage(_ refusal: Refusal) -> String {
+        "\(refusal.code): \(refusal.message)"
+    }
+
     /// The answer when `dispatchChat` returned nil for a continuation the
     /// check had passed: the chat changed meanwhile (a reply started in
     /// it), so ask again for the reason. A refusal the check doesn't know
@@ -224,6 +255,8 @@ enum DispatchSessionContinuation {
         // setting and starts no turn. It is the only text `send` handles
         // locally; every other slash command is resolved by the Mac's
         // composer before `send`, so through dispatch it is ordinary text.
+        // `/agents/{id}/run` refuses coder agents before `runRefusal`, so
+        // only the dispatch reaches this.
         if hostDeviceElsewhere == nil, ClaudeCodeFastMode.command(for: trimmed, harness: harness) != nil {
             return .localCommand("/fast")
         }

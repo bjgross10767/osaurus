@@ -802,6 +802,127 @@ Example response:
 
 ---
 
+## Owner Model, Coder and Artifact Routes
+
+For the owner's own clients (a phone, a script): the Mac's model picker, a model's options, favourites, a Claude Code agent's model and skills, and files agents shared. Every answer comes from the same source the Mac's own control reads. All paths also answer under `/v1` and `/api`.
+
+**Who may call.** These are locked routes: a caller needs an all-agents access key, the approved `osaurus` command's token, or the app's own token; without one they return `401`. A browser `Origin` not listed by name in Allowed Origins gets `403 browser_origin_refused`. Per route:
+
+| Route | All-agents key | Agent-scoped key |
+|---|---|---|
+| `GET /models/picker`, `POST /models/options` | yes, plain HTTP from anywhere | `403 owner_only` |
+| `PUT /models/options`, `PUT /models/favorites` | yes; a remote caller over plain HTTP gets `426 secure_channel_required`, as for every owner write | `403 owner_only` |
+| `GET /agents/{id}/coder-model` | yes; as every `/agents` route, a remote caller needs the Secure Channel (`426`) | its own agent only (`403 agent_scope_denied` otherwise), also over the Secure Channel |
+| `GET /agents/{id}/coder-skills` | yes (same as above) | `403 owner_only` |
+| `PUT /agents/{id}/coder-model` | yes (same as above) | `403 owner_only` |
+| `GET /artifacts/{context id}/{filename}` | yes; a remote caller needs the Secure Channel (`426`) | `403 owner_only` |
+
+A caller on this Mac (a reverse proxy forwarding to `127.0.0.1` while network exposure is off) counts as local; forwarding headers such as `X-Forwarded-For` play no part in the decision. Route errors are `{"error": "<code>", "message": "<text>"}`.
+
+### Model Picker: `GET /models/picker`
+
+The rows the Mac's composer picker lists (chat models, ready on-device image models and available cloud image models), in its tab order, and the favourites, oldest first. The iPhone's Sync model list is built by the same function.
+
+```json
+{
+  "favorites": ["local\u001fmlx-community/Qwen3-8B-4bit"],
+  "models": [
+    {
+      "id": "mlx-community/Qwen3-8B-4bit",
+      "name": "Qwen3 8B",
+      "provider": "Local Models",
+      "source": "local",
+      "tab": "local",
+      "tab_title": "Local",
+      "favorite_key": "local\u001fmlx-community/Qwen3-8B-4bit",
+      "kind": "chat",
+      "available": true,
+      "vision": false,
+      "thinking": true,
+      "edits": false,
+      "encrypted": false,
+      "params": "8B",
+      "quantization": "4bit",
+      "context_length": 40960
+    }
+  ]
+}
+```
+
+`tab` and `tab_title` are the picker group, `source` is `foundation`, `local`, `remote` or `image`, `available: false` marks a bundle the Mac can't run, and `kind` is `chat` or `image` (an image row also has `image` or `cloud` controls). `privacy` (`review` or `auto`) is set when the Privacy Filter runs for a cloud model. Values that aren't known are left out.
+
+### Model Options: `POST` / `PUT /models/options`
+
+The picker's Model Options rows for one model, stored per model on the Mac (the same store the composer writes).
+
+- `POST {"model": "<id>"}` reads them.
+- `PUT {"model": "<id>", "option": "<option id or thinking>", "value": "high" | true | null}` stores one (`null` resets it to the default) and answers the same way.
+
+```json
+{
+  "model": "openai/gpt-5.6-terra",
+  "thinking": {"enabled": true, "explicit": false, "tristate": false},
+  "options": [
+    {"id": "reasoningEffort", "label": "Effort", "icon": "brain", "kind": "segmented",
+     "explicit": false, "selected": "medium",
+     "segments": [{"id": "low", "label": "Light"}, {"id": "medium", "label": "Medium"}, {"id": "high", "label": "Deep"}]}
+  ]
+}
+```
+
+`400 invalid_request` for a body without `model` (or a `PUT` without `option`), `400 invalid_value` for a value the option doesn't take, `404 model_not_found` for an id that isn't a picker row, `404 unknown_option`. An image model has no options (`"options": []`).
+
+### Favourites: `PUT /models/favorites`
+
+`{"key": "<favorite_key>", "favorite": true}` adds the model to the Mac's favourites (`false` removes it) and answers with the list: `{"favorites": ["…"]}`. `400 invalid_request` for a bad body or a key over 512 characters, `400 unknown_favorite_key` for a key no picker row shows (a stored key may still be removed).
+
+### Claude Code Model: `GET` / `PUT /agents/{id}/coder-model`
+
+The Claude model an agent on a Claude Code runtime launches with, and the choices the agent editor's **Claude model** control offers (Claude Code's aliases, plus a full model id when one is stored). `{id}` is the agent's UUID, its address, or `default`.
+
+```json
+{
+  "agent_id": "98330637-F781-4433-ADA3-4242ABD1607B",
+  "runtime": {"id": "5E1F0C2A-7B7B-4C55-9D7A-0B1C2D3E4F50", "name": "Claude Code"},
+  "model": "opus",
+  "label": "Opus",
+  "effort": "high",
+  "choices": [
+    {"id": "sonnet", "label": "Sonnet"},
+    {"id": "opus", "label": "Opus"},
+    {"id": "fable", "label": "Fable"},
+    {"id": "haiku", "label": "Haiku"}
+  ]
+}
+```
+
+`effort` is `null` when the CLI's own default applies. `PUT {"model": "<choice id>"}` stores the model as the agent editor does (from the agent's next message, every chat with it) and answers with the same body. `404 not_claude_code_agent` means the agent does not run on Claude Code (it uses the built-in loop or another harness); `404 agent_not_found`, `400 invalid_agent_id`, `400 invalid_model`, `400 invalid_request`.
+
+### Claude Code Skills: `GET /agents/{id}/coder-skills`
+
+The user-level skills the agent's Claude Code runtime loads (`<config dir>/skills/*/SKILL.md`, where the config dir is the runtime's `CLAUDE_CONFIG_DIR`, else `~/.claude`), by name, with one-line descriptions of at most 200 characters. A missing folder is an empty list. Same errors as `coder-model`.
+
+```json
+{
+  "agent_id": "98330637-F781-4433-ADA3-4242ABD1607B",
+  "runtime": {"id": "5E1F0C2A-7B7B-4C55-9D7A-0B1C2D3E4F50", "name": "Claude Code"},
+  "skills": [{"name": "pdf", "description": "Read, fill and merge PDF files."}]
+}
+```
+
+### Shared Files: `GET /artifacts/{context id}/{filename}`
+
+The bytes of a file an agent shared, as its `share_artifact` tool result names it (`context_id`, `filename`). `Content-Type` follows the extension. Only files in that chat's own folder under `~/.osaurus/artifacts/` are served: `404 artifact_not_found` for anything else, `413 artifact_too_large` over 100 MB. The reply is always a download (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`).
+
+### Continuing a Chat: `osaurus_session_id`
+
+`POST /agents/{id}/dispatch` and `POST /agents/{id}/run` take an optional `"osaurus_session_id": "<chat id>"`: the prompt becomes that chat's next message, answered in the chat by the chat's own agent. Only the owner may name a chat: dispatch answers an agent-scoped key `403 owner_only`, and `/run` ignores the field from anyone but the owner, as it always has. For the owner, a chat that can't take it is refused with its reason, never run as a new chat: `400 invalid_request` (not a UUID), `404 session_not_found`, `409 session_agent_mismatch`, `409 session_busy`, `409 session_hosted_elsewhere`, `403 built_in_agent_not_exposable`, `500 dispatch_failed` (dispatch only).
+
+- Dispatch answers `202 {"id", "status": "running", "poll_url", "osaurus_session_id"}`; the task id is the chat's id, and `GET /tasks/{id}` reports it again as `session_id` once the reply ends.
+- `/run` streams, and still refuses Claude Code agents (use dispatch for them). `400` comes before the stream opens; `session_not_found`, `session_agent_mismatch` and `session_busy` end the stream with an error event whose `code` names the reason. With `"osaurus_create_session": true` sent by the paired phone's own key an unknown id starts that chat; from any other caller an unknown id is `session_not_found`.
+
+---
+
 ## Credits API
 
 ### Credit Balance — `GET /credits/balance` (also available at `GET /v1/credits/balance`)

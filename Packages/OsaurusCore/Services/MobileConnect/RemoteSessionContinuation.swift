@@ -245,11 +245,6 @@ enum RemoteSessionContinuation {
         manager.backgroundTasks[sessionId]?.status.isActive == true
     }
 
-    /// The in-band error a `/run` continuing a chat sends when a dispatch is
-    /// replying in it (see `isDispatchReplying`).
-    nonisolated static let dispatchReplyingMessage =
-        "session_busy: That chat is replying right now. Try again when it finishes."
-
     static func beginPhoneRun(_ sessionId: UUID) {
         phoneRuns[sessionId, default: 0] += 1
         // "Running…" on the chat in History, as for a reply the Mac makes.
