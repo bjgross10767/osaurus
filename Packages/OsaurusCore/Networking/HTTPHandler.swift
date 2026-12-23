@@ -5587,6 +5587,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 return
             }
         }
+        // A non-owner with no key audience can't be confined to an agent.
+        guard owner || stateRef.value.authedAudience != nil || route.access == .owner else {
+            sendOwnerOnlyForbidden(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+            return
+        }
         switch route.access {
         case .owner:
             guard owner else {
@@ -5608,16 +5613,17 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 reply(.forbidden, #"{"error":"\#(rejection.code)","message":"\#(rejection.message)"}"#)
                 return
             }
-        case .ownerOrArtifactAgent:
-            if sendSecureChannelUpgradeRequiredIfNeeded(
+        }
+        if route.readsOwnerData,
+            sendSecureChannelUpgradeRequiredIfNeeded(
                 head: head,
                 context: context,
                 path: path,
                 startTime: startTime,
                 userAgent: userAgent
-            ) {
-                return
-            }
+            )
+        {
+            return
         }
         if route.isWrite,
             requiresOwnerChannel(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
@@ -5628,13 +5634,12 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         if var buffer = stateRef.value.requestBodyBuffer {
             body = Data(buffer.readBytes(length: buffer.readableBytes) ?? [])
         }
-        let scopedAudience = owner ? nil : stateRef.value.authedAudience
         let loop = context.eventLoop
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: context.channel, loop: loop)
         _ = runRequestTask(priority: .userInitiated) {
-            let answer = await ModelsAPI.respond(route, agentId: agentId, body: body, scopedAudience: scopedAudience)
-            let file: (data: Data, type: String)?
+            let answer = await ModelsAPI.respond(route, agentId: agentId, body: body)
+            let file: (data: Data, type: String, disposition: String)?
             if case .file(let url, let type) = answer {
                 guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
                     hop {
@@ -5646,7 +5651,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     }
                     return
                 }
-                file = (data, type)
+                file = (data, type, ModelsAPI.contentDisposition(filename: url.lastPathComponent))
             } else {
                 file = nil
             }
@@ -5661,6 +5666,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 headers.add(name: "Content-Type", value: file.type)
                 headers.add(name: "Content-Length", value: String(file.data.count))
                 headers.add(name: "Cache-Control", value: "no-store")
+                headers.add(name: "X-Content-Type-Options", value: "nosniff")
+                headers.add(name: "Content-Disposition", value: file.disposition)
                 for (name, value) in cors { headers.add(name: name, value: value) }
                 responseHead.headers = headers
                 var buffer = context.channel.allocator.buffer(capacity: file.data.count)
@@ -8430,31 +8437,28 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             return
         }
 
-        // `osaurus_session_id` names one of this Mac's chats: refused up
-        // front, before the stream opens, when it is not a chat id or the
-        // caller is not the owner (`DispatchSessionContinuation`).
-        if let raw = req.osaurus_session_id {
-            let refusal: DispatchSessionContinuation.Refusal? =
-                UUID(uuidString: raw) == nil ? .invalidSessionId : (ownerRun ? nil : .ownerOnly)
-            if let refusal {
-                sendResponse(
-                    context: context,
-                    version: head.version,
-                    status: refusal.status,
-                    headers: [("Content-Type", "application/json; charset=utf-8")] + stateRef.value.corsHeaders,
-                    body: refusal.bodyJSON
-                )
-                logRequest(
-                    method: "POST",
-                    path: path,
-                    userAgent: userAgent,
-                    requestBody: requestBodyString,
-                    responseStatus: Int(refusal.status.code),
-                    startTime: startTime,
-                    errorMessage: refusal.message
-                )
-                return
-            }
+        // `osaurus_session_id` names one of this Mac's chats. Only the owner
+        // may continue one; anyone else's is ignored, as before. An owner's
+        // that is not a chat id is refused before the stream opens.
+        if ownerRun, let raw = req.osaurus_session_id, UUID(uuidString: raw) == nil {
+            let refusal = DispatchSessionContinuation.Refusal.invalidSessionId
+            sendResponse(
+                context: context,
+                version: head.version,
+                status: refusal.status,
+                headers: [("Content-Type", "application/json; charset=utf-8")] + stateRef.value.corsHeaders,
+                body: refusal.bodyJSON
+            )
+            logRequest(
+                method: "POST",
+                path: path,
+                userAgent: userAgent,
+                requestBody: requestBodyString,
+                responseStatus: Int(refusal.status.code),
+                startTime: startTime,
+                errorMessage: refusal.message
+            )
+            return
         }
 
         // The owner's phone names its run so the reply outlives the connection
@@ -8694,8 +8698,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     DispatchSessionContinuation.runRefusal(
                         sessionId: id,
                         agentId: agentId,
-                        callerOwnsThisMac: true,
+                        callerOwnsThisMac: ownerRun,
                         startsChat: req.osaurus_create_session == true
+                            && RemoteSessionContinuation.isPairedPhoneKey(callerKeyNonce)
                     )
                 })
             {

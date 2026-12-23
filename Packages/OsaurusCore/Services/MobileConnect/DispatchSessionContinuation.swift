@@ -172,8 +172,9 @@ enum DispatchSessionContinuation {
     /// Whether `/agents/{id}/run` may continue `sessionId`: the same owner
     /// rule and refusals as the dispatch above, for the chats `/run` loads
     /// (`RemoteSessionContinuation.isContinuable`, the phone's own hosted
-    /// rows included). `startsChat` is `osaurus_create_session`: an id no
-    /// chat has yet is then the chat the run starts, not a refusal.
+    /// rows included). `startsChat` is `osaurus_create_session` sent with a
+    /// paired phone's key: an id no chat has yet is then the chat the run
+    /// starts. Any other caller naming an unknown id is refused.
     @MainActor
     static func runRefusal(
         sessionId: UUID,

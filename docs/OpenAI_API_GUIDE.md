@@ -780,9 +780,10 @@ For the owner's own clients (a phone, a script): the Mac's model picker, a model
 |---|---|---|
 | `GET /models/picker`, `POST /models/options` | yes, plain HTTP from anywhere | `403 owner_only` |
 | `PUT /models/options`, `PUT /models/favorites` | yes; a remote caller over plain HTTP gets `426 secure_channel_required`, as for every owner write | `403 owner_only` |
-| `GET /agents/{id}/coder-model`, `GET /agents/{id}/coder-skills` | yes; as every `/agents` route, a remote caller needs the Secure Channel (`426`) | its own agent only (`403 agent_scope_denied` otherwise) |
+| `GET /agents/{id}/coder-model` | yes; as every `/agents` route, a remote caller needs the Secure Channel (`426`) | its own agent only (`403 agent_scope_denied` otherwise), also over the Secure Channel |
+| `GET /agents/{id}/coder-skills` | yes (same as above) | `403 owner_only` |
 | `PUT /agents/{id}/coder-model` | yes (same as above) | `403 owner_only` |
-| `GET /artifacts/{context id}/{filename}` | yes; a remote caller needs the Secure Channel (`426`) | files its own agent's runs shared; any other reads as `404` |
+| `GET /artifacts/{context id}/{filename}` | yes; a remote caller needs the Secure Channel (`426`) | `403 owner_only` |
 
 A caller on this Mac (a reverse proxy forwarding to `127.0.0.1` while network exposure is off) counts as local; forwarding headers such as `X-Forwarded-For` play no part in the decision. Route errors are `{"error": "<code>", "message": "<text>"}`.
 
@@ -841,7 +842,7 @@ The picker's Model Options rows for one model, stored per model on the Mac (the 
 
 ### Favourites: `PUT /models/favorites`
 
-`{"key": "<favorite_key>", "favorite": true}` adds the model to the Mac's favourites (`false` removes it) and answers with the list: `{"favorites": ["…"]}`. `400 invalid_request` for a bad body.
+`{"key": "<favorite_key>", "favorite": true}` adds the model to the Mac's favourites (`false` removes it) and answers with the list: `{"favorites": ["…"]}`. `400 invalid_request` for a bad body or a key over 512 characters, `400 unknown_favorite_key` for a key no picker row shows (a stored key may still be removed).
 
 ### Claude Code Model: `GET` / `PUT /agents/{id}/coder-model`
 
@@ -879,14 +880,14 @@ The user-level skills the agent's Claude Code runtime loads (`<config dir>/skill
 
 ### Shared Files: `GET /artifacts/{context id}/{filename}`
 
-The bytes of a file an agent shared, as its `share_artifact` tool result names it (`context_id`, `filename`). `Content-Type` follows the extension. Only files in `~/.osaurus/artifacts/` are served: `404 artifact_not_found` for anything else, `413 artifact_too_large` over 100 MB.
+The bytes of a file an agent shared, as its `share_artifact` tool result names it (`context_id`, `filename`). `Content-Type` follows the extension. Only files in that chat's own folder under `~/.osaurus/artifacts/` are served: `404 artifact_not_found` for anything else, `413 artifact_too_large` over 100 MB. The reply is always a download (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`).
 
 ### Continuing a Chat: `osaurus_session_id`
 
-`POST /agents/{id}/dispatch` and `POST /agents/{id}/run` take an optional `"osaurus_session_id": "<chat id>"`: the prompt becomes that chat's next message, answered in the chat by the chat's own agent. Only the owner may name a chat (`403 owner_only` for an agent-scoped key), and a chat that can't take it is refused with its reason, never run as a new chat: `400 invalid_request` (not a UUID), `404 session_not_found`, `409 session_agent_mismatch`, `409 session_busy`, `409 session_hosted_elsewhere`, `403 built_in_agent_not_exposable`, `500 dispatch_failed` (dispatch only).
+`POST /agents/{id}/dispatch` and `POST /agents/{id}/run` take an optional `"osaurus_session_id": "<chat id>"`: the prompt becomes that chat's next message, answered in the chat by the chat's own agent. Only the owner may name a chat: dispatch answers an agent-scoped key `403 owner_only`, and `/run` ignores the field from anyone but the owner, as it always has. For the owner, a chat that can't take it is refused with its reason, never run as a new chat: `400 invalid_request` (not a UUID), `404 session_not_found`, `409 session_agent_mismatch`, `409 session_busy`, `409 session_hosted_elsewhere`, `403 built_in_agent_not_exposable`, `500 dispatch_failed` (dispatch only).
 
 - Dispatch answers `202 {"id", "status": "running", "poll_url", "osaurus_session_id"}`; the task id is the chat's id, and `GET /tasks/{id}` reports it again as `session_id` once the reply ends.
-- `/run` streams, and still refuses Claude Code agents (use dispatch for them). `400` and `403` come before the stream opens; `session_not_found`, `session_agent_mismatch` and `session_busy` end the stream with an error event whose `code` names the reason. With `"osaurus_create_session": true` an unknown id starts that chat.
+- `/run` streams, and still refuses Claude Code agents (use dispatch for them). `400` comes before the stream opens; `session_not_found`, `session_agent_mismatch` and `session_busy` end the stream with an error event whose `code` names the reason. With `"osaurus_create_session": true` sent by the paired phone's own key an unknown id starts that chat; from any other caller an unknown id is `session_not_found`.
 
 ---
 

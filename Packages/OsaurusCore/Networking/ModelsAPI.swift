@@ -41,9 +41,6 @@ enum ModelsAPIRoute: Equatable, Sendable {
         case owner
         /// The owner, or an agent-scoped key for the agent in the path.
         case ownerOrPathAgent
-        /// The owner, or an agent-scoped key for the agent whose run
-        /// shared the file (checked once the file's chat is known).
-        case ownerOrArtifactAgent
     }
 
     init?(method: HTTPMethod, path: String) {
@@ -77,8 +74,16 @@ enum ModelsAPIRoute: Equatable, Sendable {
         switch self {
         case .picker, .options, .favorites: return .owner
         case .coderModel(_, let write): return write ? .owner : .ownerOrPathAgent
-        case .coderSkills: return .ownerOrPathAgent
-        case .artifact: return .ownerOrArtifactAgent
+        case .coderSkills, .artifact: return .owner
+        }
+    }
+
+    /// Reads this Mac's agent or chat data, so a remote caller needs the
+    /// Secure Channel (the `ownerChannelRoutes` rule for reads).
+    var readsOwnerData: Bool {
+        switch self {
+        case .coderModel, .coderSkills, .artifact: return true
+        case .picker, .options, .favorites: return false
         }
     }
 
@@ -244,12 +249,27 @@ enum ModelsAPI {
         let favorite: Bool
     }
 
+    /// Longest `key` accepted.
+    static let maxFavoriteKeyLength = 512
+
+    /// Marks or clears a favorite. `known` is every `favorite_key` the
+    /// picker shows now; a key outside it may only be removed, and only
+    /// when it is already stored.
     @MainActor
-    static func favorites(body: Data, store: FavoriteModelsStore = .shared) -> ModelsAPIReply {
+    static func favorites(
+        body: Data,
+        known: Set<String>,
+        store: FavoriteModelsStore = .shared
+    ) -> ModelsAPIReply {
         guard let request = try? JSONDecoder().decode(FavoriteRequest.self, from: body),
-            !request.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            !request.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            request.key.count <= maxFavoriteKeyLength
         else {
             return error(.badRequest, "invalid_request", #"Expected {"key": "<favorite_key>", "favorite": true}."#)
+        }
+        let removable = !request.favorite && store.favoriteKeys.contains(request.key)
+        guard known.contains(request.key) || removable else {
+            return error(.badRequest, "unknown_favorite_key", "No picker row has that favorite_key.")
         }
         if request.favorite { store.add(request.key) } else { store.remove(request.key) }
         return encoded(["favorites": store.favoriteKeys])
@@ -416,7 +436,10 @@ enum ModelsAPI {
             let name = entry.lastPathComponent
             guard !name.hasPrefix(".") else { return nil }
             let file = entry.resolvingSymlinksInPath().appendingPathComponent("SKILL.md")
-            guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+            // Only a regular file: a FIFO or device named SKILL.md would block the read.
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                let handle = try? FileHandle(forReadingFrom: file)
+            else { return nil }
             defer { try? handle.close() }
             let head = (try? handle.read(upToCount: skillHeaderLimit)) ?? Data()
             let text = String(decoding: head, as: UTF8.self)
@@ -440,31 +463,11 @@ enum ModelsAPI {
     /// The largest file `GET /artifacts/…` sends: the body goes out whole.
     static let maxArtifactFileBytes = 100 * 1024 * 1024
 
-    /// The agent whose run shared files under `contextId`: the chat's, or
-    /// the task's still holding it. Nil when neither is known.
-    @MainActor
-    static func artifactAgent(contextId: String) -> UUID? {
-        guard let id = UUID(uuidString: contextId) else { return nil }
-        if let chat = ChatSessionsManager.shared.session(for: id) { return chat.agentId ?? Agent.defaultId }
-        return BackgroundTaskManager.shared.taskState(for: id)?.agentId
-    }
-
     /// A file an agent shared (`share_artifact`, the `image` tool), as its
-    /// tool result names it. Nothing outside `~/.osaurus/artifacts/` is
-    /// served. `scopedAudience` is an agent-scoped caller's key audience:
-    /// that caller gets only files its own agent's runs shared; one it
-    /// can't be shown to own reads as not found.
-    static func artifact(contextId: String, filename: String, scopedAudience: String?) async -> ModelsAPIReply {
+    /// tool result names it. Only files under that chat's own folder in
+    /// `~/.osaurus/artifacts/` are served.
+    static func artifact(contextId: String, filename: String) -> ModelsAPIReply {
         let notFound = error(.notFound, "artifact_not_found", "No shared file has that name.")
-        if let scopedAudience {
-            guard let agentId = await MainActor.run(body: { artifactAgent(contextId: contextId) }),
-                HTTPHandler.agentScopeRejection(
-                    forAgentId: agentId,
-                    authedAudience: scopedAudience,
-                    authedScopeIsMaster: false
-                ) == nil
-            else { return notFound }
-        }
         guard let file = SessionTurnImages.artifactFile(contextId: contextId, filename: filename) else {
             return notFound
         }
@@ -475,24 +478,34 @@ enum ModelsAPI {
         return .file(file, contentType: SharedArtifact.mimeType(from: file.lastPathComponent))
     }
 
+    /// `Content-Disposition` for a shared file: always a download, never
+    /// rendered inline. The plain `filename` keeps ASCII only; the UTF-8
+    /// name goes in `filename*`.
+    static func contentDisposition(filename: String) -> String {
+        let ascii = String(
+            filename.unicodeScalars.map { scalar -> Character in
+                (0x20 ..< 0x7f).contains(scalar.value) && scalar != "\"" && scalar != "\\" ? Character(scalar) : "_"
+            }
+        )
+        // Unreserved characters only (RFC 5987 allows these unescaped).
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let encoded = filename.addingPercentEncoding(withAllowedCharacters: safe) ?? ascii
+        return "attachment; filename=\"\(ascii)\"; filename*=UTF-8''\(encoded)"
+    }
+
     // MARK: - Dispatch
 
     /// The answer for `route` once the caller passed its rule. `agentId` is
-    /// the resolved `{id}` of an `/agents/{id}/…` route; `scopedAudience` is
-    /// set for an agent-scoped caller only.
-    static func respond(
-        _ route: ModelsAPIRoute,
-        agentId: UUID?,
-        body: Data,
-        scopedAudience: String?
-    ) async -> ModelsAPIReply {
+    /// the resolved `{id}` of an `/agents/{id}/…` route.
+    static func respond(_ route: ModelsAPIRoute, agentId: UUID?, body: Data) async -> ModelsAPIReply {
         switch route {
         case .picker:
             return await picker()
         case .options(let write):
             return await options(body: body, write: write)
         case .favorites:
-            return await MainActor.run { favorites(body: body) }
+            let known = Set(await ModelPickerItemCache.shared.currentItems().map(\.favoriteKey))
+            return await MainActor.run { favorites(body: body, known: known) }
         case .coderModel(_, let write):
             guard let agentId else { return error(.badRequest, "invalid_agent_id", "Invalid agent id in path.") }
             return await MainActor.run { coderModel(agentId: agentId, body: write ? body : nil) }
@@ -500,7 +513,7 @@ enum ModelsAPI {
             guard let agentId else { return error(.badRequest, "invalid_agent_id", "Invalid agent id in path.") }
             return await coderSkills(agentId: agentId)
         case .artifact(let contextId, let filename):
-            return await artifact(contextId: contextId, filename: filename, scopedAudience: scopedAudience)
+            return artifact(contextId: contextId, filename: filename)
         }
     }
 }

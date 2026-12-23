@@ -1152,7 +1152,9 @@ per-model choice; setting it writes that setting, `null` meaning `off`.
 
 `{"key":"<favorite_key from 12.1>","favorite":true}` adds the model to the
 Mac's favourites (`false` removes it), as the heart on a picker row does, and
-answers with the whole list: `{"favorites":["…"]}`.
+answers with the whole list: `{"favorites":["…"]}`. A key no picker row shows
+is `400 unknown_favorite_key`, though a stored one may still be removed; a
+key over 512 characters is `400 invalid_request`.
 
 ### 12.5 Image models
 
@@ -1475,11 +1477,13 @@ nothing twice. An existing chat is never replaced.
   ordinary chat the first time the phone continues it, unless a Mac tab
   or window holds it then; the next run tries again.
 - A run that names a chat refuses up front, with the dispatch route's codes
-  below: `400 invalid_request` (not a UUID) and `403 owner_only` before the
-  stream opens; `session_not_found` (unless `osaurus_create_session` starts
-  it), `session_agent_mismatch`, and `session_busy` while a dispatch is
+  below: `400 invalid_request` (not a UUID) before the stream opens;
+  `session_not_found` (unless the paired phone's `osaurus_create_session`
+  starts it), `session_agent_mismatch`, and `session_busy` while a dispatch is
   replying in it, as an in-band error event whose `code` is that value and
   whose message starts with it. Retry a busy chat when that reply ends.
+  A caller that isn't the owner has its `osaurus_session_id` ignored, as
+  before: no refusal and no chat.
 
 **Continuing a chat through `POST /agents/{id}/dispatch`.** A coder agent
 (a Claude Code harness chat) refuses `/run`, so its chats are continued
@@ -1611,12 +1615,12 @@ result names it (`context_id`, `filename` in the marker's metadata), so a
 client can show an image while the run is still going, before the chat is
 saved, or open a page or document shared by path. `Content-Type` follows
 the file's extension. Only files in `~/.osaurus/artifacts/` are served:
-`404 artifact_not_found` for a file outside it, a missing one, a directory,
+`404 artifact_not_found` for a file outside the chat's own folder there, a missing one, a directory,
 or a name `share_artifact` would not have written. `413 artifact_too_large` for a file over 100 MB:
-the body goes out whole. The owner, or an agent-scoped key for the agent
-whose chat shared the file (another agent's file reads as `404`); from
-another machine over the Secure Channel only (426 otherwise), though it is a
-read.
+the body goes out whole, always as a download (`Content-Disposition:
+attachment`, `X-Content-Type-Options: nosniff`). Owner-only (`403
+owner_only` otherwise); from another machine over the Secure Channel only
+(426 otherwise), though it is a read.
 
 ### 14.13 `GET /sessions/{id}/context?agent_id=…&model=…`
 

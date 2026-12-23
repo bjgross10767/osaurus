@@ -6,7 +6,7 @@
 //  `osaurus_session_id` on `/agents/{id}/run` and `/dispatch`, end to end
 //  over a real NIO server: an all-agents key works on the LAN and through a
 //  reverse proxy on the Mac (forwarded headers change nothing), no key is
-//  401, an agent-scoped key is confined to its own agent, a browser origin
+//  401, an agent-scoped key reads only its own agent's coder model, a browser origin
 //  not in Allowed Origins is refused, and each route's own 400 and 404.
 //
 
@@ -113,6 +113,8 @@ struct ModelsAPITests {
         let body: String
         let data: Data
         let contentType: String?
+        /// Header names lowercased.
+        let headers: [String: String]
     }
 
     private static func send(
@@ -137,7 +139,11 @@ struct ModelsAPITests {
             status: http?.statusCode ?? -1,
             body: String(decoding: data, as: UTF8.self),
             data: data,
-            contentType: http?.value(forHTTPHeaderField: "Content-Type")
+            contentType: http?.value(forHTTPHeaderField: "Content-Type"),
+            headers: Dictionary(
+                ((http?.allHeaderFields as? [String: String]) ?? [:]).map { ($0.key.lowercased(), $0.value) },
+                uniquingKeysWith: { first, _ in first }
+            )
         )
     }
 
@@ -209,6 +215,15 @@ struct ModelsAPITests {
     }
 
     // MARK: - Route matching
+
+    @Test func sharedFilesAreAlwaysDownloads() {
+        #expect(
+            ModelsAPI.contentDisposition(filename: "report.txt")
+                == #"attachment; filename="report.txt"; filename*=UTF-8''report.txt"#
+        )
+        let odd = ModelsAPI.contentDisposition(filename: "a\"b\u{e9}.png")
+        #expect(odd.hasPrefix(#"attachment; filename="a_b_.png""#), "\(odd)")
+    }
 
     @Test func routesMatchOnlyTheirMethodsAndShapes() {
         #expect(ModelsAPIRoute(method: .GET, path: "/models/picker") == .picker)
@@ -460,40 +475,52 @@ struct ModelsAPITests {
 
     // MARK: - /models/favorites
 
-    @Test func favorites_addsAndRemoves_andRefusesABadBody() async throws {
+    @Test func favorites_addsAndRemoves_andRefusesBadOrUnknownKeys() async throws {
         let keys = try Self.keys()
-        let key = "local:models-api-test-\(UUID().uuidString)"
-        let server = try await Self.startServer(validator: keys.validator, trustLoopback: true)
-        let added = try await Self.send(
-            "PUT",
-            "/models/favorites",
-            token: keys.allAgents,
-            body: #"{"key":"\#(key)","favorite":true}"#,
-            headers: Self.forwarded,
-            server: server
-        )
-        let removed = try await Self.send(
-            "PUT",
-            "/models/favorites",
-            token: keys.allAgents,
-            body: #"{"key":"\#(key)","favorite":false}"#,
-            server: server
-        )
-        let bad = try await Self.send(
-            "PUT",
-            "/models/favorites",
-            token: keys.allAgents,
-            body: #"{"key":""}"#,
-            server: server
-        )
-        await server.shutdown()
+        let key = ModelPickerItem(id: Self.fixtureModel, displayName: "Fixture", source: .local).favoriteKey
+        let stale = "local:models-api-test-gone-\(UUID().uuidString)"
+        try await Self.withFixtureModel {
+            FavoriteModelsStore.shared.add(stale)
+            let server = try await Self.startServer(validator: keys.validator, trustLoopback: true)
+            func put(_ body: String) async throws -> Answer {
+                try await Self.send(
+                    "PUT",
+                    "/models/favorites",
+                    token: keys.allAgents,
+                    body: body,
+                    headers: Self.forwarded,
+                    server: server
+                )
+            }
+            // The key holds a control character, so it goes through the encoder.
+            func body(_ key: String, _ favorite: Bool) throws -> String {
+                String(
+                    decoding: try JSONSerialization.data(withJSONObject: ["key": key, "favorite": favorite]),
+                    as: UTF8.self
+                )
+            }
+            let added = try await put(try body(key, true))
+            let removed = try await put(try body(key, false))
+            let bad = try await put(#"{"key":""}"#)
+            let unknown = try await put(#"{"key":"local:no-such-model","favorite":true}"#)
+            let tooLong = try await put(
+                #"{"key":"\#(String(repeating: "k", count: ModelsAPI.maxFavoriteKeyLength + 1))","favorite":false}"#
+            )
+            let staleRemoved = try await put(#"{"key":"\#(stale)","favorite":false}"#)
+            await server.shutdown()
 
-        #expect(added.status == 200, "\(added.body)")
-        #expect(added.body.contains(key))
-        #expect(removed.status == 200, "\(removed.body)")
-        #expect(!removed.body.contains(key))
-        #expect(bad.status == 400 && bad.body.contains("invalid_request"), "\(bad.body)")
-        #expect(await MainActor.run { !FavoriteModelsStore.shared.favoriteKeys.contains(key) })
+            #expect(added.status == 200, "\(added.body)")
+            #expect(added.body.contains(Self.fixtureModel))
+            #expect(removed.status == 200, "\(removed.body)")
+            #expect(!removed.body.contains(Self.fixtureModel))
+            #expect(bad.status == 400 && bad.body.contains("invalid_request"), "\(bad.body)")
+            #expect(unknown.status == 400 && unknown.body.contains("unknown_favorite_key"), "\(unknown.body)")
+            #expect(tooLong.status == 400 && tooLong.body.contains("invalid_request"), "\(tooLong.body)")
+            // A stored key no picker row shows any more can still be cleared.
+            #expect(staleRemoved.status == 200, "\(staleRemoved.body)")
+            #expect(!FavoriteModelsStore.shared.favoriteKeys.contains(key))
+            #expect(!FavoriteModelsStore.shared.favoriteKeys.contains(stale))
+        }
     }
 
     // MARK: - /agents/{id}/coder-model, /agents/{id}/coder-skills
@@ -592,7 +619,7 @@ struct ModelsAPITests {
         }
     }
 
-    @Test func coderRoutes_scopedKey_isConfinedToItsOwnAgent_andCannotSet() async throws {
+    @Test func coderRoutes_scopedKey_readsItsOwnModelOnly() async throws {
         let keys = try Self.keys()
         try await Self.withCoderAgent(address: keys.scopedAddress) { coder, plain in
             let server = try await Self.startServer(validator: keys.validator, trustLoopback: true)
@@ -630,7 +657,8 @@ struct ModelsAPITests {
             await server.shutdown()
 
             #expect(own.status == 200, "\(own.body)")
-            #expect(ownSkills.status == 200, "\(ownSkills.body)")
+            // Skills are the owner's: they list the whole runtime's config.
+            #expect(ownSkills.status == 403 && ownSkills.body.contains("owner_only"), "\(ownSkills.body)")
             #expect(other.status == 403 && other.body.contains("agent_scope_denied"), "\(other.body)")
             #expect(builtIn.status == 403, "\(builtIn.body)")
             #expect(set.status == 403 && set.body.contains("owner_only"), "\(set.body)")
@@ -654,7 +682,7 @@ struct ModelsAPITests {
 
     // MARK: - /artifacts
 
-    @Test func artifacts_serveTheSharedFile_andConfineAScopedKeyToItsAgent() async throws {
+    @Test func artifacts_serveTheSharedFileToTheOwnerOnly() async throws {
         let keys = try Self.keys()
         try await Self.withCoderAgent(address: keys.scopedAddress) { coder, plain in
             let ownContext = UUID()
@@ -736,10 +764,12 @@ struct ModelsAPITests {
             #expect(owner.status == 200, "\(owner.body)")
             #expect(owner.body == "report \(otherContext)")
             #expect(owner.contentType?.hasPrefix("text/plain") == true, "\(owner.contentType ?? "nil")")
+            #expect(owner.headers["x-content-type-options"] == "nosniff")
+            #expect(owner.headers["content-disposition"]?.hasPrefix(#"attachment; filename="report.txt""#) == true)
             #expect(missing.status == 404 && missing.body.contains("artifact_not_found"), "\(missing.body)")
             #expect(escape.status == 404, "\(escape.body)")
-            #expect(scopedOwn.status == 200, "\(scopedOwn.body)")
-            #expect(scopedOther.status == 404, "another agent's file reads as not found: \(scopedOther.body)")
+            #expect(scopedOwn.status == 403 && scopedOwn.body.contains("owner_only"), "\(scopedOwn.body)")
+            #expect(scopedOther.status == 403 && scopedOther.body.contains("owner_only"), "\(scopedOther.body)")
             #expect(plaintext.status == 426 && plaintext.body.contains("secure_channel_required"), "\(plaintext.body)")
         }
     }
@@ -794,6 +824,16 @@ struct ModelsAPITests {
             )
             let malformed = try await run(plain.id, "not-a-uuid", token: keys.allAgents)
             let unknown = try await run(plain.id, UUID().uuidString, token: keys.allAgents)
+            // Only a paired phone's key may start a chat under a new id.
+            let unpairedCreate = try await Self.send(
+                "POST",
+                "/agents/\(plain.id.uuidString)/run",
+                token: keys.allAgents,
+                body:
+                    #"{"messages":[{"role":"user","content":"hi"}],"stream":true,"osaurus_session_id":"\#(UUID().uuidString)","osaurus_create_session":true}"#,
+                headers: Self.forwarded,
+                server: server
+            )
             let mismatch = try await run(plain.id, otherAgentsChat.uuidString, token: keys.allAgents)
             let continued = try await run(plain.id, chat.uuidString, token: keys.allAgents)
             let unknownDispatch = try await Self.send(
@@ -805,7 +845,10 @@ struct ModelsAPITests {
             )
             await server.shutdown()
 
-            #expect(scopedRun.status == 403 && scopedRun.body.contains("owner_only"), "\(scopedRun.body)")
+            // `/run` ignores a non-owner's chat id, as it always has: no refusal,
+            // and no continuation (the run goes on to a model this host lacks).
+            #expect(!scopedRun.body.contains("owner_only"), "\(scopedRun.body)")
+            #expect(!scopedRun.body.contains("session_"), "\(scopedRun.body)")
             #expect(
                 scopedDispatch.status == 403 && scopedDispatch.body.contains("owner_only"),
                 "\(scopedDispatch.body)"
@@ -813,6 +856,7 @@ struct ModelsAPITests {
             #expect(malformed.status == 400 && malformed.body.contains("invalid_request"), "\(malformed.body)")
             // Refusals that need the chat store arrive in band, with a code.
             #expect(unknown.body.contains(#""code":"session_not_found""#), "\(unknown.body)")
+            #expect(unpairedCreate.body.contains(#""code":"session_not_found""#), "\(unpairedCreate.body)")
             #expect(mismatch.body.contains(#""code":"session_agent_mismatch""#), "\(mismatch.body)")
             // The owner's own chat passes the check (the run then goes on to
             // its model, which this test host doesn't have).
@@ -918,7 +962,7 @@ struct AgentRunContinuationTests {
                 callerOwnsThisMac: true,
                 startsChat: true
             ) == nil,
-            "osaurus_create_session starts the chat an unknown id names"
+            "a paired phone's osaurus_create_session starts the chat an unknown id names"
         )
         #expect(
             DispatchSessionContinuation.runRefusal(

@@ -100,7 +100,14 @@ struct SecureChannelE2ETests {
     @Test func secureCall_modelsAPIRoutes_fromARemoteOwner_passTheOwnerChannel() async throws {
         let server = try await startSecureTestServer(trustLoopback: true)
         defer { Task { await server.shutdown() } }
-        let key = "local:secure-models-api-\(UUID().uuidString)"
+        let item = ModelPickerItem(id: "secure-models-api/\(UUID().uuidString)", displayName: "Fixture", source: .local)
+        let key = item.favoriteKey
+        let previousItems = await MainActor.run { ModelPickerItemCache.shared._setItemsForTesting([item]) }
+        defer { Task { @MainActor in ModelPickerItemCache.shared._setItemsForTesting(previousItems) } }
+        // The key holds a control character, so it goes through the encoder.
+        func favoriteBody(_ favorite: Bool) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: ["key": key, "favorite": favorite]), as: UTF8.self)
+        }
 
         func call(_ method: String, _ path: String, body: String? = nil) async throws -> (status: Int, text: String) {
             let session = try establishSession()
@@ -124,13 +131,13 @@ struct SecureChannelE2ETests {
             return (response.status, text)
         }
 
-        let added = try await call("PUT", "/models/favorites", body: #"{"key":"\#(key)","favorite":true}"#)
-        let removed = try await call("PUT", "/models/favorites", body: #"{"key":"\#(key)","favorite":false}"#)
+        let added = try await call("PUT", "/models/favorites", body: try favoriteBody(true))
+        let removed = try await call("PUT", "/models/favorites", body: try favoriteBody(false))
         let coder = try await call("GET", "/agents/\(UUID().uuidString)/coder-model")
         let artifact = try await call("GET", "/artifacts/\(UUID().uuidString)/missing.txt")
 
-        #expect(added.status == 200 && added.text.contains(key), "\(added.text)")
-        #expect(removed.status == 200 && !removed.text.contains(key), "\(removed.text)")
+        #expect(added.status == 200 && added.text.contains(item.id), "\(added.text)")
+        #expect(removed.status == 200 && !removed.text.contains(item.id), "\(removed.text)")
         // Past the owner channel: the route itself answers.
         #expect(coder.status == 404 && coder.text.contains("agent_not_found"), "\(coder.text)")
         #expect(artifact.status == 404 && artifact.text.contains("artifact_not_found"), "\(artifact.text)")
