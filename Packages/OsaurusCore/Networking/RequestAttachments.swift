@@ -186,7 +186,13 @@ enum RequestAttachments {
         guard format.accepts(mime: item.mime), format.accepts(fileExtension: declaredExtension) else {
             throw mismatch
         }
-        let ext = declaredExtension.isEmpty ? format.defaultExtension : declaredExtension
+        // A text file is read as plain text whatever its name says: an
+        // `.html`, `.rtfd` or similar extension would send it through the
+        // rich importer (WebKit for HTML), which can load what a page links to.
+        let richImported = RichDocumentAdapter.supportedExtensions.contains(declaredExtension)
+        let ext =
+            declaredExtension.isEmpty || (format == .text && richImported)
+            ? format.defaultExtension : declaredExtension
         return .document(filename: item.filename, fileExtension: ext, data)
     }
 

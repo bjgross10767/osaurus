@@ -292,6 +292,17 @@ struct RequestAttachmentRulesTests {
         #expect(attachments[0].structuredDocumentMetadata?.filename == "a.pdf")
     }
 
+    /// HTML is read as its source text, never through the rich importer,
+    /// which can load what the page links to.
+    @Test func anHTMLFileIsReadAsPlainText() async throws {
+        let page = #"<p>Web words</p><img src="http://127.0.0.1:9/x.png">"#
+        let attachments = try await accepted([
+            Fixture.item("document", mime: "text/html", data: Data(page.utf8), filename: "d.html")
+        ])
+        #expect(attachments.map(\.filename) == ["d.html"])
+        #expect(attachments[0].loadDocumentContent()?.contains(#"<img src="#) == true)
+    }
+
     @Test func aPDFWithoutTextBecomesPagePictures() async throws {
         let attachments = try await accepted([
             Fixture.item("document", mime: "application/pdf", data: try Fixture.pdf(text: nil), filename: "scan.pdf")
