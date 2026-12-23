@@ -202,13 +202,32 @@ struct ClaudeCodeStreamDecoderTests {
         let events = decode([
             #"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1785355200,"utilization":0.82}}"#
         ])
-        guard case .rateLimit(let status, let utilization, let resetsAt)? = events.first else {
+        guard case .rateLimit(let status, let utilization, let resetsAt, let type)? = events.first else {
             Issue.record("expected a rate limit event, got \(events)")
             return
         }
         #expect(status == "allowed_warning")
-        #expect(abs(utilization - 0.82) < 0.001)
+        #expect(abs((utilization ?? -1) - 0.82) < 0.001)
         #expect(resetsAt == Date(timeIntervalSince1970: 1_785_355_200))
+        #expect(type == nil)
+    }
+
+    @Test func rateLimitEventCarriesWindowType() {
+        let events = decode([
+            #"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1785355200,"rateLimitType":"five_hour"},"uuid":"u","session_id":"s"}"#,
+            #"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","utilization":1,"rateLimitType":"seven_day"}}"#,
+        ])
+        guard events.count == 2,
+            case .rateLimit("allowed", let u1, let r1, "five_hour") = events[0],
+            case .rateLimit("rejected", let u2, let r2, "seven_day") = events[1]
+        else {
+            Issue.record("unexpected events \(events)")
+            return
+        }
+        #expect(u1 == nil)
+        #expect(r1 == Date(timeIntervalSince1970: 1_785_355_200))
+        #expect(u2 == 1)
+        #expect(r2 == nil)
     }
 
     @Test func initFrameCapturesSessionId() {
