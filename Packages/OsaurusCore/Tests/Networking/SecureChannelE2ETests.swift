@@ -270,9 +270,11 @@ struct SecureChannelE2ETests {
             request.setValue("1", forHTTPHeaderField: HTTPHandler.relayOriginHeaderName)
             let (data, resp) = try await URLSession.shared.data(for: request)
             let innerResponse = try SecureChannelClient.openBufferedResponse(
-                data, opener: session.makeResponseOpener(requestSeq: requestSeq))
-            let text = String(
-                decoding: innerResponse.body.flatMap { Data(base64urlEncoded: $0) } ?? Data(), as: UTF8.self)
+                data,
+                opener: session.makeResponseOpener(requestSeq: requestSeq)
+            )
+            let bodyData = innerResponse.body.flatMap { Data(base64urlEncoded: $0) } ?? Data()
+            let text = String(decoding: bodyData, as: UTF8.self)
             outcome = .success((innerResponse.status, (resp as? HTTPURLResponse)?.statusCode, text))
         } catch {
             outcome = .failure(error)
@@ -296,8 +298,8 @@ struct SecureChannelE2ETests {
         defer { Task { await server.shutdown() } }
 
         func dispatch(agent: UUID, body: String) async throws -> (status: Int, body: String) {
-            var request = URLRequest(
-                url: URL(string: "http://\(server.host):\(server.port)/agents/\(agent.uuidString)/dispatch")!)
+            let path = "/agents/\(agent.uuidString)/dispatch"
+            var request = URLRequest(url: URL(string: "http://\(server.host):\(server.port)\(path)")!)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.authenticate()
@@ -307,14 +309,19 @@ struct SecureChannelE2ETests {
         }
 
         let malformed = try await dispatch(
-            agent: Agent.defaultId, body: #"{"prompt":"status","osaurus_session_id":"not-a-uuid"}"#)
+            agent: Agent.defaultId,
+            body: #"{"prompt":"status","osaurus_session_id":"not-a-uuid"}"#
+        )
         #expect(malformed.status == 400, "\(malformed.body)")
         #expect(malformed.body.contains("invalid_request") && malformed.body.contains("osaurus_session_id"))
 
         // Loopback may dispatch to the Default agent, but never into a chat:
         // the dispatcher would refuse it, so the check names the reason.
+        let chatId = UUID().uuidString
         let builtIn = try await dispatch(
-            agent: Agent.defaultId, body: #"{"prompt":"status","osaurus_session_id":"\#(UUID().uuidString)"}"#)
+            agent: Agent.defaultId,
+            body: #"{"prompt":"status","osaurus_session_id":"\#(chatId)"}"#
+        )
         #expect(builtIn.status == 403, "\(builtIn.body)")
         #expect(builtIn.body.contains("built_in_agent_not_exposable"), "\(builtIn.body)")
     }

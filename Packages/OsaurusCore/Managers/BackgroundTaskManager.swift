@@ -1350,7 +1350,9 @@ public final class BackgroundTaskManager: ObservableObject {
             // would wait for one until the watchdog. End it with the reason.
             if request.continuesWithUserTurn,
                 let refusal = DispatchSessionContinuation.sendRefusal(
-                    prompt: request.prompt, session: context.chatSession)
+                    prompt: request.prompt,
+                    session: context.chatSession
+                )
             {
                 self.markCompleted(state, success: false, summary: refusal.message)
                 self.pumpQueue()
