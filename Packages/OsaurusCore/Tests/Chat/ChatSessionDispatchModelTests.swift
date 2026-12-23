@@ -16,7 +16,7 @@ import Testing
 
 @testable import OsaurusCore
 
-@Suite(.serialized)
+@Suite(.serialized, .agentManagerStorage)
 @MainActor
 struct ChatSessionDispatchModelTests {
 

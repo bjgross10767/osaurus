@@ -9,6 +9,7 @@
 //
 
 import Foundation
+import Testing
 
 actor SandboxTestLock {
     static let shared = SandboxTestLock()
@@ -62,4 +63,26 @@ actor SandboxTestLock {
             try await Self.shared.run(body)
         }
     }
+}
+
+/// Runs every test of a suite under `SandboxTestLock.runWithStoragePaths`,
+/// for suites that add agents to `AgentManager.shared` in each test.
+struct AgentManagerStorageTrait: SuiteTrait, TestTrait, TestScoping {
+    var isRecursive: Bool { true }
+
+    func provideScope(
+        for test: Test,
+        testCase: Test.Case?,
+        performing function: @Sendable () async throws -> Void
+    ) async throws {
+        guard testCase != nil else { return try await function() }
+        try await SandboxTestLock.runWithStoragePaths { try await function() }
+    }
+}
+
+extension Trait where Self == AgentManagerStorageTrait {
+    /// Serializes this suite's tests with every suite that rewrites
+    /// `OsaurusPaths.overrideRoot` or adds agents under the storage lock, so
+    /// an agent a test adds stays in `AgentManager.shared.agents`.
+    static var agentManagerStorage: Self { Self() }
 }

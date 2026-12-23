@@ -47,6 +47,39 @@ struct SecureChannelE2ETests {
         )
     }
 
+    /// Add a custom agent that owns `address` to `AgentManager`. The address
+    /// lives on the agent record, so `AgentIdentityRegistry` maps it to the
+    /// agent on every re-sync: any other suite's `AgentManager` add, delete
+    /// or refresh rebuilds the registry from the agent list, and a mapping
+    /// published by hand to `AgentIdentityRegistry.update` does not survive
+    /// that. Call inside `ChatHistoryTestStorage.run`, which holds the
+    /// storage-path lock (another suite swapping `OsaurusPaths.overrideRoot`
+    /// and refreshing would otherwise drop the agent) and gives the agent a
+    /// scratch store.
+    @MainActor
+    private func addAddressedAgent(
+        id: UUID = UUID(),
+        name: String,
+        index: UInt32,
+        address: String
+    ) throws -> Agent {
+        let agent = Agent(
+            id: id,
+            name: name,
+            defaultModel: "fake",
+            isBuiltIn: false,
+            agentIndex: index,
+            agentAddress: address,
+            autonomousExec: AutonomousExecConfig(enabled: false),
+            toolsEnabled: false,
+            memoryEnabled: false
+        )
+        AgentManager.shared.add(agent)
+        try #require(AgentManager.shared.agent(for: id) != nil)
+        try #require(AgentIdentityRegistry.shared.agentId(forAddress: address) == id)
+        return agent
+    }
+
     private func secureCallRequest(
         server: SecureTestServer,
         call: SecureChannel.CallRequest,
@@ -239,56 +272,51 @@ struct SecureChannelE2ETests {
     /// this Mac's owner (loopback, or a master key) may send into one of the
     /// Mac's chats. Refused before any chat is looked up or run.
     @Test func secureDispatch_continuingAChat_agentScopedKey_isOwnerOnly() async throws {
-        let agent = Agent(name: "Dispatch owner gate", autonomousExec: AutonomousExecConfig(enabled: false))
         let scopedKey = try TokenBuilder.build(privateKey: agentKey, iss: agentAddress, aud: agentAddress)
         let validator = APIKeyValidator.forAlice(agentAddress: agentAddress, extraWhitelist: [agentAddress])
-        let server = try await startSecureTestServer(trustLoopback: true, validator: validator)
-        // Adding and deleting an agent re-syncs `AgentIdentityRegistry`, which
-        // other tests in this suite publish into: both happen while this
-        // test holds the server lease, never in a task that outlives it.
-        await MainActor.run { AgentManager.shared.add(agent) }
-        AgentIdentityRegistry.shared.update(
-            addresses: [agentAddress],
-            indices: [0],
-            addressByAgentId: [agent.id: agentAddress]
-        )
-        let chatId = UUID()
-        let outcome: Result<(status: Int, outer: Int?, text: String), Error>
-        do {
-            let session = try establishSession()
-            let body = Data(#"{"prompt":"status","osaurus_session_id":"\#(chatId.uuidString)"}"#.utf8)
-            let inner = SecureChannel.InnerRequest(
-                method: "POST",
-                path: "/agents/\(agent.id.uuidString)/dispatch",
-                authorization: "Bearer \(scopedKey)",
-                accept: "application/json",
-                contentType: "application/json",
-                body: body.base64urlEncoded
-            )
-            let (call, requestSeq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
-            var request = try secureCallRequest(server: server, call: call)
-            request.setValue("1", forHTTPHeaderField: HTTPHandler.relayOriginHeaderName)
-            let (data, resp) = try await URLSession.shared.data(for: request)
-            let innerResponse = try SecureChannelClient.openBufferedResponse(
-                data,
-                opener: session.makeResponseOpener(requestSeq: requestSeq)
-            )
-            let bodyData = innerResponse.body.flatMap { Data(base64urlEncoded: $0) } ?? Data()
-            let text = String(decoding: bodyData, as: UTF8.self)
-            outcome = .success((innerResponse.status, (resp as? HTTPURLResponse)?.statusCode, text))
-        } catch {
-            outcome = .failure(error)
-        }
-        let started = await MainActor.run { BackgroundTaskManager.shared.backgroundTasks[chatId] != nil }
-        _ = await AgentManager.shared.delete(id: agent.id)
-        AgentIdentityRegistry.shared.update(addresses: [], indices: [], addressByAgentId: [:])
-        await server.shutdown()
+        // Storage lock before the server lease (the order every suite uses).
+        // The agent carries the key's address, so the agent-scope check
+        // passes and the request reaches the owner gate.
+        try await ChatHistoryTestStorage.run {
+            let agent = try addAddressedAgent(name: "Dispatch owner gate", index: 0, address: agentAddress)
+            let server = try await startSecureTestServer(trustLoopback: true, validator: validator)
+            let chatId = UUID()
+            let outcome: Result<(status: Int, outer: Int?, text: String), Error>
+            do {
+                let session = try establishSession()
+                let body = Data(#"{"prompt":"status","osaurus_session_id":"\#(chatId.uuidString)"}"#.utf8)
+                let inner = SecureChannel.InnerRequest(
+                    method: "POST",
+                    path: "/agents/\(agent.id.uuidString)/dispatch",
+                    authorization: "Bearer \(scopedKey)",
+                    accept: "application/json",
+                    contentType: "application/json",
+                    body: body.base64urlEncoded
+                )
+                let (call, requestSeq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
+                var request = try secureCallRequest(server: server, call: call)
+                request.setValue("1", forHTTPHeaderField: HTTPHandler.relayOriginHeaderName)
+                let (data, resp) = try await URLSession.shared.data(for: request)
+                let innerResponse = try SecureChannelClient.openBufferedResponse(
+                    data,
+                    opener: session.makeResponseOpener(requestSeq: requestSeq)
+                )
+                let bodyData = innerResponse.body.flatMap { Data(base64urlEncoded: $0) } ?? Data()
+                let text = String(decoding: bodyData, as: UTF8.self)
+                outcome = .success((innerResponse.status, (resp as? HTTPURLResponse)?.statusCode, text))
+            } catch {
+                outcome = .failure(error)
+            }
+            let started = BackgroundTaskManager.shared.backgroundTasks[chatId] != nil
+            _ = await AgentManager.shared.delete(id: agent.id)
+            await server.shutdown()
 
-        let result = try outcome.get()
-        #expect(result.outer == 200, "the outer envelope carries the inner status")
-        #expect(result.status == 403, "\(result.text)")
-        #expect(result.text.contains("owner_only"), "\(result.text)")
-        #expect(!started, "nothing was dispatched")
+            let result = try outcome.get()
+            #expect(result.outer == 200, "the outer envelope carries the inner status")
+            #expect(result.status == 403, "\(result.text)")
+            #expect(result.text.contains("owner_only"), "\(result.text)")
+            #expect(!started, "nothing was dispatched")
+        }
     }
 
     /// The owner over loopback: a malformed id and a built-in agent get
@@ -552,63 +580,60 @@ struct SecureChannelE2ETests {
             extraWhitelist: [agentAddress]
         )
 
-        let server = try await startSecureTestServer(
-            engine: MockChatEngine(deltas: ["alpha", "beta"], completeText: "", model: "fake"),
-            trustLoopback: true,
-            validator: validator
-        )
-        defer { Task { await server.shutdown() } }
+        // The host's address→UUID mapping comes from an agent that owns the
+        // address, so the run endpoint resolves the crypto address to this
+        // local agent even when another suite re-syncs the registry.
+        try await ChatHistoryTestStorage.run {
+            _ = try addAddressedAgent(id: hostAgentId, name: "Crypto address peer", index: 0, address: agentAddress)
+            let server = try await startSecureTestServer(
+                engine: MockChatEngine(deltas: ["alpha", "beta"], completeText: "", model: "fake"),
+                trustLoopback: true,
+                validator: validator
+            )
+            defer { Task { await server.shutdown() } }
 
-        // Publish the host's address→UUID mapping while the server-test lease
-        // is held (it serializes with the other registry-mutating tests), so
-        // the run endpoint resolves the crypto address to this local agent.
-        AgentIdentityRegistry.shared.update(
-            addresses: [agentAddress],
-            indices: [0],
-            addressByAgentId: [hostAgentId: agentAddress]
-        )
+            let session = try establishSession()
 
-        let session = try establishSession()
+            let chatBody = Data(
+                #"{"model":"fake","stream":true,"messages":[{"role":"user","content":"hi"}]}"#.utf8
+            )
+            let inner = SecureChannel.InnerRequest(
+                method: "POST",
+                path: "/agents/\(agentAddress)/run",
+                authorization: "Bearer \(scopedKey)",
+                accept: "text/event-stream",
+                contentType: "application/json",
+                headers: ["X-Persist": "false"],
+                body: chatBody.base64urlEncoded
+            )
+            let (call, requestSeq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
+            var request = try secureCallRequest(server: server, call: call, accept: "text/event-stream")
+            // Arrive as a relayed (remote) caller, exactly like a paired peer does.
+            request.setValue("1", forHTTPHeaderField: HTTPHandler.relayOriginHeaderName)
 
-        let chatBody = Data(
-            #"{"model":"fake","stream":true,"messages":[{"role":"user","content":"hi"}]}"#.utf8
-        )
-        let inner = SecureChannel.InnerRequest(
-            method: "POST",
-            path: "/agents/\(agentAddress)/run",
-            authorization: "Bearer \(scopedKey)",
-            accept: "text/event-stream",
-            contentType: "application/json",
-            headers: ["X-Persist": "false"],
-            body: chatBody.base64urlEncoded
-        )
-        let (call, requestSeq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
-        var request = try secureCallRequest(server: server, call: call, accept: "text/event-stream")
-        // Arrive as a relayed (remote) caller, exactly like a paired peer does.
-        request.setValue("1", forHTTPHeaderField: HTTPHandler.relayOriginHeaderName)
+            let (data, resp) = try await URLSession.shared.data(for: request)
+            let http = resp as? HTTPURLResponse
+            #expect(http?.statusCode == 200)
+            // Resolution + agent-scope both passed, so the route entered streaming
+            // mode: the outer envelope is SSE, not a buffered error frame.
+            #expect(
+                http?.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("text/event-stream") == true
+            )
 
-        let (data, resp) = try await URLSession.shared.data(for: request)
-        let http = resp as? HTTPURLResponse
-        #expect(http?.statusCode == 200)
-        // Resolution + agent-scope both passed, so the route entered streaming
-        // mode: the outer envelope is SSE, not a buffered error frame.
-        #expect(
-            http?.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("text/event-stream") == true
-        )
+            // The wire stays opaque; deltas appear only after authenticated decrypt.
+            let rawBody = String(decoding: data, as: UTF8.self)
+            #expect(!rawBody.contains("alpha"))
+            #expect(!rawBody.contains("agent_scope_denied"))
 
-        // The wire stays opaque; deltas appear only after authenticated decrypt.
-        let rawBody = String(decoding: data, as: UTF8.self)
-        #expect(!rawBody.contains("alpha"))
-        #expect(!rawBody.contains("agent_scope_denied"))
-
-        let decoder = SecureFrameStreamDecoder(
-            opener: session.makeResponseOpener(requestSeq: requestSeq)
-        )
-        let plaintext = try decoder.feed(data)
-        try decoder.verifyCompleted()
-        let sse = String(decoding: plaintext, as: UTF8.self)
-        #expect(sse.contains("alpha"))
-        #expect(sse.contains("beta"))
+            let decoder = SecureFrameStreamDecoder(
+                opener: session.makeResponseOpener(requestSeq: requestSeq)
+            )
+            let plaintext = try decoder.feed(data)
+            try decoder.verifyCompleted()
+            let sse = String(decoding: plaintext, as: UTF8.self)
+            #expect(sse.contains("alpha"))
+            #expect(sse.contains("beta"))
+        }
     }
 
     /// `GET /agents/{id}` must enforce the same per-agent scope as
@@ -638,48 +663,44 @@ struct SecureChannelE2ETests {
             extraWhitelist: [agentAddress]
         )
 
-        let server = try await startSecureTestServer(
-            trustLoopback: true,
-            validator: validator
-        )
-        defer { Task { await server.shutdown() } }
+        // Both addresses resolve via the registry, each from an agent that
+        // owns it, so a re-sync from another suite keeps them. The GET target
+        // (B) must resolve to a UUID so the scope gate runs before any
+        // existence check.
+        try await ChatHistoryTestStorage.run {
+            _ = try addAddressedAgent(id: callerAgentId, name: "Scoped caller", index: 0, address: agentAddress)
+            _ = try addAddressedAgent(id: otherAgentId, name: "Other agent", index: 1, address: otherAgentAddress)
+            let server = try await startSecureTestServer(
+                trustLoopback: true,
+                validator: validator
+            )
+            defer { Task { await server.shutdown() } }
 
-        // Both addresses resolve via the registry (held under the server-test
-        // lease, which serializes registry mutation). The GET target (B) must
-        // resolve to a UUID so the scope gate runs before any existence check.
-        AgentIdentityRegistry.shared.update(
-            addresses: [agentAddress, otherAgentAddress],
-            indices: [0, 1],
-            addressByAgentId: [callerAgentId: agentAddress, otherAgentId: otherAgentAddress]
-        )
-        defer {
-            AgentIdentityRegistry.shared.update(addresses: [], indices: [], addressByAgentId: [:])
+            let session = try establishSession()
+
+            let inner = SecureChannel.InnerRequest(
+                method: "GET",
+                path: "/agents/\(otherAgentAddress)",
+                authorization: "Bearer \(scopedKey)",
+                accept: "application/json"
+            )
+            let (call, requestSeq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
+            var request = try secureCallRequest(server: server, call: call)
+            // Arrive as a relayed (remote) caller so the Bearer audience — not
+            // loopback trust — drives the scope check, exactly like a paired peer.
+            request.setValue("1", forHTTPHeaderField: HTTPHandler.relayOriginHeaderName)
+
+            let (data, resp) = try await URLSession.shared.data(for: request)
+            // Outer secure envelope is 200; the rejection rides INSIDE the ciphertext.
+            #expect((resp as? HTTPURLResponse)?.statusCode == 200)
+            #expect(!String(decoding: data, as: UTF8.self).contains("agent_scope_denied"))
+
+            let opener = session.makeResponseOpener(requestSeq: requestSeq)
+            let innerResponse = try SecureChannelClient.openBufferedResponse(data, opener: opener)
+            #expect(innerResponse.status == 403)
+            let body = innerResponse.body.flatMap { Data(base64urlEncoded: $0) } ?? Data()
+            #expect(String(decoding: body, as: UTF8.self).contains("agent_scope_denied"))
         }
-
-        let session = try establishSession()
-
-        let inner = SecureChannel.InnerRequest(
-            method: "GET",
-            path: "/agents/\(otherAgentAddress)",
-            authorization: "Bearer \(scopedKey)",
-            accept: "application/json"
-        )
-        let (call, requestSeq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
-        var request = try secureCallRequest(server: server, call: call)
-        // Arrive as a relayed (remote) caller so the Bearer audience — not
-        // loopback trust — drives the scope check, exactly like a paired peer.
-        request.setValue("1", forHTTPHeaderField: HTTPHandler.relayOriginHeaderName)
-
-        let (data, resp) = try await URLSession.shared.data(for: request)
-        // Outer secure envelope is 200; the rejection rides INSIDE the ciphertext.
-        #expect((resp as? HTTPURLResponse)?.statusCode == 200)
-        #expect(!String(decoding: data, as: UTF8.self).contains("agent_scope_denied"))
-
-        let opener = session.makeResponseOpener(requestSeq: requestSeq)
-        let innerResponse = try SecureChannelClient.openBufferedResponse(data, opener: opener)
-        #expect(innerResponse.status == 403)
-        let body = innerResponse.body.flatMap { Data(base64urlEncoded: $0) } ?? Data()
-        #expect(String(decoding: body, as: UTF8.self).contains("agent_scope_denied"))
     }
 
     // MARK: - n8n Channel Ingress Through The Channel
@@ -879,37 +900,35 @@ struct SecureChannelE2ETests {
     /// refused, and the app's own token does not turn the Privacy Filter off.
     @Test func secureRun_loopbackOwnSession_ignoresPrivacyOff() async throws {
         let recorder = CallPrivacyRecorder()
-        let server = try await startSecureTestServer(
-            engine: CallPrivacyRecordingEngine(recorder: recorder),
-            trustLoopback: true
-        )
-        defer { Task { await server.shutdown() } }
-        AgentIdentityRegistry.shared.update(
-            addresses: [agentAddress],
-            indices: [0],
-            addressByAgentId: [UUID(): agentAddress]
-        )
-        let session = try establishSession()
+        try await ChatHistoryTestStorage.run {
+            _ = try addAddressedAgent(name: "Privacy loopback", index: 0, address: agentAddress)
+            let server = try await startSecureTestServer(
+                engine: CallPrivacyRecordingEngine(recorder: recorder),
+                trustLoopback: true
+            )
+            defer { Task { await server.shutdown() } }
+            let session = try establishSession()
 
-        // No Bearer and no relay-origin header: a plain local caller.
-        _ = try await sendPrivacyOffRun(
-            server: server,
-            session: session,
-            authorization: nil,
-            relayOrigin: false
-        )
-        #expect(recorder.sawPrivacy.isEmpty, "a caller with no credential must not reach the run")
+            // No Bearer and no relay-origin header: a plain local caller.
+            _ = try await sendPrivacyOffRun(
+                server: server,
+                session: session,
+                authorization: nil,
+                relayOrigin: false
+            )
+            #expect(recorder.sawPrivacy.isEmpty, "a caller with no credential must not reach the run")
 
-        let (data, status) = try await sendPrivacyOffRun(
-            server: server,
-            session: session,
-            authorization: nil,
-            relayOrigin: false,
-            appToken: true
-        )
-        #expect(status == 200, "\(String(decoding: data, as: UTF8.self))")
-        #expect(!recorder.sawPrivacy.isEmpty)
-        #expect(recorder.sawPrivacy.allSatisfy { $0 == nil })
+            let (data, status) = try await sendPrivacyOffRun(
+                server: server,
+                session: session,
+                authorization: nil,
+                relayOrigin: false,
+                appToken: true
+            )
+            #expect(status == 200, "\(String(decoding: data, as: UTF8.self))")
+            #expect(!recorder.sawPrivacy.isEmpty)
+            #expect(recorder.sawPrivacy.allSatisfy { $0 == nil })
+        }
     }
 
     /// Control for the test above: the paired phone (master key, relayed)
@@ -917,27 +936,25 @@ struct SecureChannelE2ETests {
     /// cannot pass just because the value never reaches the engine.
     @Test func secureRun_pairedPhoneMasterKey_honoursPrivacyOff() async throws {
         let recorder = CallPrivacyRecorder()
-        let server = try await startSecureTestServer(
-            engine: CallPrivacyRecordingEngine(recorder: recorder),
-            trustLoopback: true
-        )
-        defer { Task { await server.shutdown() } }
-        AgentIdentityRegistry.shared.update(
-            addresses: [agentAddress],
-            indices: [0],
-            addressByAgentId: [UUID(): agentAddress]
-        )
-        let session = try establishSession()
+        try await ChatHistoryTestStorage.run {
+            _ = try addAddressedAgent(name: "Privacy paired phone", index: 0, address: agentAddress)
+            let server = try await startSecureTestServer(
+                engine: CallPrivacyRecordingEngine(recorder: recorder),
+                trustLoopback: true
+            )
+            defer { Task { await server.shutdown() } }
+            let session = try establishSession()
 
-        let (data, status) = try await sendPrivacyOffRun(
-            server: server,
-            session: session,
-            authorization: "Bearer \(TestAuth.bearerToken)",
-            relayOrigin: true
-        )
-        #expect(status == 200, "\(String(decoding: data, as: UTF8.self))")
-        #expect(!recorder.sawPrivacy.isEmpty)
-        #expect(recorder.sawPrivacy.allSatisfy { $0 == .off })
+            let (data, status) = try await sendPrivacyOffRun(
+                server: server,
+                session: session,
+                authorization: "Bearer \(TestAuth.bearerToken)",
+                relayOrigin: true
+            )
+            #expect(status == 200, "\(String(decoding: data, as: UTF8.self))")
+            #expect(!recorder.sawPrivacy.isEmpty)
+            #expect(recorder.sawPrivacy.allSatisfy { $0 == .off })
+        }
     }
 
     private func sendPrivacyOffRun(
