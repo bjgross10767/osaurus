@@ -350,23 +350,66 @@ enum ToolPermissionPromptService {
         return result
     }
 
-    /// Answers any card on this Mac's panel for the owner on another of
-    /// their devices, through the same `resolve` the panel's buttons use, so
-    /// the panel, the attention item and the waiting run all settle. Returns
-    /// the answer applied (narrowed as `narrowedRemoteOutcome` says), or nil
-    /// when the card is gone: already answered, its run ended, or held for a
-    /// synced device.
+    /// Who answered a card over the HTTP API (`POST /approvals/{id}`): the
+    /// owner's all-agents key, by its nonce, and how the request arrived.
+    struct OwnerAnswerer: Sendable, Equatable {
+        enum Transport: String, Sendable {
+            /// A caller on this Mac (a script, or a reverse proxy).
+            case loopback
+            /// Another machine, inside the Secure Channel.
+            case secureChannel = "secure_channel"
+        }
+
+        /// The key's nonce, never the key. Nil only for a key that carried none.
+        let keyId: String?
+        let transport: Transport
+
+        /// The key's short id shown in the activity log.
+        var shortKeyId: String? { keyId.map { String($0.prefix(8)) } }
+
+        /// The audit record's "who": the owner at this Mac over loopback, the
+        /// owner on another device over the Secure Channel, labelled with the
+        /// key and transport.
+        @MainActor
+        var participant: Participant {
+            let place = transport == .loopback ? L("This Mac") : L("Secure Channel")
+            let label = shortKeyId.map { "\(L("API key")) \($0) · \(place)" } ?? place
+            switch transport {
+            case .loopback:
+                var owner = Participant.owner()
+                owner.deviceLabel = label
+                return owner
+            case .secureChannel:
+                return .ownerDevice(label)
+            }
+        }
+    }
+
+    /// Answers any card on this Mac's panel for the owner over the HTTP API,
+    /// through the same `resolve` the panel's buttons use, so the panel, the
+    /// attention item and the waiting run all settle. The answer is recorded
+    /// as from the `api` surface by `answeredBy`. Returns the answer applied
+    /// (narrowed as `narrowedRemoteOutcome` says), or nil when the card is
+    /// gone: already answered, its run ended, or held for a synced device.
     @discardableResult
-    static func resolveFromOwnerDevice(id: UUID, outcome: PromptResolution) -> PromptResolution? {
+    static func resolveFromOwnerAPI(
+        id: UUID,
+        outcome: PromptResolution,
+        answeredBy answerer: OwnerAnswerer
+    ) -> PromptResolution? {
         guard continuations[id] != nil, let request = pendingRequest(id: id) else { return nil }
         let applied = narrowedRemoteOutcome(outcome, for: request)
+        AttentionLog.info(
+            "tool approval answered over API id=\(id) tool=\(request.toolName) decision=\(applied) "
+                + "key=\(answerer.keyId ?? "none") transport=\(answerer.transport.rawValue)"
+        )
         resolve(
             id: id,
             outcome: applied,
             attention: AttentionResolution(
                 outcome: attentionOutcome(for: applied),
-                surface: .phone,
-                decidedBy: .ownerDevice(nil)
+                surface: .api,
+                decidedBy: answerer.participant
             )
         )
         return applied

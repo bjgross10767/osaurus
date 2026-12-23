@@ -485,12 +485,14 @@ enum ModelsAPI {
     }
 
     /// The agent's own avatar image, the bytes Sync attaches as
-    /// `avatarImage`. 404 `no_custom_avatar` for an agent on a mascot.
+    /// `avatarImage` (`Agent.servableCustomAvatar`: an image inside the
+    /// avatars folder, 5 MB at most). 404 `no_custom_avatar` for an agent on
+    /// a mascot or whose file fails those checks.
     @MainActor
     static func agentAvatar(agentId: UUID) -> ModelsAPIReply {
         guard let agent = AgentManager.shared.agent(for: agentId) else { return agentNotFound() }
-        guard let url = agent.customAvatarURL else { return noCustomAvatar }
-        return .file(url, contentType: SharedArtifact.mimeType(from: url.lastPathComponent))
+        guard let avatar = agent.servableCustomAvatar() else { return noCustomAvatar }
+        return .file(avatar.url, contentType: avatar.contentType)
     }
 
     static let noCustomAvatar = error(.notFound, "no_custom_avatar", "This agent has no avatar image.")
