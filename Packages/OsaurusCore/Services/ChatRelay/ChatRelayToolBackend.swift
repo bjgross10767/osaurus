@@ -20,7 +20,7 @@ struct ChatRelayChatInfo: Sendable, Equatable {
     var projectId: UUID? = nil
     /// That project's name, when the project still exists.
     var projectName: String? = nil
-    /// Messages accepted for this chat that are still queued.
+    /// Messages accepted for this chat that it has not taken yet.
     var waitingMessages: Int = 0
 }
 
@@ -230,31 +230,21 @@ enum ChatRelayDateFormat {
 
 /// Envelopes the chat tools share.
 enum ChatRelayToolResults {
-    /// `queue_reason` in a tool result.
-    static func queueReasonCode(_ reason: ChatRelayQueueReason) -> String {
-        switch reason {
-        case .loopPause: return "loop_pause"
-        case .wakeLimit: return "wake_limit"
-        }
-    }
-
     /// Tells the sender a message was queued, why, and not to resend it.
     static func queuedNote(position: Int, reason: ChatRelayQueueReason) -> String {
         let why: String
         switch reason {
-        case .loopPause:
+        case .busy:
+            why = "that chat is busy (running a turn or waiting for an answer)."
+        case .paced:
             why =
-                "messages to that chat are paused: two chats sent each other "
-                + "\(ChatRelayEngine.maxAutomaticExchanges) messages with no person typing in either. They go "
-                + "when a person types in one of those chats or the owner chooses Deliver Waiting Messages."
-        case .wakeLimit:
-            why =
-                "that chat has been woken \(HostContinuationInbox.maxChain) times in a row without a person "
-                + "typing in it. Messages go when a person types there or the owner chooses Deliver Waiting "
-                + "Messages."
+                "these two chats have messaged each other several times in a row, so the next turn is spaced out "
+                + "by up to \(Int(ChatRelayEngine.maxPaceDelay / 60)) minutes."
+        case .starting:
+            why = "that chat is being started to take it."
         }
         let place = position == 1 ? "next in line" : "number \(position) in line"
-        return "Queued, not lost: this message is \(place) for that chat because \(why) It will arrive in the "
+        return "Queued, not lost: this message is \(place) for that chat because \(why) It arrives by itself, in the "
             + "order it was sent. Do not send it again."
     }
 

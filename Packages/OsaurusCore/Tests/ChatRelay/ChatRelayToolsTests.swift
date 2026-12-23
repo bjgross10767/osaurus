@@ -427,7 +427,7 @@ struct ChatRelayToolsTests {
     @Test func aQueuedSendSaysQueuedWithItsPlaceAndReasonAndNeverNothingWasSent() async throws {
         let docs = chat("Docs")
         let backend = FakeRelayBackend([docs])
-        backend.queueAs = (position: 2, reason: .loopPause)
+        backend.queueAs = (position: 2, reason: .paced)
         let tool = ChatSendTool(backend: backend)
 
         let response = try await asNativeChat(UUID()) {
@@ -437,20 +437,25 @@ struct ChatRelayToolsTests {
         let result = try #require(response["result"] as? [String: Any])
         #expect(result["status"] as? String == "queued")
         #expect(result["queue_position"] as? Int == 2)
-        #expect(result["queue_reason"] as? String == "loop_pause")
+        #expect(result["queue_reason"] as? String == "paced")
         let note = try #require(result["note"] as? String)
         #expect(note.contains("Queued, not lost"))
         #expect(note.contains("number 2 in line"))
         #expect(note.contains("Do not send it again"))
         #expect(!note.contains("Nothing was sent"))
         #expect(!note.contains("Delivered"))
+        for reason in [ChatRelayQueueReason.busy, .paced, .starting] {
+            let text = ChatRelayToolResults.queuedNote(position: 1, reason: reason)
+            #expect(text.contains("arrives by itself"))
+            #expect(!text.contains("person") && !text.contains("owner") && !text.contains("Deliver Waiting"))
+        }
 
-        backend.queueAs = (position: 1, reason: .wakeLimit)
+        backend.queueAs = (position: 1, reason: .busy)
         let woken = try await asNativeChat(UUID()) {
             try object(try await tool.execute(argumentsJSON: #"{"to":"Docs","message":"again"}"#))
         }
         let wokenResult = try #require(woken["result"] as? [String: Any])
-        #expect(wokenResult["queue_reason"] as? String == "wake_limit")
+        #expect(wokenResult["queue_reason"] as? String == "busy")
         #expect((wokenResult["note"] as? String)?.contains("next in line") == true)
 
         backend.queueAs = nil

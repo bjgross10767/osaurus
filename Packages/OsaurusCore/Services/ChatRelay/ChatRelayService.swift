@@ -5,19 +5,18 @@ import os
 
 /// One chat sending a message to another by id. The decisions live in
 /// `ChatRelayEngine`; this wires it to the app:
-///   - a waking delivery goes through `HostContinuationInbox`, the same path
-///     a finished background process takes back to its chat (open and idle:
-///     sent now; busy: retried until free, one at a time in the order
-///     added; closed: continued headless; all persisted across relaunch);
-///   - a message that can't be handed over yet (loop guard pause, wake
-///     limit, or an earlier message for the same chat still waiting) stays
-///     in the engine's queue and is tried again at every turn end and human
-///     turn, every `queueRetryInterval` while anything waits, and at launch;
+///   - a delivery goes through `HostTurnDelivery`, the path a finished
+///     background process also takes back to its chat (open: sent as a turn;
+///     closed: continued headless), which says whether the chat took it;
+///   - a message stays in the engine's queue, on disk, until it is in the
+///     receiver's stored transcript. It is offered again whenever a chat may
+///     have become free (`HostTurnDelivery.nudge`), when a pacing delay
+///     ends, every `queueRetryInterval` while anything waits, and at launch;
 ///   - an automatic acknowledgement is appended to the sender's transcript
 ///     without starting a run;
 ///   - `ChatSession` reports human-typed turns (`noteHumanTurn`) and turn
 ///     ends (`turnEnded`).
-/// Pending replies (with any `chat_hold`), loop-guard counts, unwritten
+/// Pending replies (with any `chat_hold`), pacing counts, unwritten
 /// acknowledgements and queued messages are kept in
 /// `chat-history/chat-relay.json`. `waitingCounts` drives the sidebar's
 /// waiting-messages badge.
@@ -28,37 +27,51 @@ final class ChatRelayService: ObservableObject {
     nonisolated private static let log = Logger(subsystem: "ai.osaurus", category: "chat.relay")
 
     private let sink = ChatRelayLiveSink()
-    private lazy var engine = ChatRelayEngine(
-        state: ChatRelayStore.load(),
-        sink: sink,
-        persist: { [weak self] state in
-            ChatRelayStore.save(state)
-            self?.stateChanged()
-        }
-    )
+    private lazy var engine = makeEngine(state: Self.loadState())
     private var started = false
     private var holdTimer: Task<Void, Never>?
     private var queueTimer: Task<Void, Never>?
+    private var queueTimerFires = Date.distantFuture
     /// How often held messages are checked for a passed deadline.
     static let holdCheckInterval: Duration = .seconds(600)
-    /// How often queued messages are tried again while any wait.
-    static let queueRetryInterval: Duration = .seconds(30)
+    /// The longest a queued message waits before it is offered again. The
+    /// events that free a chat normally come first.
+    static let queueRetryInterval: TimeInterval = 30
 
     /// Messages waiting to be handed to each chat, by chat id.
     @Published private(set) var waitingCounts: [UUID: Int] = [:]
 
     private init() {}
 
-    /// Loads saved state, drops what expired, settles holds past their
-    /// deadline, writes acknowledgements left over from the last launch,
-    /// hands over queued messages that can go, and starts the periodic hold
-    /// check. Idempotent.
+    private func makeEngine(state: ChatRelayState) -> ChatRelayEngine {
+        ChatRelayEngine(
+            state: state,
+            sink: sink,
+            persist: { [weak self] state in
+                ChatRelayStore.save(state)
+                self?.stateChanged()
+            }
+        )
+    }
+
+    /// The saved state, without messages the host inbox also holds. An
+    /// earlier version passed messages on to the inbox, in a separate file,
+    /// so quitting between the two writes left a message in both.
+    private static func loadState() -> ChatRelayState {
+        var state = ChatRelayStore.load()
+        state.queued.removeAll { HostContinuationInbox.shared.holds(text: $0.text, for: $0.message.toChatId) }
+        return state
+    }
+
+    /// Loads saved state, forgets routes and replies past their age, settles
+    /// holds past their deadline, offers queued messages and unwritten
+    /// acknowledgements left over from the last launch, and starts the
+    /// periodic hold check. Idempotent.
     func start() {
         guard !started else { return }
         started = true
         engine.prune()
         engine.expireHolds()
-        engine.flushNotes(for: nil)
         engine.drainQueues()
         stateChanged()
         holdTimer = Task { @MainActor [weak self] in
@@ -71,32 +84,55 @@ final class ChatRelayService: ObservableObject {
     }
 
     /// Publishes the waiting counts and keeps the retry timer running while
-    /// anything waits.
+    /// anything waits, set for the end of a pacing delay when that is sooner.
     private func stateChanged() {
         let counts = engine.waitingCounts
         if counts != waitingCounts { waitingCounts = counts }
-        if counts.isEmpty {
+        guard !engine.state.queued.isEmpty || !engine.state.unrecordedNotes.isEmpty else {
             queueTimer?.cancel()
             queueTimer = nil
-        } else if queueTimer == nil {
-            queueTimer = Task { @MainActor [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: Self.queueRetryInterval)
-                    guard let self, !Task.isCancelled else { return }
-                    self.engine.drainQueues()
-                    if self.engine.state.queued.isEmpty {
-                        self.queueTimer = nil
-                        return
-                    }
-                }
-            }
+            queueTimerFires = .distantFuture
+            return
+        }
+        let backstop = Date().addingTimeInterval(Self.queueRetryInterval)
+        // A little late rather than early, so the delay is over when it fires.
+        let paced = engine.nextPacedDelivery.map { $0.addingTimeInterval(0.1) } ?? .distantFuture
+        let fires = min(backstop, paced)
+        guard queueTimer == nil || fires < queueTimerFires else { return }
+        queueTimer?.cancel()
+        queueTimerFires = fires
+        queueTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, fires.timeIntervalSinceNow)))
+            guard let self, !Task.isCancelled else { return }
+            self.queueTimer = nil
+            self.engine.drainQueues()
+            // Sets the timer again while anything still waits.
+            self.stateChanged()
         }
     }
+
+    /// A chat may have become free: every queue is offered again.
+    func retry() {
+        guard started else { return }
+        engine.drainQueues()
+    }
+
+    #if DEBUG
+        /// Reads the saved state again, as a relaunch does, or starts empty.
+        func _reloadForTesting(empty: Bool = false) {
+            queueTimer?.cancel()
+            queueTimer = nil
+            holdTimer?.cancel()
+            engine = makeEngine(state: empty ? ChatRelayState() : Self.loadState())
+            started = false
+            stateChanged()
+        }
+    #endif
 
     // MARK: - API for the chat tools
 
     /// Sends `body` from `fromChatId` to `toChatId`, waking the receiver now
-    /// or, when messages are waiting for it, in turn after them.
+    /// or, when it is busy or messages are waiting for it, later and in order.
     /// `fromChatId` must be the calling chat as bound by the host (never an
     /// id the model supplied). `inReplyTo` nil: a new message, which the
     /// receiver is asked to answer and is acknowledged automatically if it
@@ -141,13 +177,12 @@ final class ChatRelayService: ObservableObject {
         return receipt
     }
 
-    /// The owner chose Deliver Waiting Messages for `chatId`: its wake limit
-    /// starts over and every message waiting for it goes, in order.
+    /// The owner chose Deliver Waiting Messages for `chatId`: any pacing
+    /// delay ends and its queue is offered now, in order.
     func deliverWaitingMessages(to chatId: UUID) {
         start()
-        HostContinuationInbox.shared.noteTurn(sessionId: chatId)
         engine.deliverWaiting(to: chatId)
-        Self.log.info("delivered waiting messages to \(chatId, privacy: .public) at the owner's request")
+        Self.log.info("offered waiting messages to \(chatId, privacy: .public) at the owner's request")
     }
 
     /// `chatId` will answer `messageId` later: its automatic acknowledgement
@@ -197,13 +232,13 @@ final class ChatRelayService: ObservableObject {
 
     // MARK: - Hooks from ChatSession
 
-    /// A turn that wasn't a host continuation started in `chatId` (a person
-    /// typed): the loop guard starts over for every pair it is in, messages
-    /// paused between it and other chats are released, and the queues are
-    /// tried again.
+    /// A turn that wasn't a host continuation is starting in `chatId` (a
+    /// person typed): pacing starts over for every pair it is in. Queues are
+    /// tried after this turn has started, so nothing gets in ahead of it.
     func noteHumanTurn(chatId: UUID) {
         start()
         engine.noteHumanTurn(chatId: chatId)
+        HostTurnDelivery.nudge()
     }
 
     /// Messages waiting to be handed to `chatId`.
@@ -243,17 +278,33 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
         liveSession(chatId)?.agentId ?? storedSummary(chatId)?.agentId
     }
 
-    func wake(chatId: UUID, text: String) -> Bool {
-        // Asked first, so the retry timer doesn't log a refusal every pass.
-        guard HostContinuationInbox.shared.acceptsMore(sessionId: chatId) else { return false }
-        let agentId = Self.agentId(of: chatId)
-        return HostContinuationInbox.shared.add(text: text, sessionId: chatId, agentId: agentId)
+    func wake(chatId: UUID, text: String, done: @escaping @MainActor (HostTurnOutcome) -> Void) {
+        // Results kept there came first (an earlier version put messages there).
+        guard !HostContinuationInbox.shared.hasEntries(for: chatId) else { return done(.busy) }
+        HostTurnDelivery.offer(text, turnId: UUID(), to: chatId, done: done)
+    }
+
+    func findSaved(
+        _ texts: [UUID: String],
+        in chatId: UUID,
+        done: @escaping @MainActor (Set<UUID>?) -> Void
+    ) {
+        Task { @MainActor in
+            switch await HostTurnDelivery.stored(chatId) {
+            case .unreadable: done(nil)
+            case .missing: done([])
+            case .found(let session):
+                let userTexts = session.turns.filter { $0.role == .user }.map(\.content)
+                done(Set(texts.filter { _, text in userTexts.contains { $0.contains(text) } }.keys))
+            }
+        }
     }
 
     func record(chatId: UUID, text: String) -> ChatRelayRecordOutcome {
         let turn = ChatTurnData(role: .user, content: text, createdAt: Date())
         if let live = Self.liveSession(chatId) {
-            guard !live.isStreaming, live.awaitingClarify == nil else { return .busy }
+            // A transcript still loading would be saved back with only this turn.
+            guard live.isFreeForHostNote else { return .busy }
             live.appendHostedTurns([turn])
             live.markHostedTranscriptChanged()
             live.save()
@@ -280,10 +331,18 @@ enum ChatRelayStore {
     static var url: URL { OsaurusPaths.chatHistory().appendingPathComponent("chat-relay.json") }
 
     static func load(from url: URL = ChatRelayStore.url) -> ChatRelayState {
-        guard let data = try? EncryptedFileStore.readPolicyAware(plaintextURL: url),
-            let state = try? JSONDecoder().decode(ChatRelayState.self, from: data)
-        else { return ChatRelayState() }
-        return state
+        guard EncryptedFileStore.existingTwin(forPlaintextURL: url) != nil else { return ChatRelayState() }
+        do {
+            return try JSONDecoder().decode(
+                ChatRelayState.self,
+                from: EncryptedFileStore.readPolicyAware(plaintextURL: url)
+            )
+        } catch {
+            Logger(subsystem: "ai.osaurus", category: "chat.relay")
+                .error("saved state is unreadable: \(String(describing: error), privacy: .public)")
+            HostContinuationInbox.Store.setAside(url)
+            return ChatRelayState()
+        }
     }
 
     /// Queues `state` for disk and returns at once (callers are on the main

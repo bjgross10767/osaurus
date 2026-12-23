@@ -69,7 +69,7 @@ extension ChatSession {
     /// Adds the user's turn with a request for `host` to answer it, and
     /// saves. False while the host is offline or still on the previous turn.
     @discardableResult
-    func sendToHost(_ text: String, attachments: [Attachment], host: String) -> Bool {
+    func sendToHost(_ text: String, attachments: [Attachment], host: String, turnId: UUID? = nil) -> Bool {
         guard !isWaitingOnHost, remoteReply == nil, SyncHostedRunMonitor.shared.isConnected(host) else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return false }
@@ -77,7 +77,7 @@ extension ChatSession {
             sessionId = UUID()
             createdAt = Date()
         }
-        let turn = ChatTurn(role: .user, content: trimmed, attachments: attachments)
+        let turn = ChatTurn(role: .user, content: trimmed, attachments: attachments, id: turnId ?? UUID())
         turn.hostRun = HostRunRequest(device: host)
         turns.append(turn)
         hostStopRequest = nil

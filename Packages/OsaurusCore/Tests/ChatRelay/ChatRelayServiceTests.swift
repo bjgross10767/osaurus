@@ -11,14 +11,23 @@ private final class FakeSink: ChatRelayDeliverySink {
     var recorded: [(chatId: UUID, text: String)] = []
     var busy: Set<UUID> = []
     var refusesWake = false
-    /// Chats that won't be woken (their wake limit is reached).
+    /// Chats that can't take a turn now.
     var refusesWakeFor: Set<UUID> = []
     var titles: [UUID: String] = [:]
 
-    func wake(chatId: UUID, text: String) -> Bool {
-        guard !refusesWake, !refusesWakeFor.contains(chatId) else { return false }
+    func wake(chatId: UUID, text: String, done: @escaping @MainActor (HostTurnOutcome) -> Void) {
+        guard !refusesWake, !refusesWakeFor.contains(chatId) else { return done(.busy) }
         woken.append((chatId, text))
-        return true
+        done(.accepted)
+    }
+
+    func findSaved(
+        _ texts: [UUID: String],
+        in chatId: UUID,
+        done: @escaping @MainActor (Set<UUID>?) -> Void
+    ) {
+        let turns = woken.filter { $0.chatId == chatId }.map(\.text)
+        done(Set(texts.filter { _, text in turns.contains { $0.contains(text) } }.keys))
     }
 
     func record(chatId: UUID, text: String) -> ChatRelayRecordOutcome {
@@ -95,7 +104,9 @@ struct ChatRelayServiceTests {
         #expect(sink.woken[0].chatId == b)
         #expect(sink.woken[0].text == ChatRelayFormatter.render(message))
         #expect(engine.state.pendingReplies == [message])
-        #expect(saves == 1)
+        // Saved before it was offered, when it was taken, and when it was found in the transcript.
+        #expect(saves == 3)
+        #expect(engine.state.queued.isEmpty)
     }
 
     @Test("a refused wake queues the message and counts nothing until it goes")
@@ -104,7 +115,7 @@ struct ChatRelayServiceTests {
         sink.refusesWake = true
         let engine = makeEngine(sink)
         let receipt = try engine.submit(fromChatId: a, fromTitle: "A", toChatId: b, body: "hi", inReplyTo: nil)
-        #expect(receipt.delivery == .queued(position: 1, reason: .wakeLimit))
+        #expect(receipt.delivery == .queued(position: 1, reason: .busy))
         #expect(sink.woken.isEmpty)
         #expect(engine.state.queued.map(\.message.id) == [receipt.message.id])
         #expect(engine.state.exchangeCounts.isEmpty)
@@ -115,31 +126,30 @@ struct ChatRelayServiceTests {
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 1)
     }
 
-    @Test("the loop guard pauses the 4th new message instead of refusing it; a human turn delivers it")
-    func loopGuard() throws {
+    @Test("the 4th new message between two chats is paced; someone else's message takes it along")
+    func pacingDoesNotHoldUpOthers() throws {
         let sink = FakeSink()
-        let engine = makeEngine(sink)
+        let clock = RelayTestClock()
+        let engine = makeEngine(sink, clock: clock)
         try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "1", inReplyTo: nil)
         try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "2", inReplyTo: nil)
         try engine.send(fromChatId: a, fromTitle: "A", toChatId: b, body: "3", inReplyTo: nil)
-        let paused = try engine.submit(fromChatId: b, fromTitle: "B", toChatId: a, body: "4", inReplyTo: nil)
-        #expect(paused.delivery == .queued(position: 1, reason: .loopPause))
+        let paced = try engine.submit(fromChatId: b, fromTitle: "B", toChatId: a, body: "4", inReplyTo: nil)
+        #expect(paced.delivery == .queued(position: 1, reason: .paced))
         #expect(sink.woken.count == 3)
-        // Another pair is not paused, but A gets its messages in order: C's waits behind B's.
-        let fromC = try engine.submit(fromChatId: c, fromTitle: "C", toChatId: a, body: "x", inReplyTo: nil)
-        #expect(fromC.delivery == .queued(position: 2, reason: .loopPause))
         // A different receiver is not held up.
         let toB = try engine.submit(fromChatId: c, fromTitle: "C", toChatId: b, body: "y", inReplyTo: nil)
         #expect(toB.delivery == .delivered)
-        #expect(sink.woken.count == 4)
-        // A person types in B: the A-B pair starts over and A's queue drains in order.
-        engine.noteHumanTurn(chatId: b)
-        #expect(sink.woken.count == 6)
-        #expect(sink.woken[4].text == ChatRelayFormatter.render(paused.message))
-        #expect(sink.woken[5].text == ChatRelayFormatter.render(fromC.message))
+        // C is not in the slow pair: its message goes now, after B's, in one turn.
+        let fromC = try engine.submit(fromChatId: c, fromTitle: "C", toChatId: a, body: "x", inReplyTo: nil)
+        #expect(fromC.delivery == .delivered)
+        #expect(sink.woken.count == 5)
+        #expect(
+            sink.woken[4].text
+                == ChatRelayFormatter.turnText([paced.message, fromC.message].map { ChatRelayFormatter.render($0) })
+        )
         #expect(engine.state.queued.isEmpty)
-        // Released by a person, so B's did not count; C's did.
-        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == nil)
+        #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 4)
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(c, a)] == 1)
     }
 
@@ -169,7 +179,7 @@ struct ChatRelayServiceTests {
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 1)
     }
 
-    @Test("in_reply_to naming no pending message counts and can be paused")
+    @Test("in_reply_to naming no pending message counts and can be paced")
     func inReplyToIsNoGuardBypass() throws {
         let sink = FakeSink()
         let engine = makeEngine(sink)
@@ -185,14 +195,14 @@ struct ChatRelayServiceTests {
         #expect(cited.regarding == first.id)
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 3)
         #expect(engine.state.pendingReplies.map { $0.id } == [first.id, unknown.id, cited.id])
-        // Limit reached: the real reply still goes through, and so does a second one from the receiver.
+        // Pacing has begun: the real reply still goes through, and so does a second one from the receiver.
         try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "done", inReplyTo: first.id)
         let second = try engine.send(fromChatId: b, fromTitle: "B", toChatId: a, body: "again", inReplyTo: first.id)
         #expect(second.inReplyTo == first.id)
         #expect(sink.woken.count == 5)
-        // A non-pending in_reply_to is paused like any new message.
+        // A non-pending in_reply_to is paced like any new message.
         let z = try engine.submit(fromChatId: b, fromTitle: "B", toChatId: a, body: "z", inReplyTo: UUID())
-        #expect(z.delivery == .queued(position: 1, reason: .loopPause))
+        #expect(z.delivery == .queued(position: 1, reason: .paced))
         #expect(sink.woken.count == 5)
         #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(a, b)] == 3)
     }
@@ -300,7 +310,7 @@ struct ChatRelayServiceTests {
             #expect(text.contains("message id \(message.id.uuidString.lowercased())) about your message \(originalId)"))
             #expect(!text.hasPrefix("📨 Reply from"))
             #expect(text.contains("A reply is required"))
-            // Counted by the loop guard like any new message.
+            // Counted for pacing like any new message.
             #expect(engine.state.exchangeCounts[ChatRelayState.pairKey(others[index], a)] == 1)
         }
         // The original is still waiting for B, and B's reply still settles it.
@@ -313,9 +323,10 @@ struct ChatRelayServiceTests {
         engine.turnEnded(chatId: a) { _ in true }
         #expect(Set(sink.recorded.map(\.chatId)) == Set(others))
         #expect(sink.recorded.count == others.count)
-        // The loop guard applies: a fourth "reply" from the same outsider is paused.
+        // Pacing applies: a fourth "reply" from the same outsider waits.
         try engine.send(fromChatId: others[0], fromTitle: "Other", toChatId: a, body: "2", inReplyTo: original.id)
         try engine.send(fromChatId: others[0], fromTitle: "Other", toChatId: a, body: "3", inReplyTo: original.id)
+        // The three so far were delivered at the same instant, so the fourth is spaced out.
         let fourth = try engine.submit(
             fromChatId: others[0],
             fromTitle: "Other",
@@ -323,7 +334,7 @@ struct ChatRelayServiceTests {
             body: "4",
             inReplyTo: original.id
         )
-        #expect(fourth.delivery == .queued(position: 1, reason: .loopPause))
+        #expect(fourth.delivery == .queued(position: 1, reason: .paced))
     }
 
     @Test("a message about one the receiver did not send says so without \"your\"")
@@ -770,11 +781,11 @@ struct ChatRelayServiceTests {
         #expect(loaded == engine.state)
         #expect(loaded.pendingReplies.contains(message))
 
-        // After a "relaunch" the guard still holds and the pending message is still owed.
+        // After a "relaunch" pacing still holds and the pending message is still owed.
         let sink2 = FakeSink()
         let relaunched = makeEngine(sink2, state: loaded)
         let paused = try relaunched.submit(fromChatId: b, fromTitle: "B", toChatId: a, body: "4", inReplyTo: nil)
-        #expect(paused.delivery == .queued(position: 1, reason: .loopPause))
+        #expect(paused.delivery == .queued(position: 1, reason: .paced))
         #expect(sink2.woken.isEmpty)
         relaunched.turnEnded(chatId: b) { $0.id == message.id }
         #expect(sink2.recorded.count == 1)

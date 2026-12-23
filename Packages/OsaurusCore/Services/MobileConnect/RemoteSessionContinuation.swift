@@ -252,6 +252,7 @@ enum RemoteSessionContinuation {
         phoneRuns.removeValue(forKey: sessionId)
         SessionActivityMonitor.shared.reportSession(sessionId, status: nil)
         ChatWindowManager.shared.session(forSessionId: sessionId)?.sendHeldForPhone()
+        HostTurnDelivery.nudge()
     }
 
     /// Image prompts starting a phone chat, by chat id, with the agent to
