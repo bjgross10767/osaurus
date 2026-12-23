@@ -52,7 +52,9 @@ struct DispatchSessionContinuationTests {
 
     private func temporaryFolder(_ label: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "osaurus-dc-\(label)-\(UUID().uuidString.prefix(8))", isDirectory: true)
+            "osaurus-dc-\(label)-\(UUID().uuidString.prefix(8))",
+            isDirectory: true
+        )
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -76,8 +78,13 @@ struct DispatchSessionContinuationTests {
     private func activeTask(for sessionId: UUID, in manager: BackgroundTaskManager) -> BackgroundTaskState {
         let context = ExecutionContext(agentId: UUID())
         let state = BackgroundTaskState(
-            id: sessionId, taskTitle: "running", agentId: context.agentId,
-            chatSession: context.chatSession, executionContext: context, showToast: false)
+            id: sessionId,
+            taskTitle: "running",
+            agentId: context.agentId,
+            chatSession: context.chatSession,
+            executionContext: context,
+            showToast: false
+        )
         manager.registerTaskForTesting(state)
         return state
     }
@@ -104,7 +111,11 @@ struct DispatchSessionContinuationTests {
 
             #expect(
                 DispatchSessionContinuation.refusal(
-                    sessionId: chat.id, agentId: agent.id, prompt: "status", callerOwnsThisMac: true) == nil
+                    sessionId: chat.id,
+                    agentId: agent.id,
+                    prompt: "status",
+                    callerOwnsThisMac: true
+                ) == nil
             )
             let request = DispatchSessionContinuation.request(
                 prompt: "status",
@@ -156,7 +167,11 @@ struct DispatchSessionContinuationTests {
             }
 
             let request = DispatchSessionContinuation.request(
-                prompt: "status", agentId: agent.id, sessionId: chat.id, externalSurface: false)
+                prompt: "status",
+                agentId: agent.id,
+                sessionId: chat.id,
+                externalSurface: false
+            )
             _ = try #require(await BackgroundTaskManager.shared.dispatchChat(request))
             try await waitUntil("the reply is stored") {
                 store.loadSession(id: chat.id)?.turns.last?.content == "Done."
@@ -196,12 +211,20 @@ struct DispatchSessionContinuationTests {
             #expect(DispatchSessionContinuation.liveSession(chat.id, manager: manager) == nil)
             #expect(
                 DispatchSessionContinuation.refusal(
-                    sessionId: chat.id, agentId: agent.id, prompt: "status", callerOwnsThisMac: true,
-                    manager: manager) == nil
+                    sessionId: chat.id,
+                    agentId: agent.id,
+                    prompt: "status",
+                    callerOwnsThisMac: true,
+                    manager: manager
+                ) == nil
             )
 
             let request = DispatchSessionContinuation.request(
-                prompt: "status", agentId: agent.id, sessionId: chat.id, externalSurface: false)
+                prompt: "status",
+                agentId: agent.id,
+                sessionId: chat.id,
+                externalSurface: false
+            )
             #expect(request.showToast, "a chat not open on the Mac still notifies")
             let handle = try #require(await manager.dispatchChat(request))
             #expect(handle.id == chat.id)
@@ -231,7 +254,11 @@ struct DispatchSessionContinuationTests {
             let chat = macChat(agentId: agentId)
             try SyncConversationStore.shared.saveSession(chat)
             let refusal = DispatchSessionContinuation.refusal(
-                sessionId: chat.id, agentId: agentId, prompt: "status", callerOwnsThisMac: false)
+                sessionId: chat.id,
+                agentId: agentId,
+                prompt: "status",
+                callerOwnsThisMac: false
+            )
             #expect(refusal == .ownerOnly)
             #expect(refusal?.status == .forbidden)
             #expect(refusal?.code == "owner_only")
@@ -257,13 +284,21 @@ struct DispatchSessionContinuationTests {
             try SyncConversationStore.shared.saveSession(chat)
 
             let refusal = DispatchSessionContinuation.refusal(
-                sessionId: chat.id, agentId: other.id, prompt: "status", callerOwnsThisMac: true)
+                sessionId: chat.id,
+                agentId: other.id,
+                prompt: "status",
+                callerOwnsThisMac: true
+            )
             #expect(refusal == .agentMismatch)
             #expect(refusal?.status == .conflict)
             #expect(refusal?.code == "session_agent_mismatch")
             // The dispatcher refuses it too: no new chat in its place.
             let request = DispatchSessionContinuation.request(
-                prompt: "status", agentId: other.id, sessionId: chat.id, externalSurface: false)
+                prompt: "status",
+                agentId: other.id,
+                sessionId: chat.id,
+                externalSurface: false
+            )
             #expect(await BackgroundTaskManager.shared.dispatchChat(request) == nil)
             #expect(SyncConversationStore.shared.loadSession(id: chat.id)?.turns.count == 2)
         }
@@ -277,7 +312,11 @@ struct DispatchSessionContinuationTests {
             let agentId = UUID()
             #expect(
                 DispatchSessionContinuation.refusal(
-                    sessionId: UUID(), agentId: agentId, prompt: "status", callerOwnsThisMac: true)
+                    sessionId: UUID(),
+                    agentId: agentId,
+                    prompt: "status",
+                    callerOwnsThisMac: true
+                )
                     == .sessionNotFound
             )
             let chat = macChat(agentId: agentId)
@@ -285,7 +324,11 @@ struct DispatchSessionContinuationTests {
             RemoteSessionContinuation.beginPhoneRun(chat.id)
             defer { RemoteSessionContinuation.endPhoneRun(chat.id) }
             let refusal = DispatchSessionContinuation.refusal(
-                sessionId: chat.id, agentId: agentId, prompt: "status", callerOwnsThisMac: true)
+                sessionId: chat.id,
+                agentId: agentId,
+                prompt: "status",
+                callerOwnsThisMac: true
+            )
             #expect(refusal == .busy)
             #expect(refusal?.status == .conflict)
             #expect(refusal?.code == "session_busy")
@@ -294,7 +337,11 @@ struct DispatchSessionContinuationTests {
             // after the HTTP check still keeps the message out.
             let manager = BackgroundTaskManager.makeForTesting()
             let continued = DispatchSessionContinuation.request(
-                prompt: "status", agentId: agentId, sessionId: chat.id, externalSurface: false)
+                prompt: "status",
+                agentId: agentId,
+                sessionId: chat.id,
+                externalSurface: false
+            )
             #expect(manager.lookupReattachableSession(for: continued) == nil)
         }
     }
@@ -315,7 +362,12 @@ struct DispatchSessionContinuationTests {
             defer { manager.finalizeTask(state.id) }
 
             let refusal = DispatchSessionContinuation.refusal(
-                sessionId: chat.id, agentId: agentId, prompt: "status", callerOwnsThisMac: true, manager: manager)
+                sessionId: chat.id,
+                agentId: agentId,
+                prompt: "status",
+                callerOwnsThisMac: true,
+                manager: manager
+            )
             #expect(refusal == .busy)
             #expect(refusal?.code == "session_busy")
             #expect(RemoteSessionContinuation.isDispatchReplying(chat.id, manager: manager))
@@ -324,7 +376,11 @@ struct DispatchSessionContinuationTests {
             // real reason.
             #expect(
                 DispatchSessionContinuation.refusalAfterDispatchFailed(
-                    sessionId: chat.id, agentId: agentId, prompt: "status", manager: manager) == .busy
+                    sessionId: chat.id,
+                    agentId: agentId,
+                    prompt: "status",
+                    manager: manager
+                ) == .busy
             )
         }
     }
@@ -341,7 +397,11 @@ struct DispatchSessionContinuationTests {
             try SyncConversationStore.shared.saveSession(chat)
             let manager = BackgroundTaskManager.makeForTesting()
             let refusal = DispatchSessionContinuation.refusalAfterDispatchFailed(
-                sessionId: chat.id, agentId: agentId, prompt: "status", manager: manager)
+                sessionId: chat.id,
+                agentId: agentId,
+                prompt: "status",
+                manager: manager
+            )
             #expect(refusal == .dispatchFailed)
             #expect(refusal.status == .internalServerError)
             #expect(refusal.code == "dispatch_failed")
@@ -354,7 +414,11 @@ struct DispatchSessionContinuationTests {
     func aBuiltInAgentIsRefusedWithItsOwnCode() async throws {
         for id in [Agent.defaultId, Agent.architectId] {
             let refusal = DispatchSessionContinuation.refusal(
-                sessionId: UUID(), agentId: id, prompt: "status", callerOwnsThisMac: true)
+                sessionId: UUID(),
+                agentId: id,
+                prompt: "status",
+                callerOwnsThisMac: true
+            )
             #expect(refusal == .builtInAgent)
             #expect(refusal?.status == .forbidden)
             #expect(refusal?.code == "built_in_agent_not_exposable")
@@ -367,12 +431,19 @@ struct DispatchSessionContinuationTests {
         let claude = HarnessSelection.resolved(HarnessRuntime(name: "Claude Code", kind: .claudeCode))
         let pi = HarnessSelection.resolved(HarnessRuntime(name: "Pi", kind: .piRPC))
         func check(
-            _ prompt: String, harness: HarnessSelection? = nil, host: String? = nil,
-            busy: Bool = false, onboarding: Bool = false
+            _ prompt: String,
+            harness: HarnessSelection? = nil,
+            host: String? = nil,
+            busy: Bool = false,
+            onboarding: Bool = false
         ) -> DispatchSessionContinuation.Refusal? {
             DispatchSessionContinuation.sendRefusal(
-                prompt: prompt, harness: harness, hostDeviceElsewhere: host,
-                localModelBusy: busy, onboarding: onboarding)
+                prompt: prompt,
+                harness: harness,
+                hostDeviceElsewhere: host,
+                localModelBusy: busy,
+                onboarding: onboarding
+            )
         }
         for command in ["/fast", " /FAST on ", "/fast off"] {
             let refusal = check(command, harness: claude)
@@ -419,11 +490,19 @@ struct DispatchSessionContinuationTests {
 
             #expect(
                 DispatchSessionContinuation.refusal(
-                    sessionId: chat.id, agentId: agent.id, prompt: "status", callerOwnsThisMac: true,
-                    manager: manager) == .hostedElsewhere
+                    sessionId: chat.id,
+                    agentId: agent.id,
+                    prompt: "status",
+                    callerOwnsThisMac: true,
+                    manager: manager
+                ) == .hostedElsewhere
             )
             let request = DispatchSessionContinuation.request(
-                prompt: "status", agentId: agent.id, sessionId: chat.id, externalSurface: false)
+                prompt: "status",
+                agentId: agent.id,
+                sessionId: chat.id,
+                externalSurface: false
+            )
             let handle = try #require(await manager.dispatchChat(request))
             try await waitUntil("the task fails with the reason", timeout: 5) {
                 if case .failed(let summary) = manager.backgroundTasks[handle.id]?.status {
@@ -442,7 +521,9 @@ struct DispatchSessionContinuationTests {
         // Absent or null: no continuation, the dispatch runs as before
         // (`session_id` keeps mapping to the external session key).
         #expect(DispatchSessionContinuation.requestedSessionId(in: ["prompt": "hi", "session_id": "abc"]) == nil)
-        #expect(DispatchSessionContinuation.requestedSessionId(in: ["prompt": "hi", "osaurus_session_id": NSNull()]) == nil)
+        #expect(
+            DispatchSessionContinuation.requestedSessionId(in: ["prompt": "hi", "osaurus_session_id": NSNull()]) == nil
+        )
         #expect(
             DispatchSessionContinuation.requestedSessionId(in: ["osaurus_session_id": "not-a-uuid"])
                 == .failure(.invalidSessionId)
@@ -462,10 +543,19 @@ struct DispatchSessionContinuationTests {
             let chat = macChat(agentId: agentId)
             try SyncConversationStore.shared.saveSession(chat)
             let manager = BackgroundTaskManager.makeForTesting()
-            let plain = DispatchRequest(prompt: "status", agentId: agentId, showToast: false, continueSessionId: chat.id)
+            let plain = DispatchRequest(
+                prompt: "status",
+                agentId: agentId,
+                showToast: false,
+                continueSessionId: chat.id
+            )
             #expect(manager.lookupReattachableSession(for: plain) == nil)
             let continued = DispatchSessionContinuation.request(
-                prompt: "status", agentId: agentId, sessionId: chat.id, externalSurface: false)
+                prompt: "status",
+                agentId: agentId,
+                sessionId: chat.id,
+                externalSurface: false
+            )
             #expect(manager.lookupReattachableSession(for: continued)?.data.id == chat.id)
         }
     }
