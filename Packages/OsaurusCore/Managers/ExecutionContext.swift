@@ -273,7 +273,12 @@ public final class ExecutionContext: ObservableObject {
 
     /// Begin execution with the given prompt.
     @discardableResult
-    public func start(prompt: String, taskIntent: ChatTaskIntent? = nil, generationOverrides: ChatTurnOverrides? = nil) async -> String? {
+    public func start(
+        prompt: String,
+        taskIntent: ChatTaskIntent? = nil,
+        generationOverrides: ChatTurnOverrides? = nil,
+        attachments: [Attachment] = []
+    ) async -> String? {
         do { try generationOverrides?.validate(forWorkspaceAgent: workspaceTarget != nil) }
         catch {
             let message = error.localizedDescription
@@ -289,10 +294,20 @@ public final class ExecutionContext: ObservableObject {
             // of files. The run still executes (the result must reach the
             // watcher log/UI), but the model is told the truth up front so it
             // reports the real problem instead of inventing one.
-            chatSession.send(folderFailure + "\n\n" + prompt, taskIntent: taskIntent, turnOverrides: generationOverrides)
+            chatSession.send(
+                folderFailure + "\n\n" + prompt,
+                attachments: attachments,
+                taskIntent: taskIntent,
+                turnOverrides: generationOverrides
+            )
             return nil
         }
-        chatSession.send(prompt, taskIntent: taskIntent, turnOverrides: generationOverrides)
+        chatSession.send(
+            prompt,
+            attachments: attachments,
+            taskIntent: taskIntent,
+            turnOverrides: generationOverrides
+        )
         return nil
     }
 

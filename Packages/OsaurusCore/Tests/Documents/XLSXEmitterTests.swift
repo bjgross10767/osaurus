@@ -265,7 +265,7 @@ struct XLSXEmitterTests {
         )
     }
 
-    private static func singleCellWorkbook(value: Workbook.CellValue) -> Workbook {
+    static func singleCellWorkbook(value: Workbook.CellValue) -> Workbook {
         Workbook(
             sheets: [
                 Workbook.Sheet(

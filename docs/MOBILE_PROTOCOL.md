@@ -1530,6 +1530,21 @@ nothing: the dispatch runs exactly as before. A Mac that supports this
 lists `"dispatch_continue"` in `features` (§14.5 above); an older Mac
 ignores the field and starts a new chat, so check for it first.
 
+**Files with a message.** Both routes take `osaurus_attachments`, a list of
+`{"type":"image","mime","data"}` and
+`{"type":"document","filename","mime","data"}` with base64 `data`, from the
+master key only (loopback or the Secure Channel, no browser `Origin`; anyone
+else is `403 owner_only`). At most 8 items, 4 pictures, 3 MB a picture, 5 MB a
+document, 7 MB together, decoded. They land on the message's user turn as the
+Mac's composer would attach them, and a `/run` that continues a chat replays
+the chat's stored documents, and its pictures when the model has vision. A bad
+item refuses the whole request with a plain HTTP status before anything is
+sent: `400 invalid_attachment`, `413 attachment_too_large`,
+`415 unsupported_attachment`, and on `/run` `415 vision_not_supported`. A Mac
+that supports this lists `"run_attachments"` and `"dispatch_attachments"` in
+`features` on `GET /agents/{id}`; an older Mac ignores the field, so check
+first. Details: OpenAI_API_GUIDE.md, "Sending Pictures and Documents".
+
 ### 14.6 `GET /projects`
 
 ```json

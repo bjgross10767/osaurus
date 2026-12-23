@@ -68,12 +68,13 @@ enum ChatHistoryWriter {
                 var turn = ChatTurnData(
                     id: UUID(),
                     role: MessageRole(rawValue: msg.role) ?? .assistant,
-                    content: injected?.rest ?? msg.content ?? "",
+                    content: msg.sentTurn?.text ?? injected?.rest ?? msg.content ?? "",
                     // Images the client sent inline (data URLs) are kept, as a
                     // Mac chat keeps its own; otherwise the saved chat loses
                     // the photo the model was shown. Large ones spill to the
-                    // blob store when the turn is written.
-                    attachments: msg.imageDataFromParts.map(Attachment.image),
+                    // blob store when the turn is written. A run's own
+                    // `osaurus_attachments` are kept as the files they were.
+                    attachments: msg.sentTurn?.attachments ?? msg.imageDataFromParts.map(Attachment.image),
                     toolCalls: msg.tool_calls,
                     toolCallId: msg.tool_call_id,
                     toolResults: [:],

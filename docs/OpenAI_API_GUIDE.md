@@ -927,6 +927,29 @@ The bytes of a file an agent shared, as its `share_artifact` tool result names i
 - Dispatch answers `202 {"id", "status": "running", "poll_url", "osaurus_session_id"}`; the task id is the chat's id, and `GET /tasks/{id}` reports it again as `session_id` once the reply ends.
 - `/run` streams, and still refuses Claude Code agents (use dispatch for them). `400` comes before the stream opens; `session_not_found`, `session_agent_mismatch` and `session_busy` end the stream with an error event whose `code` names the reason. With `"osaurus_create_session": true` sent by the paired phone's own key an unknown id starts that chat; from any other caller an unknown id is `session_not_found`.
 
+### Sending Pictures and Documents: `osaurus_attachments`
+
+`POST /agents/{id}/run` and `POST /agents/{id}/dispatch` (a new chat or one named with `osaurus_session_id`) take an optional list of files that go with the message:
+
+```json
+{
+  "prompt": "What changed between these?",
+  "osaurus_attachments": [
+    {"type": "image", "mime": "image/jpeg", "data": "<base64>"},
+    {"type": "document", "filename": "notes.pdf", "mime": "application/pdf", "data": "<base64>"}
+  ]
+}
+```
+
+They become the attachments the Mac's composer makes: a document is read by the same parser and reaches the model as text, a picture as a picture. Nothing is written into a working folder. On `/run` they go with the last user message, and a run that continues a chat saves them on that turn; the chat's stored pictures (for a model with vision) and documents are replayed on later runs. With files, `prompt` may be empty.
+
+- Pictures: PNG, JPEG, GIF, WebP, HEIC (sent on as JPEG). Documents: PDF, DOCX, DOC, RTF, XLSX, PPTX, POTX, HTML, CSV, and any text file (source code, Markdown, JSON, logs). A PDF with no text becomes pictures of its first 20 pages.
+- Limits on the decoded files: 8 items, 4 of them pictures, 3 MB a picture, 5 MB a document, 7 MB together. Text past 500,000 characters is cut with a note, as in the composer.
+- `data` is standard padded base64 with no line breaks and no `data:` prefix. The bytes must match `mime` and the filename's extension; `application/octet-stream` leaves it to the bytes. Only the filename's last path component is kept.
+- One bad item refuses the whole request before anything is sent (on `/run`, before the stream opens), as `{"error", "message", "item"}` where `item` is the index at fault: `400 invalid_attachment` (shape, base64, filename), `413 attachment_too_large`, `415 unsupported_attachment` (archives, programs, empty or damaged files, links, a type that doesn't match the bytes). `/run` also answers `415 vision_not_supported` when its model can't read pictures; a dispatched chat's task fails with that reason instead.
+- Only the all-agents key may send them, from this Mac or through the Secure Channel and with no browser `Origin`. Anyone else who passes the route's other checks gets `403 owner_only`; the field is never ignored.
+- `GET /agents/{id}` lists `run_attachments` and `dispatch_attachments` in `features`.
+
 ---
 
 
