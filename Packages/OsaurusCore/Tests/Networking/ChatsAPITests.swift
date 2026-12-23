@@ -66,7 +66,9 @@ struct ChatsAPIParsingTests {
             try ChatsAPI.parsePage(["before": before.uuidString, "limit": "200"]).get()
                 == ChatsAPI.Page(before: before, limit: 200)
         )
-        for bad in [["limit": "0"], ["limit": "201"], ["limit": "x"], ["before": "nope"]] {
+        #expect(try ChatsAPI.parsePage(["detail": "full"]).get() == ChatsAPI.Page(full: true))
+        #expect(try ChatsAPI.parsePage(["detail": "default"]).get() == ChatsAPI.Page())
+        for bad in [["limit": "0"], ["limit": "201"], ["limit": "x"], ["before": "nope"], ["detail": "all"]] {
             guard case .failure(let reply) = ChatsAPI.parsePage(bad) else {
                 Issue.record("\(bad) parsed")
                 continue
@@ -145,7 +147,7 @@ struct ChatsAPIParsingTests {
 
     @Test func detailCarriesTurnsAsLabelsOnly() throws {
         let session = Self.richSession()
-        let object = try ChatsAPI.detailObject(session: session, page: ChatsAPI.Page()) { _ in "Agent" }.get()
+        let object = try ChatsAPI.detailObject(session: session, page: ChatsAPI.Page(), agents: .init()).get()
         let turns = try #require(object["turns"] as? [[String: Any]])
         #expect(turns.compactMap { $0["text"] as? String } == ["done", "searching", "look this up"])
         #expect(object["next_before"] is NSNull)
@@ -154,6 +156,7 @@ struct ChatsAPIParsingTests {
 
         let assistant = turns[1]
         #expect(Set(assistant.keys) == ["id", "role", "created_at", "text", "tool_calls", "images"])
+        #expect(turns.allSatisfy { $0["thinking"] == nil && $0["documents"] == nil })
         let calls = try #require(assistant["tool_calls"] as? [[String: Any]])
         #expect(calls.compactMap { $0["name"] as? String } == ["web_search", "read_file", "shell"])
         #expect(calls.compactMap { $0["status"] as? String } == ["ok", "error", "pending"])
@@ -186,7 +189,7 @@ struct ChatsAPIParsingTests {
             ChatTurnData(role: .user, content: "draw"),
             ChatTurnData(role: .assistant, content: "Here: ![cat](\(file.absoluteString))"),
         ])
-        let object = try ChatsAPI.detailObject(session: session, page: ChatsAPI.Page()) { _ in nil }.get()
+        let object = try ChatsAPI.detailObject(session: session, page: ChatsAPI.Page(), agents: .init()).get()
         let turns = try #require(object["turns"] as? [[String: Any]])
         #expect(turns.compactMap { $0["role"] as? String } == ["assistant", "user"], "system turns are not listed")
         let reply = try #require(turns.first?["text"] as? String)
@@ -202,8 +205,9 @@ struct ChatsAPIParsingTests {
         func page(_ before: UUID?, _ limit: Int) throws -> (texts: [String], next: String?) {
             let object = try ChatsAPI.detailObject(
                 session: session,
-                page: ChatsAPI.Page(before: before, limit: limit)
-            ) { _ in nil }.get()
+                page: ChatsAPI.Page(before: before, limit: limit),
+                agents: .init()
+            ).get()
             let rows = try #require(object["turns"] as? [[String: Any]])
             return (rows.compactMap { $0["text"] as? String }, object["next_before"] as? String)
         }
@@ -222,13 +226,99 @@ struct ChatsAPIParsingTests {
         let unknown = ChatsAPI.detailObject(
             session: session,
             page: ChatsAPI.Page(before: UUID()),
-            agentName: { _ in nil }
+            agents: .init()
         )
         guard case .failure(let reply) = unknown else {
             Issue.record("unknown before accepted")
             return
         }
         #expect(reply.status == .notFound)
+    }
+
+    @Test func fullDetailCarriesThinkingToolBodiesAndDocumentText() throws {
+        let session = Self.richSession()
+        let object = try ChatsAPI.detailObject(session: session, page: ChatsAPI.Page(full: true), agents: .init())
+            .get()
+        let turns = try #require(object["turns"] as? [[String: Any]])
+        let assistant = turns[1]
+        #expect(assistant["thinking"] as? String == "THINKING-MARKER")
+        #expect(assistant["thinking_truncated"] as? Bool == false)
+        let calls = try #require(assistant["tool_calls"] as? [[String: Any]])
+        #expect(calls.compactMap { $0["arguments"] as? String } == ["ARGS-MARKER", "{}", "{}"])
+        #expect(calls[0]["output"] as? String == "OUTPUT-MARKER")
+        #expect(calls[1]["output"] as? String == "[REJECTED] no", "a folded tool turn's result")
+        #expect(calls[2]["output"] is NSNull, "no result yet")
+        #expect(calls.allSatisfy { $0["truncated"] as? Bool == false })
+
+        let user = turns[2]
+        #expect(user["thinking"] is NSNull)
+        let documents = try #require(user["documents"] as? [[String: Any]])
+        #expect(documents.count == 1)
+        #expect(Set(documents[0].keys) == ["filename", "size", "text", "truncated"])
+        #expect(documents[0]["filename"] as? String == "notes.txt")
+        #expect(documents[0]["text"] as? String == "DOC-MARKER")
+        #expect(documents[0]["size"] as? Int == 10)
+        #expect(documents[0]["truncated"] as? Bool == false)
+
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        #expect(!body.contains("FOLDER-MARKER"))
+    }
+
+    /// Each full-detail text stops at 64 KB, on a character boundary, and
+    /// says so; data folder paths in it go relative like reply text.
+    @Test func fullDetailCapsTextAndNamesNoMacPath() throws {
+        let root = OsaurusPaths.root().path
+        let file = OsaurusPaths.generatedImages().appendingPathComponent("x.png").path
+        let long = String(repeating: "é", count: ChatsAPI.maxFullTextBytes)  // 2 bytes each
+        let call = ToolCall(
+            id: "call_1",
+            type: "function",
+            function: ToolCallFunction(name: "read_file", arguments: #"{"path":"\#(file)"}"#)
+        )
+        let session = ChatSessionData(turns: [
+            ChatTurnData(
+                role: .user,
+                content: "read",
+                attachments: [
+                    Attachment.document(filename: "/Users/someone/PATH-MARKER/big.txt", content: long, fileSize: 9)
+                ]
+            ),
+            ChatTurnData(
+                role: .assistant,
+                content: "ok",
+                toolCalls: [call],
+                toolResults: ["call_1": long + file],
+                thinking: "looking at \(file)"
+            ),
+        ])
+        let object = try ChatsAPI.detailObject(session: session, page: ChatsAPI.Page(full: true), agents: .init())
+            .get()
+        let turns = try #require(object["turns"] as? [[String: Any]])
+        let reply = turns[0]
+        let thinking = try #require(reply["thinking"] as? String)
+        #expect(thinking.contains("generated-images/x.png"))
+        let calls = try #require(reply["tool_calls"] as? [[String: Any]])
+        #expect((calls[0]["arguments"] as? String)?.contains("generated-images/x.png") == true)
+        let output = try #require(calls[0]["output"] as? String)
+        #expect(output.utf8.count == ChatsAPI.maxFullTextBytes)
+        #expect(output.allSatisfy { $0 == "é" })
+        #expect(calls[0]["truncated"] as? Bool == true)
+
+        let document = try #require((turns[1]["documents"] as? [[String: Any]])?.first)
+        #expect(document["filename"] as? String == "big.txt", "the name only, never its folder")
+        #expect((document["text"] as? String)?.utf8.count == ChatsAPI.maxFullTextBytes)
+        #expect(document["truncated"] as? Bool == true)
+
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        #expect(!body.contains(root), "\(body.prefix(300))")
+        #expect(!body.contains("PATH-MARKER"))
+
+        let odd = String(repeating: "a", count: ChatsAPI.maxFullTextBytes - 1) + "é"
+        let cut = ChatsAPI.cappedText(odd)
+        #expect(cut.truncated)
+        #expect(cut.text.utf8.count == ChatsAPI.maxFullTextBytes - 1, "never half a character")
+        let short = ChatsAPI.cappedText("short")
+        #expect(short.text == "short" && !short.truncated)
     }
 }
 
@@ -285,7 +375,9 @@ struct ChatsAPIRouteTests {
         let chat = id.uuidString
         return [
             ("GET", "/chats", nil),
+            ("GET", "/chats?q=trip", nil),
             ("GET", "/chats/\(chat)", nil),
+            ("GET", "/chats/\(chat)?detail=full", nil),
             ("GET", "/chats/\(chat)/turns/\(UUID().uuidString)/images/0", nil),
             ("PATCH", "/chats/\(chat)", #"{"title":"x"}"#),
             ("DELETE", "/chats/\(chat)", nil),
@@ -433,7 +525,7 @@ struct ChatsAPIRouteTests {
     @Test func answersNotFoundAndBadRequest() async throws {
         let owner = try Self.ownerKey()
         try await Self.withChat { server, session, _ in
-            for (method, path, body) in Self.everyRoute() where path != "/chats" {
+            for (method, path, body) in Self.everyRoute() where path.hasPrefix("/chats/") {
                 let missing = try await Self.send(server, method, path, headers: owner, body: body)
                 #expect(missing.status == 404, "\(method) \(path): \(missing.status) \(missing.text)")
             }
@@ -442,6 +534,7 @@ struct ChatsAPIRouteTests {
                 ("GET", "/chats/not-a-uuid", nil),
                 ("GET", "/chats/\(id)?limit=500", nil),
                 ("GET", "/chats/\(id)?before=nope", nil),
+                ("GET", "/chats/\(id)?detail=everything", nil),
                 ("PATCH", "/chats/\(id)", "{}"),
                 ("PATCH", "/chats/\(id)", #"{"archived":"yes"}"#),
                 ("PATCH", "/chats/\(id)", "not json"),
@@ -650,11 +743,29 @@ struct ChatsAPIRouteTests {
             )
             #expect(raw.isRawInferenceRecord)
             try ConversationStores.current.saveSession(raw)
-            for (method, path, body) in Self.everyRoute(raw.id) where path != "/chats" {
+            for (method, path, body) in Self.everyRoute(raw.id) where path.hasPrefix("/chats/") {
                 let result = try await Self.send(server, method, path, headers: owner, body: body)
                 #expect(result.status == 404, "\(method) \(path): \(result.status) \(result.text)")
             }
             #expect(await ChatSessionStore.loadAsync(id: raw.id) != nil)
+        }
+    }
+
+    @MainActor
+    @Test func fullDetailIsOptIn() async throws {
+        let owner = try Self.ownerKey()
+        try await Self.withChat(turns: ChatsAPIParsingTests.richSession().turns) { server, session, _ in
+            let path = "/chats/\(session.id.uuidString)"
+            let plain = try await Self.send(server, "GET", path, headers: owner)
+            #expect(plain.status == 200, "\(plain.text)")
+            for marker in ["THINKING-MARKER", "ARGS-MARKER", "OUTPUT-MARKER", "DOC-MARKER"] {
+                #expect(!plain.text.contains(marker), "default leaked \(marker)")
+            }
+            let full = try await Self.send(server, "GET", "\(path)?detail=full", headers: owner)
+            #expect(full.status == 200, "\(full.text)")
+            for marker in ["THINKING-MARKER", "ARGS-MARKER", "OUTPUT-MARKER", "DOC-MARKER"] {
+                #expect(full.text.contains(marker), "full is missing \(marker)")
+            }
         }
     }
 

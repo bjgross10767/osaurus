@@ -115,22 +115,25 @@ Read and manage your chats from your own devices and from local tools. Every rou
 
 An agent-scoped key is refused (`403`, `agent_scope_denied`), its own agent's chats included, and so is a browser origin not listed in **Allowed Origins** (`403`, `browser_origin_refused`). No credential returns `401`. With **Expose to Network** on, loopback is not trusted, so a keyed caller on this Mac also needs the Secure Channel; the `osaurus` command's approval still works.
 
-None of them return thinking, tool arguments or output, document text or folder paths.
+None of them return thinking, tool arguments or output or document text unless you ask for `detail=full` on `GET /chats/{id}`, and none return folder or attachment paths.
 
 **A chat row**, as `GET /chats` lists it and the other routes return it:
 
 ```json
 {"id": "9BBCC2DE-0F7A-4C1B-9E55-2D0C8B1A7E10", "title": "Trip plan",
  "agent_id": "00000000-0000-0000-0000-000000000001", "agent_name": "Osaurus",
+ "model": "gemma-4-12b-it-4bit", "coder_model": null, "effort": null,
  "created_at": "2026-12-22T23:12:48.920Z", "updated_at": "2026-12-22T23:20:58.921Z",
  "archived": false, "pinned": false, "source": "chat", "project_id": null}
 ```
 
-- `GET /chats` lists chats, newest first. Query: `updated_since` (ISO 8601, chats updated at or after it), `include_archived` (default `false`), `limit` (default 200, at most 1000); a bad value returns `400`. `truncated` is `true` when more chats matched than `limit`:
+`model` is the model picked in the chat (`null` when none). For an agent that runs on Claude Code, `coder_model` is the model Claude Code launches with (`sonnet` unless the agent sets one) and `effort` its effort setting (`null` when it uses Claude Code's default); both are `null` for every other agent. They come from the agent's current settings, not from when the chat ran.
+
+- `GET /chats` lists chats, newest first. Query: `updated_since` (ISO 8601, chats updated at or after it), `include_archived` (default `false`), `limit` (default 200, at most 1000), `q` (up to 200 characters: chats whose title contains it, ignoring case, or whose messages match it in the same full-text search as the sidebar's **Search titles and messages**); a bad value returns `400`. `truncated` is `true` when more chats matched than `limit`:
   ```json
   {"chats": [<chat row>], "truncated": false}
   ```
-- `GET /chats/{id}` returns the row and its turns, **newest first**. Query: `limit` (default 50, at most 200) and `before` (a turn id: the page of turns older than it). `next_before` is the `before` for the next, older page, `null` when there is none. Tool results are folded into the turn that called the tool. `tool_calls[].status` is `ok`, `error` or `pending` (no result recorded). `images[].url` is the image route below:
+- `GET /chats/{id}` returns the row and its turns, **newest first**. Query: `limit` (default 50, at most 200) and `before` (a turn id: the page of turns older than it). `next_before` is the `before` for the next, older page, `null` when there is none. Tool results are folded into the turn that called the tool. `tool_calls[].status` is `ok`, `error` or `pending` (no result recorded). `images[].url` is the image route below. `detail=full` adds, per turn, `thinking` (the reasoning text, `null` when none) with `thinking_truncated`, each tool call's `arguments` and `output` (`null` with no result yet) with `truncated`, and `documents` (`filename`, `size` in bytes, `text`, `truncated`) for attached documents. Each of those texts stops at 64 KB and its flag is then `true`:
   ```json
   {"chat": <chat row>,
    "turns": [

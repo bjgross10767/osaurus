@@ -13,8 +13,9 @@
 //  - `GET /chats/{id}/context`: the Sync `context-usage/1` record.
 //
 //  Turns carry their text, tool calls as labels (name and status) and image
-//  references. Never thinking, tool arguments or output, document text,
-//  folder paths or anything secret. `HTTPHandler` authenticates the caller
+//  references. `detail=full` adds thinking, tool arguments and output and
+//  attached documents' text, each capped. Never encrypted reasoning, folder
+//  or attachment paths, or anything secret. `HTTPHandler` authenticates the caller
 //  and hands the request here; this file parses it, does the work through
 //  the same managers the app's own UI uses, and shapes the reply.
 //
@@ -26,6 +27,9 @@ enum ChatsAPI {
     static let defaultTurnLimit = 50
     static let maxTurnLimit = 200
     static let maxTitleLength = 200
+    /// The most UTF-8 bytes one `detail=full` text (thinking, tool
+    /// arguments, tool output, document text) carries.
+    static let maxFullTextBytes = 64 * 1024
 
     enum Route: Equatable {
         case detail(UUID)
@@ -119,9 +123,12 @@ enum ChatsAPI {
     struct Page: Equatable {
         var before: UUID?
         var limit = ChatsAPI.defaultTurnLimit
+        /// `detail=full`: turns carry thinking, tool bodies and document text.
+        var full = false
     }
 
-    /// Parses `before` (a turn id) and `limit`. Unknown parameters are ignored.
+    /// Parses `before` (a turn id), `limit` and `detail` (`full` or
+    /// `default`). Unknown parameters are ignored.
     static func parsePage(_ items: [String: String]) -> Result<Page, Reply> {
         var page = Page()
         if let raw = items["before"]?.trimmingCharacters(in: .whitespaces) {
@@ -133,6 +140,13 @@ enum ChatsAPI {
                 return .failure(.badRequest("limit must be an integer from 1 to \(maxTurnLimit)."))
             }
             page.limit = limit
+        }
+        if let raw = items["detail"]?.trimmingCharacters(in: .whitespaces).lowercased() {
+            switch raw {
+            case "full": page.full = true
+            case "default": page.full = false
+            default: return .failure(.badRequest("detail must be full or default."))
+            }
         }
         return .success(page)
     }
@@ -149,7 +163,7 @@ enum ChatsAPI {
     static func detailObject(
         session: ChatSessionData,
         page: Page,
-        agentName: (UUID) -> String?
+        agents: ChatMetadataListing.Agents
     ) -> Result<[String: Any], Reply> {
         var results: [String: String] = [:]
         for turn in session.turns where turn.role == .tool {
@@ -166,23 +180,37 @@ enum ChatsAPI {
         let end = min(start + page.limit, newestFirst.count)
         let slice = start < end ? Array(newestFirst[start ..< end]) : []
         let more = end < newestFirst.count
-        let turns = slice.map { turnObject($0, chatId: session.id, toolResults: results) }
+        let turns = slice.map { turnObject($0, chatId: session.id, toolResults: results, full: page.full) }
         return .success([
-            "chat": ChatMetadataListing.row(for: session, agentName: agentName),
+            "chat": ChatMetadataListing.row(for: session, agents: agents),
             "turns": turns,
             "next_before": more ? (slice.last?.id.uuidString as Any? ?? NSNull()) : NSNull(),
         ])
     }
 
     /// One turn. Adding a field here is an API change: keep content to what
-    /// the chat shows, and never tool arguments or output. Text goes out as
-    /// Sync sends it (`SyncHostPaths.syncedContent`): a reply's paths into
-    /// the data folder are relative, so no Mac path leaves.
-    static func turnObject(_ turn: ChatTurnData, chatId: UUID, toolResults: [String: String] = [:]) -> [String: Any] {
+    /// the chat shows. Text goes out as Sync sends it
+    /// (`SyncHostPaths.syncedContent`): a reply's paths into the data folder
+    /// are relative, so no Mac path leaves. Tool arguments and output,
+    /// thinking and document text only with `full`, cleaned the same way
+    /// and capped (`cappedText`).
+    static func turnObject(
+        _ turn: ChatTurnData,
+        chatId: UUID,
+        toolResults: [String: String] = [:],
+        full: Bool = false
+    ) -> [String: Any] {
         let calls: [[String: Any]] = (turn.toolCalls ?? []).map { call in
             let result = turn.toolResults[call.id] ?? toolResults[call.id]
             let status = result.map { ToolEnvelope.isError($0) ? "error" : "ok" } ?? "pending"
-            return ["id": call.id, "name": call.function.name, "status": status]
+            var object: [String: Any] = ["id": call.id, "name": call.function.name, "status": status]
+            guard full else { return object }
+            let arguments = cappedText(SyncHostPaths.relativeToDataFolder(call.function.arguments))
+            let output = result.map { cappedText(SyncHostPaths.toolResult($0)) }
+            object["arguments"] = arguments.text
+            object["output"] = output.map { $0.text as Any } ?? NSNull()
+            object["truncated"] = arguments.truncated || output?.truncated == true
+            return object
         }
         let images: [[String: Any]] = SessionTurnImages.entries(for: turn).enumerated().map { index, image in
             let mime =
@@ -194,7 +222,7 @@ enum ChatsAPI {
                 "url": imagePath(chatId: chatId, turnId: turn.id, index: index),
             ]
         }
-        return [
+        var object: [String: Any] = [
             "id": turn.id.uuidString,
             "role": turn.role.rawValue,
             "created_at": turn.createdAt.map { ChatMetadataListing.formatDate($0) as Any } ?? NSNull(),
@@ -202,6 +230,40 @@ enum ChatsAPI {
             "tool_calls": calls,
             "images": images,
         ]
+        guard full else { return object }
+        let thinking = cappedText(SyncHostPaths.replyText(turn.thinking))
+        object["thinking"] = thinking.text.isEmpty ? NSNull() as Any : thinking.text
+        object["thinking_truncated"] = thinking.truncated
+        object["documents"] = turn.attachments.filter(\.isDocument).map { attachment -> [String: Any] in
+            let text = cappedText(SyncHostPaths.relativeToDataFolder(attachment.loadDocumentContent() ?? ""))
+            let name = attachment.filename.map { ($0 as NSString).lastPathComponent } ?? ""
+            return [
+                "filename": name.isEmpty ? NSNull() as Any : name,
+                "size": documentSize(attachment) ?? text.text.utf8.count,
+                "text": text.text,
+                "truncated": text.truncated,
+            ]
+        }
+        return object
+    }
+
+    /// The attached file's size in bytes, as the chat's document chip shows it.
+    private static func documentSize(_ attachment: Attachment) -> Int? {
+        switch attachment.kind {
+        case .document(_, _, let size), .documentRef(_, _, let size): return size
+        default: return nil
+        }
+    }
+
+    /// `text` cut to `maxFullTextBytes` UTF-8 bytes on a character boundary,
+    /// and whether it was cut.
+    static func cappedText(_ text: String) -> (text: String, truncated: Bool) {
+        guard text.utf8.count > maxFullTextBytes else { return (text, false) }
+        var end = text.utf8.index(text.utf8.startIndex, offsetBy: maxFullTextBytes)
+        while end > text.startIndex, end.samePosition(in: text) == nil {
+            end = text.utf8.index(before: end)
+        }
+        return (String(text[..<end]), true)
     }
 
     static func imagePath(chatId: UUID, turnId: UUID, index: Int) -> String {
@@ -269,8 +331,7 @@ enum ChatsAPI {
             guard await listedChat(id) != nil, let session = await ChatSessionStore.loadAsync(id: id) else {
                 return chatNotFound
             }
-            let names = agentNames()
-            switch detailObject(session: session, page: page, agentName: { names[$0] }) {
+            switch detailObject(session: session, page: page, agents: .current()) {
             case .success(let object): return .json(object)
             case .failure(let reply): return reply
             }
@@ -337,14 +398,8 @@ enum ChatsAPI {
     }
 
     @MainActor
-    private static func agentNames() -> [UUID: String] {
-        Dictionary(AgentManager.shared.agents.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-    }
-
-    @MainActor
     private static func row(for session: ChatSessionData) -> [String: Any] {
-        let names = agentNames()
-        return ChatMetadataListing.row(for: session) { names[$0] }
+        ChatMetadataListing.row(for: session, agents: .current())
     }
 
     /// The chat's metadata (no turns), when it is one `GET /chats` lists:

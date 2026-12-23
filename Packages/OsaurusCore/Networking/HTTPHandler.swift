@@ -6452,7 +6452,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             responseStatus: 403, startTime: startTime)
     }
 
-    /// GET /chats[?updated_since=&include_archived=&limit=]: the owner's
+    /// GET /chats[?updated_since=&include_archived=&limit=&q=]: the owner's
     /// chat list as metadata only (`ChatMetadataListing`), for the owner's
     /// devices and local tools. Owner callers only (`callerOwnsThisMac`): the
     /// gate has already required the app token, an approved CLI token or a
@@ -6506,13 +6506,17 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let hop = Self.makeHop(channel: context.channel, loop: loop)
         runRequestTask(priority: .userInitiated) {
             let sessions = await ChatSessionStore.loadAllAsync()
-            let agentNames: [UUID: String] = await MainActor.run {
-                Dictionary(
-                    AgentManager.shared.agents.map { ($0.id, $0.name) },
-                    uniquingKeysWith: { first, _ in first }
-                )
+            var contentMatches: Set<UUID> = []
+            if let search = query.search {
+                contentMatches = await ChatSessionStore.sessionIds(withContentContaining: search)
             }
-            let object = ChatMetadataListing.responseObject(sessions: sessions, query: query) { agentNames[$0] }
+            let agents = await MainActor.run { ChatMetadataListing.Agents.current() }
+            let object = ChatMetadataListing.responseObject(
+                sessions: sessions,
+                query: query,
+                contentMatches: contentMatches,
+                agents: agents
+            )
             let json = Self.jsonObjectString(object)
             let count = (object["chats"] as? [Any])?.count ?? 0
             hop {

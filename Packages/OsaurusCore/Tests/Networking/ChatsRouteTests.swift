@@ -39,6 +39,7 @@ struct ChatsRouteQueryTests {
         ["limit": "0"],
         ["limit": "1001"],
         ["limit": "ten"],
+        ["q": String(repeating: "x", count: 201)],
     ])
     func refusesBadValues(_ items: [String: String]) {
         guard case .failure(let error) = ChatMetadataListing.parseQuery(items) else {
@@ -46,6 +47,13 @@ struct ChatsRouteQueryTests {
             return
         }
         #expect(!error.reason.isEmpty)
+    }
+
+    @Test func parsesSearch() throws {
+        #expect(try ChatMetadataListing.parseQuery(["q": "  Trip  "]).get().search == "Trip")
+        #expect(try ChatMetadataListing.parseQuery(["q": "   "]).get().search == nil)
+        let longest = String(repeating: "x", count: ChatMetadataListing.maxSearchLength)
+        #expect(try ChatMetadataListing.parseQuery(["q": longest]).get().search == longest)
     }
 
     @Test func rowCarriesOnlyMetadata() {
@@ -59,18 +67,40 @@ struct ChatsRouteQueryTests {
             folderPath: "/Users/someone/private",
             projectId: project
         )
-        let row = ChatMetadataListing.row(for: session) { $0 == Agent.defaultId ? "Orchestrator" : nil }
+        let row = ChatMetadataListing.row(
+            for: session,
+            agents: .init(names: [Agent.defaultId: "Orchestrator"])
+        )
         #expect(
             Set(row.keys) == [
-                "id", "title", "agent_id", "agent_name", "created_at", "updated_at", "archived", "pinned",
-                "source", "project_id",
+                "id", "title", "agent_id", "agent_name", "model", "coder_model", "effort", "created_at",
+                "updated_at", "archived", "pinned", "source", "project_id",
             ]
         )
+        #expect(row["model"] as? String == "some-model")
+        #expect(row["coder_model"] is NSNull && row["effort"] is NSNull, "not a Claude Code agent")
         #expect(row["agent_id"] as? String == Agent.defaultId.uuidString)
         #expect(row["agent_name"] as? String == "Orchestrator")
         #expect(row["project_id"] as? String == project.uuidString)
         #expect(row["archived"] as? Bool == true)
         #expect(row["source"] as? String == "chat")
+    }
+
+    @Test func rowNamesTheCoderModelForClaudeCodeAgents() {
+        let agent = UUID()
+        let agents = ChatMetadataListing.Agents(
+            names: [agent: "Coder"],
+            claudeCode: [agent: ClaudeCodeAgentConfig(model: "opus", effort: "High")]
+        )
+        let harness = ChatMetadataListing.row(for: ChatSessionData(agentId: agent), agents: agents)
+        #expect(harness["model"] is NSNull, "no model picked")
+        #expect(harness["coder_model"] as? String == "opus")
+        #expect(harness["effort"] as? String == "high")
+
+        let unset = ChatMetadataListing.Agents(claudeCode: [agent: ClaudeCodeAgentConfig()])
+        let defaults = ChatMetadataListing.row(for: ChatSessionData(agentId: agent), agents: unset)
+        #expect(defaults["coder_model"] as? String == "sonnet", "the model it launches with")
+        #expect(defaults["effort"] is NSNull, "the CLI's own default")
     }
 }
 
@@ -268,6 +298,122 @@ struct ChatsRouteTests {
             for bad in ["/chats?limit=5000", "/chats?updated_since=soon", "/chats?include_archived=maybe"] {
                 let result = try await Self.get(server, bad, headers: auth)
                 #expect(result.status == 400, "\(bad): \(result.status) \(result.body)")
+            }
+        }
+    }
+
+    /// `q` matches a title or message text, case-insensitively, and keeps
+    /// the archive filter and the limit.
+    @MainActor
+    @Test func searchesTitlesAndMessages() async throws {
+        try await ChatHistoryTestStorage.run {
+            let db = ConversationStores.current
+            try db.open()
+            let now = Date()
+            func chat(_ title: String, _ text: String, age: TimeInterval, archived: Bool = false) -> ChatSessionData {
+                ChatSessionData(
+                    title: title,
+                    updatedAt: now.addingTimeInterval(-age),
+                    turns: [ChatTurnData(role: .user, content: text), ChatTurnData(role: .assistant, content: "ok")],
+                    archived: archived
+                )
+            }
+            let sessions = [
+                chat("Lisbon trip", "where to eat", age: 10),
+                chat("Dinner", "Book a table in LISBON tonight", age: 20),
+                chat("Old Lisbon notes", "nothing", age: 30, archived: true),
+                chat("Groceries", "milk and eggs", age: 40),
+            ]
+            for session in sessions { try db.saveSession(session) }
+
+            let store = makeChatsRouteCLIAccessStore()
+            let auth = [CLIAccessStore.headerName: store.mint(label: "chats")]
+            let server = try await startChatsRouteTestServer(
+                validator: .empty,
+                trustLoopback: false,
+                cliAccessStore: store
+            )
+            defer { Task { await server.shutdown() } }
+            func titles(_ query: String) async throws -> (titles: [String], truncated: Bool) {
+                let result = try await Self.get(server, "/chats?\(query)", headers: auth)
+                #expect(result.status == 200, "\(query): \(result.body)")
+                let listed = try Self.chats(result.body)
+                return (listed.rows.compactMap { $0["title"] as? String }, listed.truncated)
+            }
+
+            #expect(try await titles("q=lisbon").titles == ["Lisbon trip", "Dinner"], "title or body, any case")
+            #expect(try await titles("q=TRIP").titles == ["Lisbon trip"])
+            #expect(try await titles("q=eggs").titles == ["Groceries"])
+            #expect(try await titles("q=zanzibar").titles.isEmpty)
+            let withArchived = try await titles("q=lisbon&include_archived=true").titles
+            #expect(Set(withArchived) == ["Lisbon trip", "Dinner", "Old Lisbon notes"])
+            let limited = try await titles("q=lisbon&limit=1")
+            #expect(limited.titles == ["Lisbon trip"])
+            #expect(limited.truncated)
+            #expect(try await titles("q=%20%20").titles.count == 3, "a blank q filters nothing")
+
+            let long = String(repeating: "a", count: ChatMetadataListing.maxSearchLength + 1)
+            let tooLong = try await Self.get(server, "/chats?q=\(long)", headers: auth)
+            #expect(tooLong.status == 400, "\(tooLong.body)")
+            #expect(tooLong.body.contains("invalid_request_error"))
+        }
+    }
+
+    /// A chat row names its selected model; a Claude Code harness agent's
+    /// chat also its coder model and effort, in the list and the detail.
+    @MainActor
+    @Test func rowsCarryModels() async throws {
+        try await ChatHistoryTestStorage.run {
+            let db = ConversationStores.current
+            try db.open()
+            let runtime = HarnessRuntimeStore.shared.ensureClaudeCodeRuntime()
+            let coder = Agent(
+                name: "Coder \(UUID().uuidString)",
+                claudeCode: ClaudeCodeAgentConfig(model: "opus", effort: "xhigh"),
+                runtime: .harness(runtime.id)
+            )
+            AgentManager.shared.add(coder)
+            defer { Task { @MainActor in _ = await AgentManager.shared.delete(id: coder.id) } }
+            let plain = ChatSessionData(
+                title: "Plain",
+                selectedModel: "gemma-4-12b-it-4bit",
+                turns: [ChatTurnData(role: .user, content: "hi")]
+            )
+            let harness = ChatSessionData(
+                title: "Harness",
+                turns: [ChatTurnData(role: .user, content: "fix it")],
+                agentId: coder.id
+            )
+            for session in [plain, harness] { try db.saveSession(session) }
+
+            let store = makeChatsRouteCLIAccessStore()
+            let auth = [CLIAccessStore.headerName: store.mint(label: "chats")]
+            let server = try await startChatsRouteTestServer(
+                validator: .empty,
+                trustLoopback: false,
+                cliAccessStore: store
+            )
+            defer { Task { await server.shutdown() } }
+
+            let rows = try Self.chats(try await Self.get(server, "/chats", headers: auth).body).rows
+            let plainRow = try #require(rows.first { $0["id"] as? String == plain.id.uuidString })
+            #expect(plainRow["model"] as? String == "gemma-4-12b-it-4bit")
+            #expect(plainRow["coder_model"] is NSNull)
+            #expect(plainRow["effort"] is NSNull)
+            let harnessRow = try #require(rows.first { $0["id"] as? String == harness.id.uuidString })
+            #expect(harnessRow["model"] is NSNull)
+            #expect(harnessRow["coder_model"] as? String == "opus")
+            #expect(harnessRow["effort"] as? String == "xhigh")
+
+            for (session, model, coderModel) in [
+                (plain, "gemma-4-12b-it-4bit" as String?, nil as String?), (harness, nil, "opus"),
+            ] {
+                let detail = try await Self.get(server, "/chats/\(session.id.uuidString)", headers: auth)
+                #expect(detail.status == 200, "\(detail.body)")
+                let object = try #require(JSONSerialization.jsonObject(with: Data(detail.body.utf8)) as? [String: Any])
+                let chat = try #require(object["chat"] as? [String: Any])
+                #expect(chat["model"] as? String == model)
+                #expect(chat["coder_model"] as? String == coderModel)
             }
         }
     }
