@@ -214,6 +214,10 @@ public final class ExecutionContext: ObservableObject {
         self.pendingReattachSession = liveSession == nil ? existing : nil
     }
 
+    /// The run continues a chat with the person's own next message: its
+    /// folder stays the chat's (see `activateFolderContextIfNeeded`).
+    var keepsSessionFolder = false
+
     /// Set when this context was built via `init(reattaching:)`. Lets
     /// `prepare()` re-apply the persisted model once picker items load.
     private var pendingReattachSession: ChatSessionData?
@@ -310,6 +314,13 @@ public final class ExecutionContext: ObservableObject {
     /// restored onto THIS session, `folderContextFromDispatchBookmark` set —
     /// is unit-testable without starting inference.
     func activateFolderContextIfNeeded() async -> String? {
+        // The person's next message in one of their chats
+        // (`DispatchSessionContinuation`): the chat keeps the folder it has,
+        // live in its Mac window or as stored, exactly as if typed at the
+        // Mac. Nothing here may clear or replace it, nor mark it as a
+        // dispatch folder (which would lift the sandbox rule for an
+        // interactive pick).
+        if keepsSessionFolder { return nil }
         // A dispatch may carry a picker bookmark (GUI-created Watcher) OR a
         // plain path (orchestrator-created Watcher, whose config tool stores
         // no bookmark). Either must reach the run — a path-only dispatch used
