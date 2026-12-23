@@ -221,7 +221,7 @@ struct ClaudeCodeHarnessAdapter: HarnessAdapter {
     }
 
     func makeCodec() -> HarnessCodec {
-        ClaudeCodeHarnessCodec(runtimeName: runtime.displayName)
+        ClaudeCodeHarnessCodec(runtime: runtime)
     }
 
     /// The session file lookup can miss (a `CLAUDE_CONFIG_DIR` the app can't
@@ -237,10 +237,20 @@ struct ClaudeCodeHarnessAdapter: HarnessAdapter {
 
 final class ClaudeCodeHarnessCodec: HarnessCodec {
     private let runtimeName: String
+    private let runtime: HarnessRuntime?
+    private let rateLimitStore: ClaudeCodeRateLimitStore
     private var decoder = ClaudeCodeStreamDecoder()
 
     init(runtimeName: String) {
         self.runtimeName = runtimeName
+        self.runtime = nil
+        self.rateLimitStore = .shared
+    }
+
+    init(runtime: HarnessRuntime, rateLimitStore: ClaudeCodeRateLimitStore = .shared) {
+        self.runtimeName = runtime.displayName
+        self.runtime = runtime
+        self.rateLimitStore = rateLimitStore
     }
 
     var pendingDialogIds: [String] { [] }
@@ -315,9 +325,20 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                         outputTokens: outputTokens, tokensPerSecond: tokensPerSecond, stopReason: stopReason,
                         promptTokens: promptTokens))
                 turnEnded = true
-            case .rateLimit(let status, let utilization, _):
+            case .rateLimit(let status, let utilization, let resetsAt, let rateLimitType):
+                if let runtime {
+                    let entry = ClaudeCodeRateLimitEntry(
+                        runtime: runtime,
+                        rateLimitType: rateLimitType,
+                        status: status,
+                        utilization: utilization,
+                        resetsAt: resetsAt
+                    )
+                    let store = rateLimitStore
+                    Task { await store.record(entry) }
+                }
                 guard status != "allowed" else { continue }
-                let percent = Int((utilization * 100).rounded())
+                let percent = Int(((utilization ?? 0) * 100).rounded())
                 events.append(
                     .notice(
                         String(format: L("Claude subscription usage at %d%%"), percent),

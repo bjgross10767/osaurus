@@ -51,7 +51,9 @@ public enum ClaudeCodeStreamEvent: Sendable, Equatable {
     /// reads included, summed over its API calls.
     case stats(outputTokens: Int, tokensPerSecond: Double, stopReason: String?, promptTokens: Int? = nil)
     /// Subscription rate-limit notice. Surfaced verbatim rather than retried.
-    case rateLimit(status: String, utilization: Double, resetsAt: Date?)
+    /// `utilization` and `resetsAt` are absent on many `allowed` frames;
+    /// `rateLimitType` names the window (`five_hour`, `seven_day`, ...).
+    case rateLimit(status: String, utilization: Double?, resetsAt: Date?, rateLimitType: String?)
     /// The CLI reported a failed turn.
     case failure(String)
 }
@@ -284,8 +286,11 @@ public struct ClaudeCodeStreamDecoder: Sendable {
     private func decodeRateLimit(_ root: [String: Any]) -> [ClaudeCodeStreamEvent] {
         guard let info = root["rate_limit_info"] as? [String: Any] else { return [] }
         let status = (info["status"] as? String) ?? "unknown"
-        let utilization = (info["utilization"] as? Double) ?? 0
+        let utilization = info["utilization"] as? Double
         let resetsAt = (info["resetsAt"] as? Double).map { Date(timeIntervalSince1970: $0) }
-        return [.rateLimit(status: status, utilization: utilization, resetsAt: resetsAt)]
+        // The window name is not in the Agent SDK type; the CLI sends it as
+        // `rateLimitType` alongside `resetsAt`.
+        let type = (info["rateLimitType"] as? String) ?? (info["rate_limit_type"] as? String)
+        return [.rateLimit(status: status, utilization: utilization, resetsAt: resetsAt, rateLimitType: type)]
     }
 }
