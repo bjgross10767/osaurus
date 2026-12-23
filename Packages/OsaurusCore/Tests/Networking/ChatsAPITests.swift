@@ -3,9 +3,10 @@
 //  OsaurusCoreTests
 //
 //  The per-chat routes (`ChatsAPI`): read one chat's turns and images,
-//  rename, archive, pin, delete, truncate, read its context usage. Owner
-//  callers only, with the owner's all-agents key accepted on the LAN, behind
-//  a reverse proxy and through the relay, and the CLI token on loopback.
+//  rename, archive, pin, delete, truncate, read its context usage. Only the
+//  owner's all-agents key, on loopback (a reverse proxy included) or inside
+//  the Secure Channel, never from a browser; the CLI and app tokens get
+//  `owner_key_required`.
 //
 
 import Foundation
@@ -66,7 +67,12 @@ struct ChatsAPIParsingTests {
             try ChatsAPI.parsePage(["before": before.uuidString, "limit": "200"]).get()
                 == ChatsAPI.Page(before: before, limit: 200)
         )
-        #expect(try ChatsAPI.parsePage(["detail": "full"]).get() == ChatsAPI.Page(full: true))
+        #expect(try ChatsAPI.parsePage(["detail": "full"]).get() == ChatsAPI.Page(limit: 20, full: true))
+        #expect(
+            try ChatsAPI.parsePage(["detail": "full", "limit": "200"]).get() == ChatsAPI.Page(limit: 20, full: true),
+            "full detail clamps limit"
+        )
+        #expect(try ChatsAPI.parsePage(["detail": "full", "limit": "5"]).get() == ChatsAPI.Page(limit: 5, full: true))
         #expect(try ChatsAPI.parsePage(["detail": "default"]).get() == ChatsAPI.Page())
         for bad in [["limit": "0"], ["limit": "201"], ["limit": "x"], ["before": "nope"], ["detail": "all"]] {
             guard case .failure(let reply) = ChatsAPI.parsePage(bad) else {
@@ -320,6 +326,131 @@ struct ChatsAPIParsingTests {
         let short = ChatsAPI.cappedText("short")
         #expect(short.text == "short" && !short.truncated)
     }
+
+    /// A full turn carries at most 50 tool calls and 50 documents and says
+    /// when it was cut; default detail keeps every call label.
+    @Test func fullDetailCapsCallsAndDocumentsPerTurn() throws {
+        let calls = (0 ..< ChatsAPI.maxFullToolCalls + 5).map {
+            ToolCall(id: "call_\($0)", type: "function", function: ToolCallFunction(name: "t", arguments: "{}"))
+        }
+        let documents = (0 ..< ChatsAPI.maxFullDocuments + 2).map {
+            Attachment.document(filename: "d\($0).txt", content: "x", fileSize: 1)
+        }
+        let session = ChatSessionData(turns: [
+            ChatTurnData(role: .user, content: "many", attachments: documents),
+            ChatTurnData(role: .assistant, content: "ok", toolCalls: calls),
+            ChatTurnData(role: .user, content: "few", attachments: [documents[0]]),
+        ])
+        let full = try #require(
+            try ChatsAPI.detailObject(session: session, page: ChatsAPI.Page(full: true), agents: .init()).get()["turns"]
+                as? [[String: Any]]
+        )
+        #expect((full[0]["documents"] as? [Any])?.count == 1)
+        #expect(full[0]["truncated"] as? Bool == false)
+        #expect((full[1]["tool_calls"] as? [Any])?.count == ChatsAPI.maxFullToolCalls)
+        #expect(full[1]["truncated"] as? Bool == true)
+        #expect((full[2]["documents"] as? [Any])?.count == ChatsAPI.maxFullDocuments)
+        #expect(full[2]["truncated"] as? Bool == true)
+
+        let plain = try #require(
+            try ChatsAPI.detailObject(session: session, page: ChatsAPI.Page(), agents: .init()).get()["turns"]
+                as? [[String: Any]]
+        )
+        #expect((plain[1]["tool_calls"] as? [Any])?.count == calls.count)
+        #expect(plain.allSatisfy { $0["truncated"] == nil })
+    }
+
+    /// A page stops before the turn that would pass the byte budget, and
+    /// `next_before` resumes at the first turn left out; a single turn over
+    /// the budget still goes out so paging always moves.
+    @Test func pageStopsAtTheByteBudget() throws {
+        let big = String(repeating: "a", count: 1000)
+        let turns = (0 ..< 6).map { ChatTurnData(role: $0 % 2 == 0 ? .user : .assistant, content: "\($0)" + big) }
+        let session = ChatSessionData(turns: turns)
+        func page(_ before: UUID?, budget: Int) throws -> (texts: [String], next: String?) {
+            let object = try ChatsAPI.detailObject(
+                session: session,
+                page: ChatsAPI.Page(before: before, limit: 50),
+                agents: .init(),
+                byteBudget: budget
+            ).get()
+            let rows = try #require(object["turns"] as? [[String: Any]])
+            let firsts = rows.compactMap { ($0["text"] as? String)?.first.map(String.init) }
+            return (firsts, object["next_before"] as? String)
+        }
+        let first = try page(nil, budget: 3500)
+        #expect(first.texts == ["5", "4"], "two turns fit 3500 bytes beside the chat row, three do not")
+        #expect(first.next == turns[4].id.uuidString)
+        let second = try page(turns[4].id, budget: 3500)
+        #expect(second.texts == ["3", "2"], "the next page starts at the first turn left out")
+
+        let tiny = try page(nil, budget: 10)
+        #expect(tiny.texts == ["5"], "never an empty page")
+        #expect(tiny.next == turns[5].id.uuidString)
+
+        let all = try page(nil, budget: ChatsAPI.maxResponseBytes)
+        #expect(all.texts.count == 6)
+        #expect(all.next == nil)
+    }
+
+    /// A document whose blob hash is not a content hash (a synced reference
+    /// could carry `../`) is left out instead of read.
+    @Test func skipsDocumentsWithMalformedHashes() throws {
+        let good = Attachment.document(filename: "ok.txt", content: "GOOD-MARKER", fileSize: 11)
+        let upper = String(repeating: "A", count: 64)
+        let session = ChatSessionData(turns: [
+            ChatTurnData(
+                role: .user,
+                content: "read",
+                attachments: [
+                    good,
+                    Attachment(kind: .documentRef(filename: "escape.txt", hash: "../../../etc/passwd", fileSize: 5)),
+                    Attachment(kind: .documentRef(filename: "upper.txt", hash: upper, fileSize: 5)),
+                ]
+            )
+        ])
+        let turns = try #require(
+            try ChatsAPI.detailObject(session: session, page: ChatsAPI.Page(full: true), agents: .init()).get()["turns"]
+                as? [[String: Any]]
+        )
+        let documents = try #require(turns.first?["documents"] as? [[String: Any]])
+        #expect(documents.compactMap { $0["filename"] as? String } == ["ok.txt"])
+        #expect(documents.first?["text"] as? String == "GOOD-MARKER")
+    }
+
+    /// Secrets the agent can hand a sandbox exec are masked in tool
+    /// arguments, tool output and thinking, the way sandbox tools mask them.
+    @Test func fullDetailMasksSecrets() throws {
+        let secret = "sk-live-SECRET-VALUE-123"
+        let call = ToolCall(
+            id: "call_1",
+            type: "function",
+            function: ToolCallFunction(name: "shell", arguments: #"{"cmd":"echo \#(secret)"}"#)
+        )
+        let session = ChatSessionData(turns: [
+            ChatTurnData(role: .user, content: "print it"),
+            ChatTurnData(
+                role: .assistant,
+                content: "done",
+                toolCalls: [call],
+                toolResults: ["call_1": "API_KEY=\(secret)"],
+                thinking: "the key is \(secret)"
+            ),
+        ])
+        let object = try ChatsAPI.detailObject(
+            session: session,
+            page: ChatsAPI.Page(full: true),
+            agents: .init(),
+            secrets: ["API_KEY": secret]
+        ).get()
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        #expect(!body.contains(secret), "\(body)")
+        let turn = try #require((object["turns"] as? [[String: Any]])?.first)
+        #expect((turn["thinking"] as? String)?.contains("[REDACTED:API_KEY]") == true)
+        let toolCall = try #require((turn["tool_calls"] as? [[String: Any]])?.first)
+        #expect((toolCall["output"] as? String)?.contains("[REDACTED:API_KEY]") == true)
+        #expect((toolCall["arguments"] as? String)?.contains("[REDACTED:API_KEY]") == true)
+    }
 }
 
 // MARK: - HTTP
@@ -475,7 +606,7 @@ struct ChatsAPIRouteTests {
     @Test func acceptsTheOwnerOnLoopbackAndRefusesPlainRemoteKeys() async throws {
         let owner = try Self.ownerKey()
         for trustLoopback in [true, false] {
-            try await Self.withChat(trustLoopback: trustLoopback) { server, session, store in
+            try await Self.withChat(trustLoopback: trustLoopback) { server, session, _ in
                 // A reverse proxy on this Mac forwards over loopback with its
                 // forwarding headers; the approved CLI is on loopback too.
                 var forwarded = owner
@@ -484,11 +615,9 @@ struct ChatsAPIRouteTests {
                 forwarded["Forwarded"] = "for=192.168.1.40;proto=https"
                 var relayed = owner
                 relayed[HTTPHandler.relayOriginHeaderName] = "1"
-                let cli = [CLIAccessStore.headerName: store.mint(label: "chats")]
                 // Loopback trust off (Expose to Network) makes a keyed caller
                 // remote; the relay always is.
-                let allowed =
-                    trustLoopback ? [("key", owner), ("forwarded", forwarded), ("cli", cli)] : [("cli", cli)]
+                let allowed = trustLoopback ? [("key", owner), ("forwarded", forwarded)] : []
                 let remote =
                     trustLoopback
                     ? [("relay", relayed)] : [("key", owner), ("forwarded", forwarded), ("relay", relayed)]
@@ -518,6 +647,70 @@ struct ChatsAPIRouteTests {
                 }
                 #expect(await ChatSessionStore.loadAsync(id: session.id) != nil, "a refused DELETE deleted")
             }
+        }
+    }
+
+    /// The CLI token (readable by any agent shell running as the user) and
+    /// the in-app token list chats but reach no chat: every per-chat route
+    /// answers 403 `owner_key_required`, with loopback trust on or off. So
+    /// does the owner key from a browser page, even a listed origin.
+    @MainActor
+    @Test func refusesTheCLIAndAppTokensEveryChatRoute() async throws {
+        let owner = try Self.ownerKey()
+        for trustLoopback in [true, false] {
+            try await ChatHistoryTestStorage.run {
+                let db = ConversationStores.current
+                try db.open()
+                let session = ChatSessionData(title: "Trip plan", turns: [ChatTurnData(role: .user, content: "hello")])
+                try db.saveSession(session)
+                let store = makeChatsRouteCLIAccessStore()
+                let server = try await startChatsRouteTestServer(
+                    validator: .forAlice(),
+                    trustLoopback: trustLoopback,
+                    cliAccessStore: store,
+                    allowedOrigins: ["https://listed.example"]
+                )
+                defer { Task { await server.shutdown() } }
+                var page = owner
+                page["Origin"] = "https://listed.example"
+                // With loopback trust off (Expose to Network) only the CLI
+                // token still passes the gate; the others are remote callers.
+                var callers: [(String, [String: String])] = [
+                    ("cli", [CLIAccessStore.headerName: store.mint(label: "chats")])
+                ]
+                if trustLoopback {
+                    callers.append(("app", [LocalAPIKeyPolicy.appTokenHeaderName: LocalAPIKeyPolicy.appSessionToken]))
+                    callers.append(("listed origin", page))
+                }
+                for (name, headers) in callers {
+                    for (method, path, body) in Self.everyRoute(session.id) {
+                        let label = "\(name) \(method) \(path) trustLoopback=\(trustLoopback)"
+                        let result = try await Self.send(server, method, path, headers: headers, body: body)
+                        if path.hasPrefix("/chats/") {
+                            #expect(result.status == 403, "\(label): \(result.status) \(result.text)")
+                            #expect(result.text.contains("owner_key_required"), "\(label): \(result.text)")
+                        } else {
+                            #expect(result.status == 200, "\(label): \(result.status) \(result.text)")
+                        }
+                    }
+                }
+                #expect(await ChatSessionStore.loadAsync(id: session.id)?.title == "Trip plan", "a refused route acted")
+            }
+        }
+    }
+
+    /// `detail=full` pages at most 20 turns, whatever `limit` asks.
+    @MainActor
+    @Test func fullDetailClampsTheLimit() async throws {
+        let owner = try Self.ownerKey()
+        let turns = (0 ..< 25).map { ChatTurnData(role: $0 % 2 == 0 ? .user : .assistant, content: "t\($0)") }
+        try await Self.withChat(turns: turns) { server, session, _ in
+            let path = "/chats/\(session.id.uuidString)"
+            let full = try await Self.send(server, "GET", "\(path)?detail=full&limit=200", headers: owner).object()
+            #expect((full["turns"] as? [Any])?.count == ChatsAPI.maxFullTurnLimit)
+            #expect(full["next_before"] as? String == turns[5].id.uuidString)
+            let plain = try await Self.send(server, "GET", "\(path)?limit=200", headers: owner).object()
+            #expect((plain["turns"] as? [Any])?.count == 25)
         }
     }
 

@@ -551,25 +551,35 @@ struct SecureChannelE2ETests {
         }
     }
 
-    /// Inside the Secure Channel the owner key reads and changes chats.
+    /// Inside the Secure Channel the owner key reads and changes chats; the
+    /// in-app token, which reaches other owner routes there while loopback
+    /// is trusted, gets the list but no chat (`owner_key_required`).
     @MainActor
-    @Test func secureCall_chats_ownerKey_passes() async throws {
+    @Test(arguments: [false, true])
+    func secureCall_chats_ownerKey_passes(trustLoopback: Bool) async throws {
         try await ChatHistoryTestStorage.run {
             let db = ConversationStores.current
             try db.open()
             let chat = ChatSessionData(title: "Secure chat", turns: [ChatTurnData(role: .user, content: "hi")])
             try db.saveSession(chat)
-            let server = try await startSecureTestServer()
+            let server = try await startSecureTestServer(trustLoopback: trustLoopback)
             defer { Task { await server.shutdown() } }
             let session = try self.establishSession()
 
-            func call(_ method: String, _ path: String, _ body: String? = nil) async throws -> (Int, String) {
+            func call(
+                _ method: String,
+                _ path: String,
+                _ body: String? = nil,
+                appTokenOnly: Bool = false
+            ) async throws -> (Int, String) {
                 let inner = SecureChannel.InnerRequest(
                     method: method,
                     path: path,
-                    authorization: "Bearer \(TestAuth.bearerToken)",
+                    authorization: appTokenOnly ? nil : "Bearer \(TestAuth.bearerToken)",
                     accept: "application/json",
                     contentType: body == nil ? nil : "application/json",
+                    headers: appTokenOnly
+                        ? [LocalAPIKeyPolicy.appTokenHeaderName: LocalAPIKeyPolicy.appSessionToken] : nil,
                     body: body.map { Data($0.utf8).base64urlEncoded }
                 )
                 let (sealed, seq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
@@ -587,6 +597,16 @@ struct SecureChannelE2ETests {
             let renamed = try await call("PATCH", "/chats/\(chat.id.uuidString)", #"{"title":"Renamed"}"#)
             #expect(renamed.0 == 200, "\(renamed.1)")
             #expect(renamed.1.contains("Renamed"))
+            let detail = try await call("GET", "/chats/\(chat.id.uuidString)?detail=full")
+            #expect(detail.0 == 200, "\(detail.1)")
+            #expect(detail.1.contains(#""turns""#))
+
+            guard trustLoopback else { return }
+            let appList = try await call("GET", "/chats", appTokenOnly: true)
+            #expect(appList.0 == 200, "\(appList.1)")
+            let appDetail = try await call("GET", "/chats/\(chat.id.uuidString)", appTokenOnly: true)
+            #expect(appDetail.0 == 403, "\(appDetail.1)")
+            #expect(appDetail.1.contains("owner_key_required"), "\(appDetail.1)")
         }
     }
 

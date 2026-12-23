@@ -303,7 +303,9 @@ struct ChatsRouteTests {
     }
 
     /// `q` matches a title or message text, case-insensitively, and keeps
-    /// the archive filter and the limit.
+    /// the archive filter and the limit. Message text only for the owner's
+    /// all-agents key: the CLI and app tokens match titles, so the list
+    /// can't probe what a chat says.
     @MainActor
     @Test func searchesTitlesAndMessages() async throws {
         try await ChatHistoryTestStorage.run {
@@ -327,30 +329,43 @@ struct ChatsRouteTests {
             for session in sessions { try db.saveSession(session) }
 
             let store = makeChatsRouteCLIAccessStore()
-            let auth = [CLIAccessStore.headerName: store.mint(label: "chats")]
+            let cli = [CLIAccessStore.headerName: store.mint(label: "chats")]
+            let app = [LocalAPIKeyPolicy.appTokenHeaderName: LocalAPIKeyPolicy.appSessionToken]
+            let auth = try ChatsAPIRouteTests.ownerKey()
             let server = try await startChatsRouteTestServer(
-                validator: .empty,
-                trustLoopback: false,
+                validator: .forAlice(),
+                trustLoopback: true,
                 cliAccessStore: store
             )
             defer { Task { await server.shutdown() } }
-            func titles(_ query: String) async throws -> (titles: [String], truncated: Bool) {
-                let result = try await Self.get(server, "/chats?\(query)", headers: auth)
+            func titles(
+                _ query: String,
+                as headers: [String: String]? = nil
+            ) async throws -> (titles: [String], truncated: Bool) {
+                let result = try await Self.get(server, "/chats?\(query)", headers: headers ?? auth)
                 #expect(result.status == 200, "\(query): \(result.body)")
                 let listed = try Self.chats(result.body)
                 return (listed.rows.compactMap { $0["title"] as? String }, listed.truncated)
             }
 
-            #expect(try await titles("q=lisbon").titles == ["Lisbon trip", "Dinner"], "title or body, any case")
+            // The store stamps each save's time, so chats saved together tie
+            // on updated_at and come back in id order: compare as sets.
+            #expect(Set(try await titles("q=lisbon").titles) == ["Lisbon trip", "Dinner"], "title or body, any case")
             #expect(try await titles("q=TRIP").titles == ["Lisbon trip"])
             #expect(try await titles("q=eggs").titles == ["Groceries"])
             #expect(try await titles("q=zanzibar").titles.isEmpty)
             let withArchived = try await titles("q=lisbon&include_archived=true").titles
             #expect(Set(withArchived) == ["Lisbon trip", "Dinner", "Old Lisbon notes"])
             let limited = try await titles("q=lisbon&limit=1")
-            #expect(limited.titles == ["Lisbon trip"])
+            #expect(limited.titles.count == 1 && ["Lisbon trip", "Dinner"].contains(limited.titles[0]))
             #expect(limited.truncated)
             #expect(try await titles("q=%20%20").titles.count == 3, "a blank q filters nothing")
+
+            for (name, token) in [("cli", cli), ("app", app)] {
+                #expect(try await titles("q=lisbon", as: token).titles == ["Lisbon trip"], "\(name): titles only")
+                #expect(try await titles("q=eggs", as: token).titles.isEmpty, "\(name): no message search")
+                #expect(try await titles("q=TRIP", as: token).titles == ["Lisbon trip"], "\(name)")
+            }
 
             let long = String(repeating: "a", count: ChatMetadataListing.maxSearchLength + 1)
             let tooLong = try await Self.get(server, "/chats?q=\(long)", headers: auth)
@@ -387,15 +402,16 @@ struct ChatsRouteTests {
             for session in [plain, harness] { try db.saveSession(session) }
 
             let store = makeChatsRouteCLIAccessStore()
-            let auth = [CLIAccessStore.headerName: store.mint(label: "chats")]
+            let cli = [CLIAccessStore.headerName: store.mint(label: "chats")]
+            let auth = try ChatsAPIRouteTests.ownerKey()
             let server = try await startChatsRouteTestServer(
-                validator: .empty,
-                trustLoopback: false,
+                validator: .forAlice(),
+                trustLoopback: true,
                 cliAccessStore: store
             )
             defer { Task { await server.shutdown() } }
 
-            let rows = try Self.chats(try await Self.get(server, "/chats", headers: auth).body).rows
+            let rows = try Self.chats(try await Self.get(server, "/chats", headers: cli).body).rows
             let plainRow = try #require(rows.first { $0["id"] as? String == plain.id.uuidString })
             #expect(plainRow["model"] as? String == "gemma-4-12b-it-4bit")
             #expect(plainRow["coder_model"] is NSNull)
@@ -447,9 +463,11 @@ struct ChatsRouteTestServer {
 func startChatsRouteTestServer(
     validator: APIKeyValidator,
     trustLoopback: Bool,
-    cliAccessStore: CLIAccessStore = makeChatsRouteCLIAccessStore()
+    cliAccessStore: CLIAccessStore = makeChatsRouteCLIAccessStore(),
+    allowedOrigins: [String] = []
 ) async throws -> ChatsRouteTestServer {
-    let config = ServerConfiguration.default
+    var config = ServerConfiguration.default
+    config.allowedOrigins = allowedOrigins
     let lease = await HTTPServerTestLock.shared.acquire()
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
     do {

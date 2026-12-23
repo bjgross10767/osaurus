@@ -14,10 +14,12 @@
 //
 //  Turns carry their text, tool calls as labels (name and status) and image
 //  references. `detail=full` adds thinking, tool arguments and output and
-//  attached documents' text, each capped. Never encrypted reasoning, folder
-//  or attachment paths, or anything secret. `HTTPHandler` authenticates the caller
-//  and hands the request here; this file parses it, does the work through
-//  the same managers the app's own UI uses, and shapes the reply.
+//  attached documents' text, each capped, with the agent's secrets masked
+//  (`SecretScrubber`). Never encrypted reasoning, folder or attachment
+//  paths. A page stops at `maxResponseBytes`. `HTTPHandler` authenticates
+//  the caller (the owner's all-agents key only) and hands the request here;
+//  this file parses it, does the work through the same managers the app's
+//  own UI uses, and shapes the reply.
 //
 
 import Foundation
@@ -26,6 +28,17 @@ import NIOHTTP1
 enum ChatsAPI {
     static let defaultTurnLimit = 50
     static let maxTurnLimit = 200
+    /// The most turns one `detail=full` page carries; a larger `limit` is
+    /// clamped to it.
+    static let maxFullTurnLimit = 20
+    /// The most tool calls, and the most documents, one `detail=full` turn
+    /// carries; the turn's `truncated` says when either list was cut.
+    static let maxFullToolCalls = 50
+    static let maxFullDocuments = 50
+    /// About the most bytes of turns one page carries. The page stops before
+    /// the turn that would pass it (never before its first turn) and
+    /// `next_before` resumes from there.
+    static let maxResponseBytes = 8 * 1024 * 1024
     static let maxTitleLength = 200
     /// The most UTF-8 bytes one `detail=full` text (thinking, tool
     /// arguments, tool output, document text) carries.
@@ -128,7 +141,8 @@ enum ChatsAPI {
     }
 
     /// Parses `before` (a turn id), `limit` and `detail` (`full` or
-    /// `default`). Unknown parameters are ignored.
+    /// `default`). With `full`, `limit` is clamped to `maxFullTurnLimit`.
+    /// Unknown parameters are ignored.
     static func parsePage(_ items: [String: String]) -> Result<Page, Reply> {
         var page = Page()
         if let raw = items["before"]?.trimmingCharacters(in: .whitespaces) {
@@ -148,6 +162,7 @@ enum ChatsAPI {
             default: return .failure(.badRequest("detail must be full or default."))
             }
         }
+        if page.full { page.limit = min(page.limit, maxFullTurnLimit) }
         return .success(page)
     }
 
@@ -158,12 +173,15 @@ enum ChatsAPI {
     }
 
     /// `{"chat": row, "turns": [...], "next_before": id or null}`. Turns are
-    /// newest first, listed turns only (`isListed`). Fails with `404` when
-    /// `before` is not one of the listed turns.
+    /// newest first, listed turns only (`isListed`), at most `page.limit` and
+    /// about `byteBudget` bytes of them. `secrets` are masked in full-detail
+    /// texts. Fails with `404` when `before` is not one of the listed turns.
     static func detailObject(
         session: ChatSessionData,
         page: Page,
-        agents: ChatMetadataListing.Agents
+        agents: ChatMetadataListing.Agents,
+        secrets: [String: String] = [:],
+        byteBudget: Int = maxResponseBytes
     ) -> Result<[String: Any], Reply> {
         var results: [String: String] = [:]
         for turn in session.turns where turn.role == .tool {
@@ -177,14 +195,30 @@ enum ChatsAPI {
             }
             start = index + 1
         }
-        let end = min(start + page.limit, newestFirst.count)
-        let slice = start < end ? Array(newestFirst[start ..< end]) : []
+        let chat = ChatMetadataListing.row(for: session, agents: agents)
+        var used = serializedSize(chat)
+        var turns: [[String: Any]] = []
+        var end = start
+        while end < newestFirst.count, turns.count < page.limit {
+            let turn = turnObject(
+                newestFirst[end],
+                chatId: session.id,
+                toolResults: results,
+                full: page.full,
+                secrets: secrets
+            )
+            let size = serializedSize(turn) + 1
+            if !turns.isEmpty, used + size > byteBudget { break }
+            used += size
+            turns.append(turn)
+            end += 1
+        }
         let more = end < newestFirst.count
-        let turns = slice.map { turnObject($0, chatId: session.id, toolResults: results, full: page.full) }
         return .success([
-            "chat": ChatMetadataListing.row(for: session, agents: agents),
+            "chat": chat,
             "turns": turns,
-            "next_before": more ? (slice.last?.id.uuidString as Any? ?? NSNull()) : NSNull(),
+            // The last turn sent: the next page starts with the first one left out.
+            "next_before": more && end > start ? newestFirst[end - 1].id.uuidString as Any : NSNull(),
         ])
     }
 
@@ -193,20 +227,31 @@ enum ChatsAPI {
     /// (`SyncHostPaths.syncedContent`): a reply's paths into the data folder
     /// are relative, so no Mac path leaves. Tool arguments and output,
     /// thinking and document text only with `full`, cleaned the same way
-    /// and capped (`cappedText`).
+    /// and capped (`cappedText`); tool arguments and output and thinking
+    /// with `secrets` masked (`SecretScrubber`). A full turn carries at most
+    /// `maxFullToolCalls` calls and `maxFullDocuments` documents, and its
+    /// `truncated` says when either was cut. A document whose blob hash is
+    /// malformed is left out.
     static func turnObject(
         _ turn: ChatTurnData,
         chatId: UUID,
         toolResults: [String: String] = [:],
-        full: Bool = false
+        full: Bool = false,
+        secrets: [String: String] = [:]
     ) -> [String: Any] {
-        let calls: [[String: Any]] = (turn.toolCalls ?? []).map { call in
+        let allCalls = turn.toolCalls ?? []
+        let shownCalls = full ? Array(allCalls.prefix(maxFullToolCalls)) : allCalls
+        let calls: [[String: Any]] = shownCalls.map { call in
             let result = turn.toolResults[call.id] ?? toolResults[call.id]
             let status = result.map { ToolEnvelope.isError($0) ? "error" : "ok" } ?? "pending"
             var object: [String: Any] = ["id": call.id, "name": call.function.name, "status": status]
             guard full else { return object }
-            let arguments = cappedText(SyncHostPaths.relativeToDataFolder(call.function.arguments))
-            let output = result.map { cappedText(SyncHostPaths.toolResult($0)) }
+            let arguments = cappedText(
+                SyncHostPaths.relativeToDataFolder(SecretScrubber.scrub(call.function.arguments, secrets: secrets))
+            )
+            let output = result.map {
+                cappedText(SyncHostPaths.toolResult(SecretScrubber.scrub($0, secrets: secrets)))
+            }
             object["arguments"] = arguments.text
             object["output"] = output.map { $0.text as Any } ?? NSNull()
             object["truncated"] = arguments.truncated || output?.truncated == true
@@ -231,10 +276,12 @@ enum ChatsAPI {
             "images": images,
         ]
         guard full else { return object }
-        let thinking = cappedText(SyncHostPaths.replyText(turn.thinking))
+        let thinking = cappedText(SyncHostPaths.replyText(SecretScrubber.scrub(turn.thinking, secrets: secrets)))
         object["thinking"] = thinking.text.isEmpty ? NSNull() as Any : thinking.text
         object["thinking_truncated"] = thinking.truncated
-        object["documents"] = turn.attachments.filter(\.isDocument).map { attachment -> [String: Any] in
+        let allDocuments = turn.attachments.filter { $0.isDocument && hasValidBlobHash($0) }
+        object["truncated"] = allCalls.count > maxFullToolCalls || allDocuments.count > maxFullDocuments
+        object["documents"] = allDocuments.prefix(maxFullDocuments).map { attachment -> [String: Any] in
             let text = cappedText(SyncHostPaths.relativeToDataFolder(attachment.loadDocumentContent() ?? ""))
             let name = attachment.filename.map { ($0 as NSString).lastPathComponent } ?? ""
             return [
@@ -245,6 +292,22 @@ enum ChatsAPI {
             ]
         }
         return object
+    }
+
+    /// False for a blob reference whose hash is not a content hash: a synced
+    /// reference could otherwise name a file outside the blob folder.
+    static func hasValidBlobHash(_ attachment: Attachment) -> Bool {
+        switch attachment.kind {
+        case .imageRef(let hash, _), .documentRef(_, let hash, _), .audioRef(let hash, _, _, _),
+            .videoRef(let hash, _, _):
+            return AttachmentBlobStore.isValidHash(hash)
+        default: return true
+        }
+    }
+
+    /// The UTF-8 size of `object` as JSON, to keep a page within its budget.
+    private static func serializedSize(_ object: [String: Any]) -> Int {
+        (try? JSONSerialization.data(withJSONObject: object).count) ?? 0
     }
 
     /// The attached file's size in bytes, as the chat's document chip shows it.
@@ -331,7 +394,8 @@ enum ChatsAPI {
             guard await listedChat(id) != nil, let session = await ChatSessionStore.loadAsync(id: id) else {
                 return chatNotFound
             }
-            switch detailObject(session: session, page: page, agents: .current()) {
+            let secrets = page.full ? await secretValues(agentId: session.agentId ?? Agent.defaultId) : [:]
+            switch detailObject(session: session, page: page, agents: .current(), secrets: secrets) {
             case .success(let object): return .json(object)
             case .failure(let reply): return reply
             }
@@ -395,6 +459,20 @@ enum ChatsAPI {
     private static var turnNotFound: Reply { .notFound("No turn with that id in this chat.") }
     private static var chatIsReplying: Reply {
         .error(.conflict, type: "conflict_error", "The chat is replying. Try again when it finishes.")
+    }
+
+    /// The secret values the chat's agent can put in a sandbox exec, the
+    /// set sandbox tools scrub their output with: masked in full-detail
+    /// texts in case a tool printed one. Read off the main actor (Keychain).
+    private static func secretValues(agentId: UUID) async -> [String: String] {
+        let store = CredentialStore.current
+        return await Task.detached(priority: .userInitiated) {
+            CredentialResolver.scrubValues(
+                from: CredentialResolver.sandboxEnvironment(agentId: agentId, store: store),
+                agentId: agentId,
+                store: store
+            )
+        }.value
     }
 
     @MainActor

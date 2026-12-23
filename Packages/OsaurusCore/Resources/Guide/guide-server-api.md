@@ -124,13 +124,14 @@ Unlike other admin routes, these are strictly restricted to local (loopback) cal
 
 ## Chat endpoints
 
-Read and manage your chats from your own devices and from local tools. Every route below takes one of:
+Read and manage your chats from your own devices and from local tools. Every route below takes your **all-agents** access key (`Authorization: Bearer osk-v1…`), sent:
 
-- your **all-agents** access key (`Authorization: Bearer osk-v1…`) from this Mac, which includes a reverse proxy running on this Mac that forwards to Osaurus over `127.0.0.1`;
-- your all-agents key from another machine, inside the Secure Channel only. In plain HTTP from another machine, or through the relay, it gets `426` (`secure_channel_required`), reads included: chats are as private as agents and runs;
-- on this Mac, the `osaurus` command's approval or Osaurus's own token.
+- from this Mac, which includes a reverse proxy running on this Mac that forwards to Osaurus over `127.0.0.1`;
+- from another machine, inside the Secure Channel only. In plain HTTP from another machine, or through the relay, it gets `426` (`secure_channel_required`), reads included: chats are as private as agents and runs.
 
-An agent-scoped key is refused (`403`, `agent_scope_denied`), its own agent's chats included, and so is a browser origin not listed in **Allowed Origins** (`403`, `browser_origin_refused`). No credential returns `401`. With **Expose to Network** on, loopback is not trusted, so a keyed caller on this Mac also needs the Secure Channel; the `osaurus` command's approval still works.
+`GET /chats` (the list, titles and metadata only) also takes, on this Mac, the `osaurus` command's approval or Osaurus's own token; for them `q` matches titles only. Every route that reads or changes one chat (`/chats/{id}` and everything under it) refuses those two with `403` (`owner_key_required`): any program running as you, an agent's shell included, can read the `osaurus` command's token, so it must not open your chats. The key from a browser page is refused the same way, even from an origin listed in **Allowed Origins**.
+
+An agent-scoped key is refused (`403`, `agent_scope_denied`), its own agent's chats included, and so is a browser origin not listed in **Allowed Origins** (`403`, `browser_origin_refused`). No credential returns `401`. With **Expose to Network** on, loopback is not trusted, so a keyed caller on this Mac also needs the Secure Channel.
 
 None of them return thinking, tool arguments or output or document text unless you ask for `detail=full` on `GET /chats/{id}`, and none return folder or attachment paths.
 
@@ -146,11 +147,11 @@ None of them return thinking, tool arguments or output or document text unless y
 
 `model` is the model picked in the chat (`null` when none). For an agent that runs on Claude Code, `coder_model` is the model Claude Code launches with (`sonnet` unless the agent sets one) and `effort` its effort setting (`null` when it uses Claude Code's default); both are `null` for every other agent. They come from the agent's current settings, not from when the chat ran.
 
-- `GET /chats` lists chats, newest first. Query: `updated_since` (ISO 8601, chats updated at or after it), `include_archived` (default `false`), `limit` (default 200, at most 1000), `q` (up to 200 characters: chats whose title contains it, ignoring case, or whose messages match it in the same full-text search as the sidebar's **Search titles and messages**); a bad value returns `400`. `truncated` is `true` when more chats matched than `limit`:
+- `GET /chats` lists chats, newest first. Query: `updated_since` (ISO 8601, chats updated at or after it), `include_archived` (default `false`), `limit` (default 200, at most 1000), `q` (up to 200 characters: chats whose title contains it, ignoring case, or, with the all-agents key, whose messages match it in the same full-text search as the sidebar's **Search titles and messages**); a bad value returns `400`. `truncated` is `true` when more chats matched than `limit`:
   ```json
   {"chats": [<chat row>], "truncated": false}
   ```
-- `GET /chats/{id}` returns the row and its turns, **newest first**. Query: `limit` (default 50, at most 200) and `before` (a turn id: the page of turns older than it). `next_before` is the `before` for the next, older page, `null` when there is none. Tool results are folded into the turn that called the tool. `tool_calls[].status` is `ok`, `error` or `pending` (no result recorded). `images[].url` is the image route below. `detail=full` adds, per turn, `thinking` (the reasoning text, `null` when none) with `thinking_truncated`, each tool call's `arguments` and `output` (`null` with no result yet) with `truncated`, and `documents` (`filename`, `size` in bytes, `text`, `truncated`) for attached documents. Each of those texts stops at 64 KB and its flag is then `true`:
+- `GET /chats/{id}` returns the row and its turns, **newest first**. Query: `limit` (default 50, at most 200) and `before` (a turn id: the page of turns older than it). `next_before` is the `before` for the next, older page, `null` when there is none. Tool results are folded into the turn that called the tool. `tool_calls[].status` is `ok`, `error` or `pending` (no result recorded). `images[].url` is the image route below. `detail=full` adds, per turn, `thinking` (the reasoning text, `null` when none) with `thinking_truncated`, each tool call's `arguments` and `output` (`null` with no result yet) with `truncated`, and `documents` (`filename`, `size` in bytes, `text`, `truncated`) for attached documents. Each of those texts stops at 64 KB and its flag is then `true`. Secrets your agent can use when running code are masked in thinking and tool arguments and output (`[REDACTED:NAME]`). With `detail=full` a page holds at most 20 turns (a larger `limit` is lowered to 20) and a turn at most 50 tool calls and 50 documents; the turn's `truncated` is `true` when either list was cut. Any page also stops at about 8 MB: fewer turns than `limit` come back, and `next_before` continues from the first turn left out:
   ```json
   {"chat": <chat row>,
    "turns": [
