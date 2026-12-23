@@ -2,7 +2,7 @@
 //  ChatsRouteTests.swift
 //  OsaurusCoreTests
 //
-//  `GET /chats`: chat metadata for the owner on this Mac, refused to
+//  `GET /chats`: chat metadata for the owner, refused to
 //  everyone else the way the other locked routes refuse them, and never
 //  carrying message content.
 //
@@ -62,8 +62,8 @@ struct ChatsRouteQueryTests {
         let row = ChatMetadataListing.row(for: session) { $0 == Agent.defaultId ? "Orchestrator" : nil }
         #expect(
             Set(row.keys) == [
-                "id", "title", "agent_id", "agent_name", "created_at", "updated_at", "archived", "source",
-                "project_id",
+                "id", "title", "agent_id", "agent_name", "created_at", "updated_at", "archived", "pinned",
+                "source", "project_id",
             ]
         )
         #expect(row["agent_id"] as? String == Agent.defaultId.uuidString)
@@ -96,14 +96,6 @@ struct ChatsRouteTests {
         return (rows, truncated)
     }
 
-    private static func masterToken() throws -> String {
-        try TokenBuilder.build(
-            privateKey: TestKeys.alicePrivateKey,
-            iss: TestKeys.aliceAddress,
-            aud: TestKeys.aliceAddress
-        )
-    }
-
     /// A validator that knows Alice's master and one derived agent, and an
     /// agent-scoped (non-owner) token for that agent.
     private static func agentScopedFixture(workspaceMinted: Bool) throws -> (
@@ -124,11 +116,10 @@ struct ChatsRouteTests {
         return (validator, token, nonce)
     }
 
-    @Test func refusesEveryoneButTheOwnerOnThisMac() async throws {
+    @Test func refusesEveryoneButTheOwner() async throws {
         let store = makeChatsRouteCLIAccessStore()
         let cliToken = store.mint(label: "chats")
         let relay = HTTPHandler.relayOriginHeaderName
-        let master = try Self.masterToken()
 
         for trustLoopback in [true, false] {
             let server = try await startChatsRouteTestServer(
@@ -159,13 +150,7 @@ struct ChatsRouteTests {
             )
             #expect(relayedCLI.status == 401, "relayed CLI token: \(relayedCLI.body)")
 
-            let relayedOwner = try await Self.get(
-                server,
-                "/chats",
-                headers: ["Authorization": "Bearer \(master)", relay: "1"]
-            )
-            #expect(relayedOwner.status == 403, "relayed owner key: \(relayedOwner.body)")
-            #expect(relayedOwner.body.contains("loopback"))
+            // The all-agents key is accepted from anywhere: ChatsAPIRouteTests.
 
             let browser = try await Self.get(
                 server,
@@ -288,16 +273,16 @@ struct ChatsRouteTests {
     }
 }
 
-// MARK: - Test server
+// MARK: - Test server (shared with ChatsAPITests)
 
-private func makeChatsRouteCLIAccessStore() -> CLIAccessStore {
+func makeChatsRouteCLIAccessStore() -> CLIAccessStore {
     CLIAccessStore(
         fileURL: FileManager.default.temporaryDirectory
             .appendingPathComponent("cli-access-\(UUID().uuidString).json")
     )
 }
 
-private struct ChatsRouteTestServer {
+struct ChatsRouteTestServer {
     let group: MultiThreadedEventLoopGroup
     let channel: Channel
     let lease: HTTPServerTestLease
@@ -313,7 +298,7 @@ private struct ChatsRouteTestServer {
     }
 }
 
-private func startChatsRouteTestServer(
+func startChatsRouteTestServer(
     validator: APIKeyValidator,
     trustLoopback: Bool,
     cliAccessStore: CLIAccessStore = makeChatsRouteCLIAccessStore()

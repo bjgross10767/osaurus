@@ -291,6 +291,38 @@ The same deny list covers the knowledge/skill mutation tools (`write_knowledge`,
 
 **One narrow exception — per-agent host workspace.** When an **authenticated remote** caller (Osaurus [Secure Channel](SECURE_CHANNEL.md), agent-scoped key — never loopback, plaintext, `/mcp/call`, or a cross-agent key) drives an agent that has a **working folder** (Agent → Abilities → Overview → Working Folder, or picked with the chat Folder chip), the `/agents/{id}/run` loop may execute `file_write` and `file_edit`, confined to that folder by the folder tools' own root. `file_read` is always permitted; `shell_run`, `git_commit`, and `file_undo` stay denied even then. The folder root is bound (as a task-local) only after the secure-transport, built-in, and agent-scope gates pass, so the relaxation is unreachable from any untrusted surface.
 
+### Chats: `GET /chats`, `GET|PATCH|DELETE /chats/{id}`
+
+The owner's chats for the owner's own devices and tools (a phone on the LAN or behind a reverse proxy, a local script). Implementation: `Networking/ChatMetadataListing.swift` (the list and the chat row) and `Networking/ChatsAPI.swift` (everything else).
+
+| Route | Does |
+| --- | --- |
+| `GET /chats` | Chat rows, newest first (`updated_since`, `include_archived`, `limit` up to 1000). |
+| `GET /chats/{id}` | The row plus its turns, newest first, paged with `before=<turn id>` and `limit` (default 50, max 200); `next_before` is the next cursor. |
+| `GET /chats/{id}/turns/{turn}/images/{n}` | One image's bytes with its `Content-Type`. |
+| `PATCH /chats/{id}` | Any of `title`, `archived`, `pinned`, through `ChatSessionsManager.rename`, `setArchived`, `setPinned` (the sidebar's calls). Returns the row. |
+| `DELETE /chats/{id}` | `ChatWindowManager.deleteSession`, the sidebar's Delete. `204`. |
+| `POST /chats/{id}/truncate` | `{"from_turn_id": ...}` drops that turn and the rest (an open chat through `ChatSession.deleteTurn`). Returns `{"chat": row, "removed": n}`; `409` while it replies. |
+| `GET /chats/{id}/context` | The Sync `ai.osaurus.context-usage/1` record (`SyncContextUsage.Record`), unchanged. |
+
+**Auth.** Owner callers only (`callerOwnsThisMac`): an all-agents key from anywhere the server listens (loopback, LAN, a reverse proxy, the relay), or on physical loopback the approved `osaurus` CLI token or the in-app token. These routes are not on the Secure-Channel-only list (`ownerChannelRoutes`), so a plain-HTTP all-agents key works; use TLS at a proxy off the LAN. Agent-scoped keys are refused at the gate (`agent_scope_denied`): legacy keys by the owner-only roots in `legacyAgentScopedKeyMayReach`, workspace keys by their allowlist. Unlisted browser origins get `403 browser_origin_refused`.
+
+**What a turn carries.** `id`, `role`, `created_at`, `text`, `tool_calls` (`id`, `name`, `status`: `ok`, `error`, `pending`) and `images` (`index`, `mime`, `size`, `url`). Never thinking, tool arguments or output, attachment document text, folder paths or secrets. Tool-result turns are folded into the call that made them. Images are the turn's image attachments, then images it generated or shared (`SessionTurnImages`), so files outside Osaurus's generated-images and artifacts folders are never served.
+
+Example `GET /chats/{id}?limit=1`:
+
+```json
+{"chat": {"id": "9BBCC2DE-0F7A-4C1B-9E55-2D0C8B1A7E10", "title": "Trip plan",
+  "agent_id": "00000000-0000-0000-0000-000000000001", "agent_name": "Osaurus",
+  "created_at": "2026-12-22T23:12:48.920Z", "updated_at": "2026-12-22T23:20:58.921Z",
+  "archived": false, "pinned": false, "source": "chat", "project_id": null},
+ "turns": [{"id": "5C0E2F4A-...", "role": "assistant", "created_at": "2026-12-22T23:20:58.900Z",
+  "text": "Here is the plan.", "tool_calls": [{"id": "call_1", "name": "web_search", "status": "ok"}], "images": []}],
+ "next_before": "5C0E2F4A-..."}
+```
+
+The full field list for every route is in the in-app guide, `Resources/Guide/guide-server-api.md` (Chat endpoints).
+
 ### Session Grouping (`session_id`)
 
 Provide a `session_id` to group requests into one logical conversation. It is **not** a cache key — KV cache reuse is automatic and content-addressed (see the next section). What `session_id` does control:

@@ -3,7 +3,7 @@
 //  osaurus
 //
 //  `GET /chats`: the owner's chat list as metadata only (id, title, agent,
-//  timestamps, archive flag, source, project). Never message content,
+//  timestamps, archive and pin flags, source, project). Never message content,
 //  prompts, tool output, folder paths or anything secret. Pure: the
 //  handler loads the sessions and resolves agent names, this file parses
 //  the query and shapes the rows.
@@ -87,6 +87,7 @@ enum ChatMetadataListing {
             "created_at": formatDate(session.createdAt),
             "updated_at": formatDate(session.updatedAt),
             "archived": session.archived,
+            "pinned": session.pinned,
             "source": session.source.rawValue,
             "project_id": session.projectId.map { $0.uuidString as Any } ?? NSNull(),
         ]

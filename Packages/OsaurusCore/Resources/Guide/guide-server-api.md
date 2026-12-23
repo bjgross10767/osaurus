@@ -105,12 +105,52 @@ Unlike other admin routes, these are strictly restricted to local (loopback) cal
 - `GET /admin/downloads?model=<repo id>` — that one model's entry in any state (for example `completed` once it finishes); an empty list if the model is unknown.
 - `POST /admin/downloads/cancel` — body `{"model": "<repo id>"}`; cancels an in-progress or paused download. Returns `409` if the model isn't downloading and `404` if it's unknown.
 
-## Chat list endpoint (loopback only)
+## Chat endpoints
 
-`GET /chats` lists your chats as metadata only, for local tools that show or sync chat names. Same rules as the download endpoints: loopback only, local callers need a key or the command's approval, and an agent-scoped key is refused. It never returns messages, prompts, tool output or folder paths. Query: `updated_since` (ISO 8601, chats updated at or after it), `include_archived` (default `false`), `limit` (default 200, at most 1000); a bad value returns `400`. Newest first; `truncated` is `true` when more chats matched than `limit`:
+Read and manage your chats from your own devices (a phone on your network, a reverse proxy on this Mac) and from local tools. Every route below takes:
+
+- your **all-agents** access key (`Authorization: Bearer osk-v1…`), from this Mac, your network, a reverse proxy or the relay; or
+- on this Mac, the `osaurus` command's approval or Osaurus's own token.
+
+An agent-scoped key is refused (`403`, `agent_scope_denied`), its own agent's chats included, and so is a browser origin not listed in **Allowed Origins** (`403`, `browser_origin_refused`). No credential returns `401`. Over plain HTTP the key and your chat text cross the network unencrypted, so put TLS in front (a reverse proxy) when you leave your own network.
+
+None of them return thinking, tool arguments or output, document text or folder paths.
+
+**A chat row**, as `GET /chats` lists it and the other routes return it:
 
 ```json
-{"chats": [{"id": "9BBCC2DE-…", "title": "Trip plan", "agent_id": "00000000-0000-0000-0000-000000000001",
-  "agent_name": "Osaurus", "created_at": "2026-12-22T23:12:48.920Z", "updated_at": "2026-12-22T23:20:58.921Z",
-  "archived": false, "source": "chat", "project_id": null}], "truncated": false}
+{"id": "9BBCC2DE-0F7A-4C1B-9E55-2D0C8B1A7E10", "title": "Trip plan",
+ "agent_id": "00000000-0000-0000-0000-000000000001", "agent_name": "Osaurus",
+ "created_at": "2026-12-22T23:12:48.920Z", "updated_at": "2026-12-22T23:20:58.921Z",
+ "archived": false, "pinned": false, "source": "chat", "project_id": null}
 ```
+
+- `GET /chats` lists chats, newest first. Query: `updated_since` (ISO 8601, chats updated at or after it), `include_archived` (default `false`), `limit` (default 200, at most 1000); a bad value returns `400`. `truncated` is `true` when more chats matched than `limit`:
+  ```json
+  {"chats": [<chat row>], "truncated": false}
+  ```
+- `GET /chats/{id}` returns the row and its turns, **newest first**. Query: `limit` (default 50, at most 200) and `before` (a turn id: the page of turns older than it). `next_before` is the `before` for the next, older page, `null` when there is none. Tool results are folded into the turn that called the tool. `tool_calls[].status` is `ok`, `error` or `pending` (no result recorded). `images[].url` is the image route below:
+  ```json
+  {"chat": <chat row>,
+   "turns": [
+     {"id": "5C0E2F4A-...", "role": "assistant", "created_at": "2026-12-22T23:20:58.900Z", "text": "Here is the plan.",
+      "tool_calls": [{"id": "call_1", "name": "web_search", "status": "ok"}], "images": []},
+     {"id": "1A2B3C4D-...", "role": "user", "created_at": "2026-12-22T23:20:40.100Z", "text": "Plan a trip",
+      "tool_calls": [], "images": [{"index": 0, "mime": "image/png", "size": 48213,
+      "url": "/chats/9BBCC2DE-.../turns/1A2B3C4D-.../images/0"}]}],
+   "next_before": null}
+  ```
+- `GET /chats/{id}/turns/{turn}/images/{n}` returns the image bytes with their `Content-Type` (`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/heic`); `404` when the chat, turn or image is not there.
+- `PATCH /chats/{id}` with any of `{"title": "...", "archived": true, "pinned": false}` renames, archives or pins it the way the sidebar does, open windows included, and returns the updated chat row. An empty title, a non-boolean flag or a body with none of them returns `400`.
+- `DELETE /chats/{id}` deletes the chat the way the sidebar's Delete does (a running reply is stopped first) and returns `204`.
+- `POST /chats/{id}/truncate` with `{"from_turn_id": "<turn id>"}` removes that turn and every turn after it, for editing and resending from a turn. Returns `{"chat": <chat row>, "removed": 3}`; `409` while the chat is replying.
+- `GET /chats/{id}/context` returns how full the chat's context is for its agent and model: the same `ai.osaurus.context-usage/1` record Sync sends the iPhone:
+  ```json
+  {"v": 1, "agentId": "00000000-0000-0000-0000-000000000001", "model": "gemma-4-12b-it-4bit", "updatedMs": 1766445961004,
+   "usage": {"tokens": 3022, "usable_tokens": 111411, "max_tokens": 131072, "ratio": 0.027, "near_limit": false,
+     "hard_overflow": false, "window_source": "model_config", "context": [{"id": "system", "label": "System prompt",
+     "tokens": 812, "tint": "purple"}], "messages": [{"id": "conversation", "label": "Conversation", "tokens": 2210,
+     "tint": "blue"}], "auto_disabled": null}}
+  ```
+
+An unknown chat or turn returns `404`, a malformed id `400`. Every path also answers under `/v1`.

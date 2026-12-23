@@ -1,0 +1,392 @@
+//
+//  ChatsAPI.swift
+//  osaurus
+//
+//  The per-chat routes beside `GET /chats` (`ChatMetadataListing`), for the
+//  owner's own devices and tools:
+//
+//  - `GET /chats/{id}`: the chat row plus its turns, newest first, paged.
+//  - `GET /chats/{id}/turns/{turn}/images/{n}`: one image a turn carries.
+//  - `PATCH /chats/{id}`: title, archived, pinned, as the sidebar sets them.
+//  - `DELETE /chats/{id}`: the sidebar's Delete.
+//  - `POST /chats/{id}/truncate`: drops a turn and everything after it.
+//  - `GET /chats/{id}/context`: the Sync `context-usage/1` record.
+//
+//  Turns carry their text, tool calls as labels (name and status) and image
+//  references. Never thinking, tool arguments or output, document text,
+//  folder paths or anything secret. `HTTPHandler` authenticates the caller
+//  and hands the request here; this file parses it, does the work through
+//  the same managers the app's own UI uses, and shapes the reply.
+//
+
+import Foundation
+import NIOHTTP1
+
+enum ChatsAPI {
+    static let defaultTurnLimit = 50
+    static let maxTurnLimit = 200
+    static let maxTitleLength = 200
+
+    enum Route: Equatable {
+        case detail(UUID)
+        case update(UUID)
+        case delete(UUID)
+        case truncate(UUID)
+        case context(UUID)
+        case image(chat: UUID, turn: UUID, index: Int)
+    }
+
+    /// A finished response: status, content type and body bytes. An
+    /// `Error` so parsers can return a ready refusal as their failure.
+    struct Reply: Error {
+        let status: HTTPResponseStatus
+        let contentType: String
+        let body: Data
+
+        static let jsonType = "application/json; charset=utf-8"
+
+        static func json(_ object: Any, status: HTTPResponseStatus = .ok) -> Reply {
+            let data =
+                (try? JSONSerialization.data(withJSONObject: object, options: .osaurusCanonical)) ?? Data("{}".utf8)
+            return Reply(status: status, contentType: jsonType, body: data)
+        }
+
+        static func error(_ status: HTTPResponseStatus, type: String, _ message: String) -> Reply {
+            let body = HTTPHandler.errorBody(.openai(type: type), message: message)
+            return Reply(status: status, contentType: jsonType, body: Data(body.utf8))
+        }
+
+        static func badRequest(_ message: String) -> Reply {
+            error(.badRequest, type: "invalid_request_error", message)
+        }
+
+        static func notFound(_ message: String) -> Reply {
+            error(.notFound, type: "not_found_error", message)
+        }
+
+        static let noContent = Reply(status: .noContent, contentType: jsonType, body: Data())
+    }
+
+    // MARK: - Routing
+
+    /// The route for a normalized path under `/chats/` (no `/v1` or `/api`
+    /// prefix, no query). A known shape with the wrong method is `405`; an
+    /// unknown shape `404`; a malformed id `400`.
+    static func route(method: HTTPMethod, path: String) -> Result<Route, Reply> {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard parts.count >= 2, parts[0] == "chats" else { return .failure(.notFound("Unknown chats route.")) }
+        let allowed: HTTPMethod
+        switch parts.count {
+        case 2:
+            guard [.GET, .PATCH, .DELETE].contains(method) else { return .failure(methodNotAllowed(path)) }
+            allowed = method
+        case 3 where parts[2] == "context":
+            allowed = .GET
+        case 3 where parts[2] == "truncate":
+            allowed = .POST
+        case 6 where parts[2] == "turns" && parts[4] == "images":
+            allowed = .GET
+        default:
+            return .failure(.notFound("Unknown chats route."))
+        }
+        guard method == allowed else { return .failure(methodNotAllowed(path)) }
+        guard let chatId = UUID(uuidString: parts[1]) else {
+            return .failure(.badRequest("The chat id must be a UUID."))
+        }
+        switch (parts.count, method) {
+        case (2, .GET): return .success(.detail(chatId))
+        case (2, .PATCH): return .success(.update(chatId))
+        case (2, _): return .success(.delete(chatId))
+        case (3, .GET): return .success(.context(chatId))
+        case (3, _): return .success(.truncate(chatId))
+        default:
+            guard let turnId = UUID(uuidString: parts[3]) else {
+                return .failure(.badRequest("The turn id must be a UUID."))
+            }
+            guard let index = Int(parts[5]), index >= 0 else {
+                return .failure(.badRequest("The image index must be a whole number from 0."))
+            }
+            return .success(.image(chat: chatId, turn: turnId, index: index))
+        }
+    }
+
+    private static func methodNotAllowed(_ path: String) -> Reply {
+        .error(.methodNotAllowed, type: "invalid_request_error", "\(path) does not accept this method.")
+    }
+
+    // MARK: - Turns
+
+    struct Page: Equatable {
+        var before: UUID?
+        var limit = ChatsAPI.defaultTurnLimit
+    }
+
+    /// Parses `before` (a turn id) and `limit`. Unknown parameters are ignored.
+    static func parsePage(_ items: [String: String]) -> Result<Page, Reply> {
+        var page = Page()
+        if let raw = items["before"]?.trimmingCharacters(in: .whitespaces) {
+            guard let id = UUID(uuidString: raw) else { return .failure(.badRequest("before must be a turn id.")) }
+            page.before = id
+        }
+        if let raw = items["limit"]?.trimmingCharacters(in: .whitespaces) {
+            guard let limit = Int(raw), (1 ... maxTurnLimit).contains(limit) else {
+                return .failure(.badRequest("limit must be an integer from 1 to \(maxTurnLimit)."))
+            }
+            page.limit = limit
+        }
+        return .success(page)
+    }
+
+    /// `{"chat": row, "turns": [...], "next_before": id or null}`. Turns are
+    /// newest first; tool-result turns are folded into the call that made
+    /// them. Fails with `404` when `before` is not one of the listed turns.
+    static func detailObject(
+        session: ChatSessionData,
+        page: Page,
+        agentName: (UUID) -> String?
+    ) -> Result<[String: Any], Reply> {
+        var results: [String: String] = [:]
+        for turn in session.turns where turn.role == .tool {
+            if let callId = turn.toolCallId { results[callId] = turn.content }
+        }
+        let newestFirst = Array(session.turns.filter { $0.role != .tool }.reversed())
+        var start = 0
+        if let before = page.before {
+            guard let index = newestFirst.firstIndex(where: { $0.id == before }) else {
+                return .failure(.notFound("before is not a turn of this chat."))
+            }
+            start = index + 1
+        }
+        let end = min(start + page.limit, newestFirst.count)
+        let slice = start < end ? Array(newestFirst[start ..< end]) : []
+        let more = end < newestFirst.count
+        let turns = slice.map { turnObject($0, chatId: session.id, toolResults: results) }
+        return .success([
+            "chat": ChatMetadataListing.row(for: session, agentName: agentName),
+            "turns": turns,
+            "next_before": more ? (slice.last?.id.uuidString as Any? ?? NSNull()) : NSNull(),
+        ])
+    }
+
+    /// One turn. Adding a field here is an API change: keep content to what
+    /// the chat shows, and never tool arguments or output.
+    static func turnObject(_ turn: ChatTurnData, chatId: UUID, toolResults: [String: String] = [:]) -> [String: Any] {
+        let calls: [[String: Any]] = (turn.toolCalls ?? []).map { call in
+            let result = turn.toolResults[call.id] ?? toolResults[call.id]
+            let status = result.map { ToolEnvelope.isError($0) ? "error" : "ok" } ?? "pending"
+            return ["id": call.id, "name": call.function.name, "status": status]
+        }
+        let images: [[String: Any]] = SessionTurnImages.entries(for: turn).enumerated().map { index, image in
+            let mime =
+                image.mimeType ?? image.load().map(SessionTurnImages.mimeType(forData:)) ?? "application/octet-stream"
+            return [
+                "index": index,
+                "mime": mime,
+                "size": image.byteCount,
+                "url": imagePath(chatId: chatId, turnId: turn.id, index: index),
+            ]
+        }
+        return [
+            "id": turn.id.uuidString,
+            "role": turn.role.rawValue,
+            "created_at": turn.createdAt.map { ChatMetadataListing.formatDate($0) as Any } ?? NSNull(),
+            "text": turn.content,
+            "tool_calls": calls,
+            "images": images,
+        ]
+    }
+
+    static func imagePath(chatId: UUID, turnId: UUID, index: Int) -> String {
+        "/chats/\(chatId.uuidString)/turns/\(turnId.uuidString)/images/\(index)"
+    }
+
+    // MARK: - Bodies
+
+    struct Patch: Equatable {
+        var title: String?
+        var archived: Bool?
+        var pinned: Bool?
+    }
+
+    /// `{"title"?: String, "archived"?: Bool, "pinned"?: Bool}`, at least one.
+    /// The title is trimmed and cut to `maxTitleLength` characters.
+    static func parsePatch(_ body: Data) -> Result<Patch, Reply> {
+        let expected = "Expected a JSON object with any of title (string), archived (bool), pinned (bool)."
+        guard let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            return .failure(.badRequest(expected))
+        }
+        var patch = Patch()
+        if let raw = object["title"] {
+            guard let title = raw as? String else { return .failure(.badRequest("title must be a string.")) }
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return .failure(.badRequest("title must not be empty.")) }
+            patch.title = String(trimmed.prefix(maxTitleLength))
+        }
+        for key in ["archived", "pinned"] {
+            guard let raw = object[key] else { continue }
+            // JSONSerialization reads `1` and `true` alike; only a real JSON bool counts.
+            guard let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                return .failure(.badRequest("\(key) must be true or false."))
+            }
+            if key == "archived" { patch.archived = number.boolValue } else { patch.pinned = number.boolValue }
+        }
+        guard patch != Patch() else { return .failure(.badRequest(expected)) }
+        return .success(patch)
+    }
+
+    /// `{"from_turn_id": "<turn id>"}`.
+    static func parseTruncate(_ body: Data) -> Result<UUID, Reply> {
+        guard let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+            let raw = object["from_turn_id"] as? String,
+            let turnId = UUID(uuidString: raw.trimmingCharacters(in: .whitespaces))
+        else { return .failure(.badRequest("Expected {\"from_turn_id\": \"<turn id>\"}.")) }
+        return .success(turnId)
+    }
+
+    // MARK: - Handling
+
+    /// Does the work for an authenticated owner's request.
+    @MainActor
+    static func respond(to route: Route, query: [String: String], body: Data) async -> Reply {
+        switch route {
+        case .detail(let id):
+            let page: Page
+            switch parsePage(query) {
+            case .success(let parsed): page = parsed
+            case .failure(let reply): return reply
+            }
+            guard let session = await ChatSessionStore.loadAsync(id: id) else { return chatNotFound }
+            let names = agentNames()
+            switch detailObject(session: session, page: page, agentName: { names[$0] }) {
+            case .success(let object): return .json(object)
+            case .failure(let reply): return reply
+            }
+
+        case .image(let chatId, let turnId, let index):
+            guard let session = await ChatSessionStore.loadAsync(id: chatId) else { return chatNotFound }
+            guard let turn = session.turns.first(where: { $0.id == turnId }) else { return turnNotFound }
+            let images = SessionTurnImages.entries(for: turn)
+            guard images.indices.contains(index), let data = images[index].load() else {
+                return .notFound("No image \(index) on that turn.")
+            }
+            return Reply(status: .ok, contentType: SessionTurnImages.mimeType(forData: data), body: data)
+
+        case .update(let id):
+            let patch: Patch
+            switch parsePatch(body) {
+            case .success(let parsed): patch = parsed
+            case .failure(let reply): return reply
+            }
+            guard let current = await metadata(id) else { return chatNotFound }
+            return .json(row(for: apply(patch, to: current)))
+
+        case .delete(let id):
+            guard await metadata(id) != nil else { return chatNotFound }
+            ChatWindowManager.shared.deleteSession(id: id)
+            return .noContent
+
+        case .truncate(let id):
+            let turnId: UUID
+            switch parseTruncate(body) {
+            case .success(let parsed): turnId = parsed
+            case .failure(let reply): return reply
+            }
+            return await truncate(id, fromTurnId: turnId)
+
+        case .context(let id):
+            guard let session = await metadata(id) else { return chatNotFound }
+            let agentId = session.agentId ?? Agent.defaultId
+            let usage = await PhoneContextUsage.compute(sessionId: id, agentId: agentId, model: session.selectedModel)
+            let record = SyncContextUsage.Record(
+                usage: usage,
+                agentId: agentId.uuidString.lowercased(),
+                model: session.selectedModel,
+                updatedMs: SyncHostedRunContract.nowMs()
+            )
+            guard let data = try? JSONEncoder.osaurusCanonical().encode(record) else {
+                return .error(.internalServerError, type: "server_error", "Could not encode the context usage.")
+            }
+            return Reply(status: .ok, contentType: Reply.jsonType, body: data)
+        }
+    }
+
+    private static var chatNotFound: Reply { .notFound("No chat with that id.") }
+    private static var turnNotFound: Reply { .notFound("No turn with that id in this chat.") }
+
+    @MainActor
+    private static func agentNames() -> [UUID: String] {
+        Dictionary(AgentManager.shared.agents.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    @MainActor
+    private static func row(for session: ChatSessionData) -> [String: Any] {
+        let names = agentNames()
+        return ChatMetadataListing.row(for: session) { names[$0] }
+    }
+
+    /// The chat's metadata (no turns): the sidebar's copy when it has one,
+    /// else the store's.
+    @MainActor
+    private static func metadata(_ id: UUID) async -> ChatSessionData? {
+        if let listed = ChatSessionsManager.shared.session(for: id) { return listed }
+        return await ChatSessionStore.loadMetadataAsync(ids: [id]).first
+    }
+
+    /// Applies a patch through the sidebar's own calls, which also update
+    /// every live copy, then refreshes every window's sidebar.
+    @MainActor
+    private static func apply(_ patch: Patch, to current: ChatSessionData) -> ChatSessionData {
+        let manager = ChatSessionsManager.shared
+        let id = current.id
+        if let title = patch.title { manager.rename(id: id, title: title) }
+        if let archived = patch.archived { manager.setArchived(id: id, archived: archived) }
+        if let pinned = patch.pinned { manager.setPinned(id: id, pinned: pinned) }
+        ChatWindowManager.shared.syncOpenSessions(id: id) { session in
+            if let title = patch.title { session.title = title }
+            if let archived = patch.archived { session.archived = archived }
+            if let pinned = patch.pinned { session.pinned = pinned }
+        }
+        if let listed = manager.session(for: id) { return listed }
+        var updated = current
+        if let title = patch.title { updated.title = title }
+        if let archived = patch.archived { updated.archived = archived }
+        if let pinned = patch.pinned { updated.pinned = pinned }
+        return updated
+    }
+
+    /// Drops `turnId` and every turn after it. An open chat is cut through
+    /// its own `deleteTurn` (the Mac's turn delete, which saves), so its next
+    /// save cannot put the turns back; otherwise the stored chat is cut.
+    /// Refused with `409` while the chat is replying.
+    @MainActor
+    private static func truncate(_ id: UUID, fromTurnId turnId: UUID) async -> Reply {
+        guard await metadata(id) != nil else { return chatNotFound }
+        let windows = ChatWindowManager.shared
+        var seen = Set<ObjectIdentifier>()
+        let live =
+            ([windows.session(forSessionId: id), LiveChatSessionRegistry.shared.registeredSession(for: id)]
+            .compactMap { $0 } + windows.sessions(forSessionId: id))
+            .filter { seen.insert(ObjectIdentifier($0)).inserted }
+        let running = BackgroundTaskManager.sharedIfInitialized?.liveTask(forSessionId: id) != nil
+        if running || live.contains(where: \.isStreaming) {
+            return .error(.conflict, type: "conflict_error", "The chat is replying. Try again when it finishes.")
+        }
+
+        let removed: Int
+        if let first = live.first {
+            guard let index = first.turns.firstIndex(where: { $0.id == turnId }) else { return turnNotFound }
+            removed = first.turns.count - index
+            for session in live { session.deleteTurn(id: turnId) }
+        } else {
+            guard var session = await ChatSessionStore.loadAsync(id: id) else { return chatNotFound }
+            guard let index = session.turns.firstIndex(where: { $0.id == turnId }) else { return turnNotFound }
+            removed = session.turns.count - index
+            session.turns.removeSubrange(index...)
+            session.updatedAt = Date()
+            ChatSessionsManager.shared.saveAsync(session)
+            NotificationCenter.default.post(name: ChatHistoryWriter.didPersistExternallyNotification, object: nil)
+        }
+        guard let updated = await metadata(id) else { return chatNotFound }
+        return .json(["chat": row(for: updated), "removed": removed])
+    }
+}

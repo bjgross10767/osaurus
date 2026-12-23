@@ -1269,6 +1269,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     startTime: startTime,
                     userAgent: userAgent
                 )
+            } else if path.hasPrefix("/chats/") {
+                handleChatEndpoint(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
             } else if head.method == .GET, path == "/approvals" {
                 handleListApprovalsEndpoint(
                     head: head,
@@ -6451,10 +6453,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     }
 
     /// GET /chats[?updated_since=&include_archived=&limit=]: the owner's
-    /// chat list as metadata only (`ChatMetadataListing`), for local tools
-    /// that show or sync chat names. Owner callers on the PHYSICAL loopback
-    /// only, like `/admin/downloads`: the gate has already required the app
-    /// token, an approved CLI token or a key; an agent-scoped key is refused.
+    /// chat list as metadata only (`ChatMetadataListing`), for the owner's
+    /// devices and local tools. Owner callers only (`callerOwnsThisMac`): the
+    /// gate has already required the app token, an approved CLI token or a
+    /// key, and refused agent-scoped keys and unlisted browser origins.
     private func handleListChatsEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
@@ -6475,17 +6477,6 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 responseStatus: Int(status.code),
                 startTime: startTime
             )
-        }
-        guard isPhysicalLoopbackConnection(context) else {
-            respondNow(
-                status: .forbidden,
-                body: Self.errorBody(
-                    .openai(type: "invalid_request_error"),
-                    message: "/chats is restricted to local (loopback) callers. "
-                        + "Run the osaurus CLI on this machine or use the Osaurus app."
-                )
-            )
-            return
         }
         guard callerOwnsThisMac(context) else {
             sendOwnerOnlyForbidden(
@@ -6537,6 +6528,86 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 )
             }
         }
+    }
+
+    /// GET, PATCH, DELETE /chats/{id}, GET /chats/{id}/context, POST
+    /// /chats/{id}/truncate and GET /chats/{id}/turns/{turn}/images/{n}
+    /// (`ChatsAPI`). Same callers as `GET /chats`: the owner only.
+    private func handleChatEndpoint(
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        guard callerOwnsThisMac(context) else {
+            sendOwnerOnlyForbidden(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+            return
+        }
+        let cors = stateRef.value.corsHeaders
+        let route: ChatsAPI.Route
+        switch ChatsAPI.route(method: head.method, path: path) {
+        case .success(let parsed): route = parsed
+        case .failure(let reply):
+            sendChatsReply(reply, head: head, context: context, cors: cors, path: path, startTime: startTime, userAgent: userAgent)
+            return
+        }
+        let query = Self.queryItems(from: head.uri)
+        var body = Data()
+        if var buffer = stateRef.value.requestBodyBuffer {
+            body = Data(buffer.readBytes(length: buffer.readableBytes) ?? [])
+        }
+        let loop = context.eventLoop
+        let ctx = NIOLoopBound(context, eventLoop: loop)
+        let hop = Self.makeHop(channel: context.channel, loop: loop)
+        runRequestTask(priority: .userInitiated) {
+            let reply = await ChatsAPI.respond(to: route, query: query, body: body)
+            hop {
+                self.sendChatsReply(
+                    reply,
+                    head: head,
+                    context: ctx.value,
+                    cors: cors,
+                    path: path,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+            }
+        }
+    }
+
+    private func sendChatsReply(
+        _ reply: ChatsAPI.Reply,
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        cors: [(String, String)],
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        var responseHead = HTTPResponseHead(version: head.version, status: reply.status)
+        responseHead.headers.add(name: "Content-Type", value: reply.contentType)
+        if reply.status != .noContent {
+            responseHead.headers.add(name: "Content-Length", value: String(reply.body.count))
+        }
+        responseHead.headers.add(name: "Cache-Control", value: "no-store")
+        for (name, value) in cors { responseHead.headers.add(name: name, value: value) }
+        var buffer = context.channel.allocator.buffer(capacity: reply.body.count)
+        buffer.writeBytes(reply.body)
+        context.write(NIOAny(HTTPServerResponsePart.head(responseHead)), promise: nil)
+        context.write(NIOAny(HTTPServerResponsePart.body(.byteBuffer(buffer))), promise: nil)
+        context.writeAndFlush(NIOAny(HTTPServerResponsePart.end(nil as HTTPHeaders?)), promise: nil)
+        let isJSONError = reply.contentType.hasPrefix("application/json") && reply.status.code >= 400
+        logRequest(
+            method: head.method.rawValue,
+            path: path,
+            userAgent: userAgent,
+            requestBody: nil,
+            // Error bodies only: chat content and image bytes stay out of the log.
+            responseBody: isJSONError ? String(decoding: reply.body, as: UTF8.self) : nil,
+            responseStatus: Int(reply.status.code),
+            startTime: startTime
+        )
     }
 
     /// GET /approvals?session= — the cards an `osaurus agent run` in a
