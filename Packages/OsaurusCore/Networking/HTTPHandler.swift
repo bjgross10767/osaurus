@@ -328,6 +328,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         /// even while Expose to Network turns loopback trust off, and the
         /// token stands in for a key on locked routes.
         var cliAccessGranted: Bool = false
+        /// The request, or the `/secure/call` envelope around it, carried a
+        /// browser `Origin`. Routes that hand out chat content refuse it
+        /// whatever Allowed Origins lists.
+        var hasBrowserOrigin: Bool = false
     }
     let stateRef: NIOLoopBound<RequestState>
 
@@ -540,6 +544,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             stateRef.value.harnessGrant = nil
             stateRef.value.loopbackTrustWithdrawn = false
             stateRef.value.cliAccessGranted = false
+            stateRef.value.hasBrowserOrigin = false
             // Clear last request's attribution so a keep-alive connection's
             // next (possibly loopback / public) request can't inherit it.
             _inboundConnection.value = nil
@@ -695,6 +700,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 stateRef.value.isSecureChannel = true
                 _isSecureChannel.value = true
             }
+
+            stateRef.value.hasBrowserOrigin =
+                outerHead.headers.first(name: "Origin") != nil || head.headers.first(name: "Origin") != nil
 
             // An approved `osaurus` CLI token: this Mac only, never a browser
             // page (which could otherwise ride a token it never saw), never
@@ -5539,6 +5547,44 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let keyNonce: String?
     }
 
+    /// Whether the caller may read chat content (turns, thinking, tool
+    /// output, images) and change one chat: an all-agents key, presented
+    /// over loopback or inside the Secure Channel (the `ownerChannelRoutes`
+    /// gate has already sent a remote plaintext caller 426), with no browser
+    /// `Origin`. Neither the in-process app token nor the CLI token (any
+    /// agent's shell running as the user can read it and run `osaurus`)
+    /// qualifies.
+    private func callerMayReadChatContent(_ context: ChannelHandlerContext) -> Bool {
+        let state = stateRef.value
+        return state.callerAccessKeyIsMaster && !state.hasBrowserOrigin
+            && (state.isSecureChannel || isLoopbackConnection(context))
+    }
+
+    /// The 403 for an owner caller (the CLI or app token) on a route that
+    /// needs the all-agents key (`callerMayReadChatContent`).
+    private func sendOwnerKeyRequired(
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        var headers = [("Content-Type", "application/json; charset=utf-8")]
+        headers.append(contentsOf: stateRef.value.corsHeaders)
+        let body =
+            #"{"error":"owner_key_required","message":"Reading or changing a chat needs this Mac's all-agents key, sent from this Mac or through the Secure Channel, never from a browser."}"#
+        sendResponse(context: context, version: head.version, status: .forbidden, headers: headers, body: body)
+        logRequest(
+            method: head.method.rawValue,
+            path: path,
+            userAgent: userAgent,
+            requestBody: nil,
+            responseBody: body,
+            responseStatus: 403,
+            startTime: startTime
+        )
+    }
+
     private func sendOwnerOnlyForbidden(head: HTTPRequestHead, context: ChannelHandlerContext, path: String, startTime: Date, userAgent: String?) {
         var headers = [("Content-Type", "application/json; charset=utf-8")]
         headers.append(contentsOf: stateRef.value.corsHeaders)
@@ -6458,7 +6504,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// gate has already required the app token, an approved CLI token or a
     /// key, refused agent-scoped keys and unlisted browser origins, and sent
     /// a remote owner key without the Secure Channel a 426
-    /// (`ownerChannelRoutes`).
+    /// (`ownerChannelRoutes`). `q` searches message text only for a caller
+    /// who may read chat content (`callerMayReadChatContent`); the CLI and
+    /// app tokens match titles only.
     private func handleListChatsEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
@@ -6501,13 +6549,16 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             )
             return
         }
+        // The CLI and app tokens get titles only: message search would let
+        // them probe what the chats say, one guess at a time.
+        let searchesMessages = callerMayReadChatContent(context)
         let loop = context.eventLoop
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: context.channel, loop: loop)
         runRequestTask(priority: .userInitiated) {
             let sessions = await ChatSessionStore.loadAllAsync()
             var contentMatches: Set<UUID> = []
-            if let search = query.search {
+            if searchesMessages, let search = query.search {
                 contentMatches = await ChatSessionStore.sessionIds(withContentContaining: search)
             }
             let agents = await MainActor.run { ChatMetadataListing.Agents.current() }
@@ -6538,8 +6589,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
 
     /// GET, PATCH, DELETE /chats/{id}, GET /chats/{id}/context, POST
     /// /chats/{id}/truncate and GET /chats/{id}/turns/{turn}/images/{n}
-    /// (`ChatsAPI`). Same callers as `GET /chats`: the owner, on this Mac
-    /// or through the Secure Channel (`ownerChannelRoutes`).
+    /// (`ChatsAPI`). Only the owner's all-agents key, on this Mac or through
+    /// the Secure Channel, never from a browser (`callerMayReadChatContent`):
+    /// the CLI and app tokens, which list chats, get 403 `owner_key_required`.
     private func handleChatEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
@@ -6549,6 +6601,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     ) {
         guard callerOwnsThisMac(context) else {
             sendOwnerOnlyForbidden(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+            return
+        }
+        guard callerMayReadChatContent(context) else {
+            sendOwnerKeyRequired(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
             return
         }
         if requiresOwnerChannel(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent) {
