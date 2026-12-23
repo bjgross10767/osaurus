@@ -135,12 +135,20 @@ struct SecureChannelE2ETests {
         let removed = try await call("PUT", "/models/favorites", body: try favoriteBody(false))
         let coder = try await call("GET", "/agents/\(UUID().uuidString)/coder-model")
         let artifact = try await call("GET", "/artifacts/\(UUID().uuidString)/missing.txt")
+        let tools = try await call("GET", "/agents/\(UUID().uuidString)/tools")
+        let avatar = try await call("GET", "/agents/\(UUID().uuidString)/avatar")
+        let approvals = try await call("GET", "/approvals")
+        let answer = try await call("POST", "/approvals/\(UUID().uuidString)", body: #"{"decision":"deny"}"#)
 
         #expect(added.status == 200 && added.text.contains(item.id), "\(added.text)")
         #expect(removed.status == 200 && !removed.text.contains(item.id), "\(removed.text)")
         // Past the owner channel: the route itself answers.
         #expect(coder.status == 404 && coder.text.contains("agent_not_found"), "\(coder.text)")
         #expect(artifact.status == 404 && artifact.text.contains("artifact_not_found"), "\(artifact.text)")
+        #expect(tools.status == 404 && tools.text.contains("agent_not_found"), "\(tools.text)")
+        #expect(avatar.status == 404 && avatar.text.contains("agent_not_found"), "\(avatar.text)")
+        #expect(approvals.status == 200 && approvals.text.contains(#""approvals""#), "\(approvals.text)")
+        #expect(answer.status == 404 && answer.text.contains("approval_not_pending"), "\(answer.text)")
     }
 
     // MARK: - Encrypted SSE Stream
@@ -449,7 +457,8 @@ struct SecureChannelE2ETests {
         defer { Task { await server.shutdown() } }
         let id = UUID().uuidString
         let reads = [
-            "/agents/\(id)", "/runs/\(id)/events", "/tasks/\(id)", "/approvals", "/memory/context",
+            "/agents/\(id)", "/agents/\(id)/tools", "/agents/\(id)/avatar", "/runs/\(id)/events", "/tasks/\(id)",
+            "/approvals", "/memory/context",
             "/credits/balance",
         ]
         for path in reads {

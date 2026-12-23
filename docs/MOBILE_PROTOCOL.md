@@ -15,7 +15,10 @@
 >
 > - The owner HTTP routes other clients use stay: agent runs and dispatch, `/runs/*`,
 >   `/tasks/*`, `/approvals`, `/memory/*`, `/models`, `/credits/balance`. On this Mac they
->   need an access key like any other caller beyond inference.
+>   need an access key like any other caller beyond inference. `GET /approvals` and
+>   `POST /approvals/{id}` (§16.1, §16.2) answer the owner's all-agents key again, for every
+>   card on the Mac's panel; `GET /agents/{id}/tools` (§14.4) and `GET /agents/{id}/avatar`
+>   (§13) answer it too, with the rows and bytes Sync sends. See `docs/OpenAI_API_GUIDE.md`.
 > - The run event stream (§6) still answers as on upstream `main` `eb0e968c3`
 >   (`PhoneLegacySSEParityTests`).
 

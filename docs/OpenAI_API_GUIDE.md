@@ -784,6 +784,8 @@ For the owner's own clients (a phone, a script): the Mac's model picker, a model
 | `GET /agents/{id}/coder-skills` | yes (same as above) | `403 owner_only` |
 | `PUT /agents/{id}/coder-model` | yes (same as above) | `403 owner_only` |
 | `GET /artifacts/{context id}/{filename}` | yes; a remote caller needs the Secure Channel (`426`) | `403 owner_only` |
+| `GET /agents/{id}/tools`, `GET /agents/{id}/avatar` | yes; a remote caller needs the Secure Channel (`426`) | `403 owner_only` |
+| `GET /approvals`, `POST /approvals/{id}` (no `session`) | yes, with no browser `Origin`; a remote caller needs the Secure Channel (`426`). The command's and the app's tokens get `403` | `403` |
 
 A caller on this Mac (a reverse proxy forwarding to `127.0.0.1` while network exposure is off) counts as local; forwarding headers such as `X-Forwarded-For` play no part in the decision. Route errors are `{"error": "<code>", "message": "<text>"}`.
 
@@ -890,6 +892,31 @@ The bytes of a file an agent shared, as its `share_artifact` tool result names i
 - `/run` streams, and still refuses Claude Code agents (use dispatch for them). `400` comes before the stream opens; `session_not_found`, `session_agent_mismatch` and `session_busy` end the stream with an error event whose `code` names the reason. With `"osaurus_create_session": true` sent by the paired phone's own key an unknown id starts that chat; from any other caller an unknown id is `session_not_found`.
 
 ---
+
+
+### Agent Tools and Avatar: `GET /agents/{id}/tools`, `GET /agents/{id}/avatar`
+
+The rows Sync sends the iPhone in an agent's detail, built by the same code:
+
+```json
+{"tools": [{"name": "web_search", "description": "...", "enabled": true, "policy": "auto",
+            "remote_safe": true, "built_in": false, "agent_enabled": true}]}
+```
+
+`policy` is `auto | ask | deny`; `blocked_by` lists ungranted requirements when there are any. The avatar route sends the agent's own image bytes (`Content-Type` from the file, `nosniff`, as a download); `404 no_custom_avatar` for an agent on a mascot, `404 agent_not_found` for an unknown id.
+
+### Approval Cards: `GET /approvals`, `POST /approvals/{id}`
+
+Every tool approval card on this Mac's panel (a chat's, a terminal run's, a phone run's), the card on screen first:
+
+```json
+{"approvals": [{"id": "<uuid>", "tool": "web_fetch", "description": "...", "arguments": "{\"url\":\"...\"}",
+                "surface": "nativeHost", "offers_run_lease": true, "presented": true}]}
+```
+
+`session_id` is present on a terminal run's card. `POST /approvals/{id}` with `{"decision": "deny" | "allow_once" | "allow_for_run" | "always_allow"}` answers it through the same resolution as the card's buttons: the run resumes, the Mac's panel and notification go away. The answer is narrowed to what the card offers (`allow_for_run` without `offers_run_lease`, or `always_allow` on a per-call card or one whose lasting answer is shown only on the Mac, become `allow_once`) and the reply names it: `{"decision": "allow_once", "ok": true}`. `404 approval_not_pending` when the card is gone, `400 bad_request` for another decision, `400 invalid_approval_id`.
+
+Only an all-agents key may list or answer every card, on this Mac or inside the Secure Channel, and never with a browser `Origin` (even one Allowed Origins lists): an answer is consent to run something here. The `osaurus` command's token keeps its own rule (`?session=` and `"session"` for its own run only, `403 cli_only` otherwise), and the app's token and agent-scoped keys get `403 owner_only`.
 
 ## Credits API
 

@@ -75,9 +75,12 @@ Owner routes for your own clients (a phone, a script), answered from the same so
 - `GET /agents/{id}/coder-model`: a Claude Code agent's Claude model and choices, `{"agent_id", "runtime": {"id", "name"}, "model", "label", "effort", "choices": [{"id", "label"}]}`. `PUT` with `{"model": "<choice id>"}` stores it (owner only). An agent that doesn't run on Claude Code gets `404 not_claude_code_agent`. An agent-scoped key may read its own agent's.
 - `GET /agents/{id}/coder-skills`: the skills that agent's Claude Code runtime loads, `{"agent_id", "runtime", "skills": [{"name", "description"}]}`.
 - `GET /artifacts/{context id}/{filename}`: a file an agent shared, only from that chat's folder in `~/.osaurus/artifacts/`, always sent as a download.
+- `GET /agents/{id}/tools`: the tool catalog with this agent's switches, `{"tools": [{"name", "description", "enabled", "policy", "remote_safe", "blocked_by", "built_in", "agent_enabled"}]}`, the rows Sync sends your iPhone.
+- `GET /agents/{id}/avatar`: the agent's own avatar image, as Sync sends it; `404 no_custom_avatar` for an agent on a mascot.
+- `GET /approvals`: every approval card waiting on this Mac (a chat's, a terminal run's or a phone run's), `{"approvals": [{"id", "tool", "description", "arguments", "surface", "offers_run_lease", "presented", "session_id"}]}`. `POST /approvals/{id}` with `{"decision": "deny" | "allow_once" | "allow_for_run" | "always_allow"}` answers it as the card's buttons do and returns the answer applied, `{"decision", "ok": true}`. Only an all-agents key may, with no browser `Origin`; the command's token, the app's token and an agent-scoped key get `403`.
 - `osaurus_session_id` on `POST /agents/{id}/dispatch` and `POST /agents/{id}/run` continues one of your chats (owner only); a chat that can't take the message is refused with its reason (`session_not_found`, `session_agent_mismatch`, `session_busy`, …). Dispatch answers with the chat's id as `osaurus_session_id`.
 
-From another machine, writes (`PUT`) and the `/agents` and `/artifacts` routes need the Secure Channel (`426 secure_channel_required` over plain HTTP); a reverse proxy on this Mac counts as local while network exposure is off. Full shapes: docs/OpenAI_API_GUIDE.md.
+From another machine, writes (`PUT`) and the `/agents`, `/approvals` and `/artifacts` routes need the Secure Channel (`426 secure_channel_required` over plain HTTP); a reverse proxy on this Mac counts as local while network exposure is off. Full shapes: docs/OpenAI_API_GUIDE.md.
 
 ## Sessions and caching
 

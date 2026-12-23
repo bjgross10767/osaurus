@@ -328,6 +328,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         /// even while Expose to Network turns loopback trust off, and the
         /// token stands in for a key on locked routes.
         var cliAccessGranted: Bool = false
+        /// The request, or the `/secure/call` envelope around it, carried a
+        /// browser `Origin`. Routes that answer approvals refuse it whatever
+        /// Allowed Origins lists.
+        var hasBrowserOrigin: Bool = false
     }
     let stateRef: NIOLoopBound<RequestState>
 
@@ -540,6 +544,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             stateRef.value.harnessGrant = nil
             stateRef.value.loopbackTrustWithdrawn = false
             stateRef.value.cliAccessGranted = false
+            stateRef.value.hasBrowserOrigin = false
             // Clear last request's attribution so a keep-alive connection's
             // next (possibly loopback / public) request can't inherit it.
             _inboundConnection.value = nil
@@ -695,6 +700,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 stateRef.value.isSecureChannel = true
                 _isSecureChannel.value = true
             }
+
+            stateRef.value.hasBrowserOrigin =
+                outerHead.headers.first(name: "Origin") != nil || head.headers.first(name: "Origin") != nil
 
             // An approved `osaurus` CLI token: this Mac only, never a browser
             // page (which could otherwise ride a token it never saw), never
@@ -5543,7 +5551,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
 
     /// The `ModelsAPI` routes (`/models/picker`, `/models/options`,
     /// `/models/favorites`, `/agents/{id}/coder-model`,
-    /// `/agents/{id}/coder-skills`, `/artifacts/…`): the caller rule the
+    /// `/agents/{id}/coder-skills`, `/agents/{id}/tools`,
+    /// `/agents/{id}/avatar`, `/artifacts/…`): the caller rule the
     /// route names, then its answer. Writes take the owner-channel rule of
     /// every owner route that changes something; a shared file is sent only
     /// over the Secure Channel to a remote caller, as before #3851.
@@ -5643,11 +5652,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             if case .file(let url, let type) = answer {
                 guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
                     hop {
-                        sendJSON(
-                            ctx.value,
-                            .notFound,
-                            #"{"error":"artifact_not_found","message":"No shared file has that name."}"#
-                        )
+                        if case .json(let status, let json) = ModelsAPI.missingFile(route) {
+                            sendJSON(ctx.value, status, json)
+                        }
                     }
                     return
                 }
@@ -6564,8 +6571,20 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let offers_run_lease: Bool
         /// True for the card on screen; the rest are queued behind it.
         let presented: Bool
-        /// The terminal approval session whose run raised the card.
-        let session_id: String
+        /// The terminal approval session whose run raised the card; absent
+        /// for a card from a chat or a phone run.
+        var session_id: String? = nil
+
+        init(_ prompt: ToolPermissionPromptService.RemotePrompt) {
+            id = prompt.id.uuidString
+            tool = prompt.toolName
+            description = prompt.description
+            arguments = prompt.argumentsJSON
+            surface = prompt.surface
+            offers_run_lease = prompt.offersRunLease
+            presented = prompt.isPresented
+            session_id = prompt.terminalSession
+        }
     }
 
     private struct ApprovalsResponse: Encodable {
@@ -6601,20 +6620,77 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             responseStatus: 403, startTime: startTime)
     }
 
-    /// GET /approvals?session= — the cards an `osaurus agent run` in a
-    /// terminal is waiting on. Only that approved command can list them.
+    /// Whether the caller may see and answer every approval card on this
+    /// Mac: an all-agents key, presented over loopback or inside the Secure
+    /// Channel (the `ownerChannelRoutes` gate has already sent a remote
+    /// plaintext caller 426), with no browser `Origin`. An answer is consent
+    /// to run something here, so neither the in-process app token, the CLI
+    /// token (an agent's shell can run `osaurus`), an agent-scoped key nor a
+    /// page in a browser qualifies.
+    private func callerMayAnswerEveryApproval(_ context: ChannelHandlerContext) -> Bool {
+        let state = stateRef.value
+        return state.callerAccessKeyIsMaster && !state.hasBrowserOrigin
+            && (state.isSecureChannel || isLoopbackConnection(context))
+    }
+
+    /// The 403 for a caller who may answer neither its own terminal's cards
+    /// nor every card: `cli_only` for the CLI, as before, else `owner_only`.
+    private func sendApprovalForbidden(
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        if stateRef.value.cliAccessGranted {
+            sendTerminalApprovalForbidden(
+                head: head,
+                context: context,
+                path: path,
+                startTime: startTime,
+                userAgent: userAgent
+            )
+        } else {
+            sendOwnerOnlyForbidden(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+        }
+    }
+
+    /// GET /approvals?session=: the cards an `osaurus agent run` in a
+    /// terminal is waiting on; only that approved command can list them.
+    /// GET /approvals: every card on this Mac's approval panel, for the
+    /// owner (`callerMayAnswerEveryApproval`).
     private func handleListApprovalsEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
         startTime: Date,
         userAgent: String?
     ) {
-        guard stateRef.value.cliAccessGranted,
-            let session = Self.terminalApprovalSession(Self.queryParameter("session", in: head.uri))
-        else {
-            sendTerminalApprovalForbidden(
-                head: head, context: context, path: "/approvals", startTime: startTime, userAgent: userAgent)
-            return
+        let rawSession = Self.queryParameter("session", in: head.uri)
+        let session: String?
+        if rawSession != nil {
+            guard stateRef.value.cliAccessGranted, let valid = Self.terminalApprovalSession(rawSession) else {
+                sendTerminalApprovalForbidden(
+                    head: head,
+                    context: context,
+                    path: "/approvals",
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+                return
+            }
+            session = valid
+        } else {
+            guard callerMayAnswerEveryApproval(context) else {
+                sendApprovalForbidden(
+                    head: head,
+                    context: context,
+                    path: "/approvals",
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+                return
+            }
+            session = nil
         }
         let cors = stateRef.value.corsHeaders
         let loop = context.eventLoop
@@ -6622,18 +6698,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let hop = Self.makeHop(channel: context.channel, loop: loop)
         runRequestTask(priority: .userInitiated) {
             let approvals: [ApprovalDTO] = await MainActor.run {
-                ToolPermissionPromptService.terminalPrompts(session: session).map { prompt in
-                    ApprovalDTO(
-                        id: prompt.id.uuidString,
-                        tool: prompt.toolName,
-                        description: prompt.description,
-                        arguments: prompt.argumentsJSON,
-                        surface: prompt.surface,
-                        offers_run_lease: prompt.offersRunLease,
-                        presented: prompt.isPresented,
-                        session_id: session
-                    )
-                }
+                let prompts =
+                    session.map { ToolPermissionPromptService.terminalPrompts(session: $0) }
+                    ?? ToolPermissionPromptService.ownerPrompts
+                return prompts.map(ApprovalDTO.init)
             }
             let json =
                 (try? JSONEncoder.osaurusCanonical().encode(ApprovalsResponse(approvals: approvals)))
@@ -6655,7 +6723,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         }
     }
 
-    /// POST /approvals/{id} — answer one card of the terminal's own run.
+    /// POST /approvals/{id}: answer one card. With `session`, a card of the
+    /// terminal's own run (CLI token); without, any card on this Mac's panel
+    /// (the owner, `callerMayAnswerEveryApproval`), through the same
+    /// resolution as the panel's buttons.
     private func handleAnswerApprovalEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
@@ -6698,24 +6769,53 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             return
         }
 
-        guard stateRef.value.cliAccessGranted, let terminalSession = Self.terminalApprovalSession(request.session)
-        else {
-            sendTerminalApprovalForbidden(
-                head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
-            return
+        let terminalSession: String?
+        if request.session != nil {
+            guard stateRef.value.cliAccessGranted, let valid = Self.terminalApprovalSession(request.session) else {
+                sendTerminalApprovalForbidden(
+                    head: head,
+                    context: context,
+                    path: path,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+                return
+            }
+            terminalSession = valid
+        } else {
+            guard callerMayAnswerEveryApproval(context) else {
+                sendApprovalForbidden(
+                    head: head,
+                    context: context,
+                    path: path,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+                return
+            }
+            terminalSession = nil
         }
 
         let loop = context.eventLoop
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: context.channel, loop: loop)
         runRequestTask(priority: .userInitiated) {
-            let answered = await MainActor.run {
-                ToolPermissionPromptService.resolveFromTerminal(id: promptId, session: terminalSession, outcome: outcome)
+            let json: String? = await MainActor.run {
+                if let terminalSession {
+                    let answered = ToolPermissionPromptService.resolveFromTerminal(
+                        id: promptId,
+                        session: terminalSession,
+                        outcome: outcome
+                    )
+                    return answered ? #"{"ok":true}"# : nil
+                }
+                return ToolPermissionPromptService.resolveFromOwnerDevice(id: promptId, outcome: outcome)
+                    .map { #"{"decision":""# + Self.decisionName($0) + #"","ok":true}"# }
             }
             // A card that is gone was already answered on the Mac, or its run
-            // ended — say so rather than pretending the decision landed.
-            let status: HTTPResponseStatus = answered ? .ok : .notFound
-            let json = answered ? #"{"ok":true}"# : #"{"error":"approval_not_pending"}"#
+            // ended. Say so rather than pretending the decision landed.
+            let status: HTTPResponseStatus = json == nil ? .notFound : .ok
+            let body = json ?? #"{"error":"approval_not_pending"}"#
             hop {
                 var headers = [("Content-Type", "application/json; charset=utf-8")]
                 headers.append(contentsOf: cors)
@@ -6724,18 +6824,29 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     version: head.version,
                     status: status,
                     headers: headers,
-                    body: json
+                    body: body
                 )
                 self.logRequest(
                     method: "POST",
                     path: path,
                     userAgent: userAgent,
                     requestBody: nil,
-                    responseBody: json,
+                    responseBody: body,
                     responseStatus: Int(status.code),
                     startTime: startTime
                 )
             }
+        }
+    }
+
+    /// The decision word for an answer that was applied, the inverse of
+    /// `promptResolution(for:)`.
+    static func decisionName(_ resolution: ToolPermissionPromptService.PromptResolution) -> String {
+        switch resolution {
+        case .denied: return "deny"
+        case .allowForRun: return "allow_for_run"
+        case .alwaysAllow: return "always_allow"
+        case .allowOnce, .alwaysAllowForAgent, .neverAskForAgent: return "allow_once"
         }
     }
 

@@ -2,13 +2,15 @@
 //  ModelsAPI.swift
 //  osaurus
 //
-//  The owner's model, coder and artifact routes for HTTP clients (the
-//  owner's phone, scripts): the Mac's model picker rows, a model's options,
-//  favourites, a Claude Code agent's model and skills, and the files agents
-//  shared. Each answer is built from the same source the Mac's own control
-//  reads, so the two never drift: `HTTPHandler.pickerModels` (also the
-//  iPhone's Sync list), `ModelOptionsSnapshot`, `FavoriteModelsStore`, the
-//  agent's `ClaudeCodeAgentConfig`, and `SessionTurnImages.artifactFile`.
+//  The owner's model, coder, agent and artifact routes for HTTP clients
+//  (the owner's phone, scripts): the Mac's model picker rows, a model's
+//  options, favourites, a Claude Code agent's model and skills, an agent's
+//  tool catalog and avatar, and the files agents shared. Each answer is
+//  built from the same source the Mac's own control reads, so the two never
+//  drift: `HTTPHandler.pickerModels` and `HTTPHandler.agentToolDTO` (also
+//  the iPhone's Sync detail), `ModelOptionsSnapshot`, `FavoriteModelsStore`,
+//  the agent's `ClaudeCodeAgentConfig` and `customAvatarURL`, and
+//  `SessionTurnImages.artifactFile`.
 //
 //  `HTTPHandler` matches the route (`ModelsAPIRoute`), applies the caller
 //  rule each route names (`ModelsAPIRoute.access`), and sends the reply;
@@ -31,6 +33,10 @@ enum ModelsAPIRoute: Equatable, Sendable {
     case coderModel(agent: String, write: Bool)
     /// `GET /agents/{id}/coder-skills`
     case coderSkills(agent: String)
+    /// `GET /agents/{id}/tools`
+    case agentTools(agent: String)
+    /// `GET /agents/{id}/avatar`
+    case agentAvatar(agent: String)
     /// `GET /artifacts/{context id}/{filename}`
     case artifact(contextId: String, filename: String)
 
@@ -60,6 +66,10 @@ enum ModelsAPIRoute: Equatable, Sendable {
             self = .coderModel(agent: parts[1], write: true)
         case (.GET, 3, "agents") where parts[2] == "coder-skills":
             self = .coderSkills(agent: parts[1])
+        case (.GET, 3, "agents") where parts[2] == "tools":
+            self = .agentTools(agent: parts[1])
+        case (.GET, 3, "agents") where parts[2] == "avatar":
+            self = .agentAvatar(agent: parts[1])
         case (.GET, 3, "artifacts"):
             self = .artifact(
                 contextId: parts[1].removingPercentEncoding ?? parts[1],
@@ -74,7 +84,7 @@ enum ModelsAPIRoute: Equatable, Sendable {
         switch self {
         case .picker, .options, .favorites: return .owner
         case .coderModel(_, let write): return write ? .owner : .ownerOrPathAgent
-        case .coderSkills, .artifact: return .owner
+        case .coderSkills, .agentTools, .agentAvatar, .artifact: return .owner
         }
     }
 
@@ -82,7 +92,7 @@ enum ModelsAPIRoute: Equatable, Sendable {
     /// Secure Channel (the `ownerChannelRoutes` rule for reads).
     var readsOwnerData: Bool {
         switch self {
-        case .coderModel, .coderSkills, .artifact: return true
+        case .coderModel, .coderSkills, .agentTools, .agentAvatar, .artifact: return true
         case .picker, .options, .favorites: return false
         }
     }
@@ -90,7 +100,8 @@ enum ModelsAPIRoute: Equatable, Sendable {
     /// The `{id}` of an `/agents/{id}/…` route.
     var agentPathId: String? {
         switch self {
-        case .coderModel(let agent, _), .coderSkills(let agent): return agent
+        case .coderModel(let agent, _), .coderSkills(let agent), .agentTools(let agent), .agentAvatar(let agent):
+            return agent
         default: return nil
         }
     }
@@ -458,6 +469,38 @@ enum ModelsAPI {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
+    // MARK: - GET /agents/{id}/tools, GET /agents/{id}/avatar
+
+    static func agentNotFound() -> ModelsAPIReply {
+        error(.notFound, "agent_not_found", "No agent on this Mac has that id.")
+    }
+
+    /// The tool catalog with this agent's switches, the rows Sync sends the
+    /// iPhone in the agent's detail (`SyncManageDetail.agentPayload`).
+    @MainActor
+    static func agentTools(agentId: UUID) -> ModelsAPIReply {
+        guard let agent = AgentManager.shared.agent(for: agentId) else { return agentNotFound() }
+        let tools = ToolRegistry.shared.listTools().map { HTTPHandler.agentToolDTO(for: $0, agent: agent) }
+        return encoded(["tools": tools])
+    }
+
+    /// The agent's own avatar image, the bytes Sync attaches as
+    /// `avatarImage`. 404 `no_custom_avatar` for an agent on a mascot.
+    @MainActor
+    static func agentAvatar(agentId: UUID) -> ModelsAPIReply {
+        guard let agent = AgentManager.shared.agent(for: agentId) else { return agentNotFound() }
+        guard let url = agent.customAvatarURL else { return noCustomAvatar }
+        return .file(url, contentType: SharedArtifact.mimeType(from: url.lastPathComponent))
+    }
+
+    static let noCustomAvatar = error(.notFound, "no_custom_avatar", "This agent has no avatar image.")
+
+    /// The 404 for a `.file` answer whose file is gone by the time it is read.
+    static func missingFile(_ route: ModelsAPIRoute) -> ModelsAPIReply {
+        if case .agentAvatar = route { return noCustomAvatar }
+        return error(.notFound, "artifact_not_found", "No shared file has that name.")
+    }
+
     // MARK: - GET /artifacts/{context id}/{filename}
 
     /// The largest file `GET /artifacts/…` sends: the body goes out whole.
@@ -512,6 +555,10 @@ enum ModelsAPI {
         case .coderSkills:
             guard let agentId else { return error(.badRequest, "invalid_agent_id", "Invalid agent id in path.") }
             return await coderSkills(agentId: agentId)
+        case .agentTools, .agentAvatar:
+            guard let agentId else { return error(.badRequest, "invalid_agent_id", "Invalid agent id in path.") }
+            if case .agentTools = route { return await MainActor.run { agentTools(agentId: agentId) } }
+            return await MainActor.run { agentAvatar(agentId: agentId) }
         case .artifact(let contextId, let filename):
             return artifact(contextId: contextId, filename: filename)
         }
