@@ -9,9 +9,10 @@
 //  The result is kept here, on disk so a relaunch still delivers it, and
 //  the saved chat is continued with it, run headless.
 //
-//  A chat another of the user's devices sees goes through `SyncHostRunner`,
-//  so the reply goes out as the agent and approvals reach those devices.
-//  Every other chat continues through `BackgroundTaskManager.dispatchChat`.
+//  `HostTurnDelivery` puts it into the chat, open or closed. An entry is
+//  removed only once its turn is in the stored transcript: a chat that can't
+//  take it now gets it later, and a relaunch can't deliver it twice, since
+//  the turn has the entry's id.
 //
 
 import Foundation
@@ -51,8 +52,6 @@ final class HostContinuationInbox {
     /// A chat continued this many times in a row from the inbox, with no
     /// user turn between, gets no more: two helpers can't keep waking it.
     nonisolated static let maxChain = 3
-    /// Results older than this are dropped undelivered.
-    nonisolated static let maxAgeMs: Int64 = 7 * 24 * 3600 * 1000
     /// How often a waiting result is retried while its chat is busy.
     nonisolated static let retryInterval: Duration = .seconds(30)
 
@@ -60,7 +59,10 @@ final class HostContinuationInbox {
         didSet { publishPending(previous: oldValue) }
     }
     private var started = false
-    private var draining = false
+    /// Chats whose first entry is being delivered.
+    private var delivering: Set<UUID> = []
+    /// Entries their chat has taken, waiting for its transcript to be saved.
+    private var taken: Set<UUID> = []
     private var retryTask: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
 
@@ -70,7 +72,6 @@ final class HostContinuationInbox {
         guard !started else { return }
         started = true
         state = Store.load()
-        prune()
         observers.append(
             NotificationCenter.default.addObserver(
                 forName: SyncService.didOpenNotification, object: nil, queue: .main
@@ -156,10 +157,22 @@ final class HostContinuationInbox {
         return true
     }
 
-    /// Whether `add` would keep a result for the chat now (it has not had
-    /// `maxChain` continuations in a row). Changes nothing.
-    func acceptsMore(sessionId: UUID) -> Bool {
-        (state.chains[sessionId.uuidString.lowercased()] ?? 0) < Self.maxChain
+    /// Whether results are waiting for the chat.
+    func hasEntries(for sessionId: UUID) -> Bool {
+        start()
+        return state.entries.contains { $0.sessionId == sessionId }
+    }
+
+    /// Whether a result with this text is waiting for the chat.
+    func holds(text: String, for sessionId: UUID) -> Bool {
+        start()
+        return state.entries.contains { $0.sessionId == sessionId && $0.text == text }
+    }
+
+    /// A chat may have become free: waiting results are offered again.
+    func retry() {
+        guard started else { return }
+        drain()
     }
 
     /// The user (or any surface other than the inbox) gave the chat a turn:
@@ -172,48 +185,59 @@ final class HostContinuationInbox {
 
     // MARK: - Delivering
 
+    /// Delivers each chat's oldest entry, each on its own: a chat waiting for
+    /// a run slot doesn't hold up another. A chat with two results gets the
+    /// second once the first's run has ended.
     private func drain() {
-        guard !draining, !state.entries.isEmpty else { return }
-        draining = true
-        Task { @MainActor in
-            prune()
-            // One at a time, oldest first; a chat with two results gets the
-            // second once the first's run has ended.
-            let batch = state.entries
-            var done: Set<UUID> = []
-            var busy: Set<UUID> = []
-            for entry in batch where !busy.contains(entry.sessionId) {
-                busy.insert(entry.sessionId)
-                guard await deliver(entry) else { continue }
-                done.insert(entry.id)
-                if entry.resumesRun == nil {
-                    state.chains[entry.sessionId.uuidString.lowercased()] = entry.chain
+        var seen: Set<UUID> = []
+        for entry in state.entries where seen.insert(entry.sessionId).inserted {
+            guard delivering.insert(entry.sessionId).inserted else { continue }
+            Task { @MainActor in
+                let finished = await deliver(entry)
+                delivering.remove(entry.sessionId)
+                if finished {
+                    taken.remove(entry.id)
+                    state.entries.removeAll { $0.id == entry.id }
+                    Store.save(state)
+                    // The next entry, or a relay message that let this one go first.
+                    HostTurnDelivery.nudge()
                 }
+                scheduleRetry()
             }
-            // Entries added while this ran stay, after the batch's leftovers.
-            state.entries.removeAll { done.contains($0.id) }
-            Store.save(state)
-            draining = false
-            let addedMeanwhile = state.entries.contains { entry in !batch.contains { $0.id == entry.id } }
-            if addedMeanwhile { drain() } else { scheduleRetry() }
         }
     }
 
-    /// Continues the entry's chat with its text. False when the chat can't
-    /// take it now (busy, or storage not open yet); true once it is done
-    /// with, delivered or dropped for good.
+    /// Continues the entry's chat with its text. True once the entry is done
+    /// with: its turn is saved, or nothing will ever take it. False when it
+    /// has to stay.
     private func deliver(_ entry: Entry) async -> Bool {
         if let runID = entry.resumesRun { return await resume(entry, runID: runID) }
-        // Loaded again meanwhile (the user opened it): the live path applies.
-        if let live = LiveChatSessionRegistry.shared.liveSession(for: entry.sessionId)
-            ?? ChatWindowManager.shared.session(forSessionId: entry.sessionId)
-        {
-            guard !live.isStreaming, live.awaitingClarify == nil else { return false }
-            live.send(entry.text, taskIntent: .hostContinuation)
-            Self.log.info("delivered to the open chat \(entry.sessionId, privacy: .public)")
-            return true
+        if !taken.contains(entry.id) {
+            let outcome = await withCheckedContinuation { continuation in
+                HostTurnDelivery.offer(entry.text, turnId: entry.id, to: entry.sessionId) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            switch outcome {
+            case .busy: return false
+            case .gone:
+                // Kept where a person can read it when the chat is still there.
+                let recorded = ChatRelayLiveSink().record(chatId: entry.sessionId, text: entry.text)
+                Self.log.notice(
+                    """
+                    \(entry.sessionId, privacy: .public) can't continue here: its result was \
+                    \(recorded == .recorded ? "written into it" : "not delivered", privacy: .public)
+                    """
+                )
+                return recorded != .busy
+            case .accepted:
+                taken.insert(entry.id)
+                state.chains[entry.sessionId.uuidString.lowercased()] = entry.chain
+                Store.save(state)
+                Self.log.info("delivered to \(entry.sessionId, privacy: .public)")
+            }
         }
-        return await continueStored(entry, text: entry.text)
+        return await HostTurnDelivery.isSaved(turnId: entry.id, in: entry.sessionId)
     }
 
     /// Lands the results of the chat's parked workflow calls whose runs have
@@ -223,12 +247,12 @@ final class HostContinuationInbox {
     private func resume(_ entry: Entry, runID: UUID) async -> Bool {
         // Loaded again meanwhile: it reparks and resumes itself.
         if Self.liveSession(entry.sessionId) != nil { return true }
-        let id = entry.sessionId
-        guard
-            let stored = await Task.detached(priority: .utility, operation: {
-                ConversationStores.current.loadSession(id: id)
-            }).value
-        else { return false }
+        let stored: ChatSessionData
+        switch await HostTurnDelivery.stored(entry.sessionId) {
+        case .found(let data): stored = data
+        case .unreadable: return false
+        case .missing: return true
+        }
 
         var session = stored
         var landed = false
@@ -256,36 +280,7 @@ final class HostContinuationInbox {
         guard session.parkedWorkflowRuns.isEmpty, session.turns.last?.role == .tool,
             WorkflowRunStore.shared.run(id: runID)?.status != .cancelled
         else { return true }
-        return await continueStored(entry, text: "")
-    }
-
-    /// Continues the saved chat: as a hosted run when other devices see it,
-    /// else as any local chat. `text` empty continues from a tool row.
-    private func continueStored(_ entry: Entry, text: String) async -> Bool {
-        switch await SyncHostRunner.shared.continueWithHostText(text, sessionId: entry.sessionId) {
-        case .started:
-            Self.log.info("continued the synced chat \(entry.sessionId, privacy: .public)")
-            return true
-        case .busy:
-            return false
-        case .refused:
-            // Its agent is gone from this Mac: nothing will ever take it.
-            Self.log.notice("dropped a result for \(entry.sessionId, privacy: .public): its chat can't continue here")
-            return true
-        case .notSynced:
-            break
-        }
-        let request = DispatchRequest(
-            prompt: text,
-            agentId: entry.agentId,
-            showToast: false,
-            source: .chat,
-            continueSessionId: entry.sessionId,
-            taskIntent: .hostContinuation
-        )
-        guard await BackgroundTaskManager.shared.dispatchChat(request) != nil else { return false }
-        Self.log.info("continued the chat \(entry.sessionId, privacy: .public)")
-        return true
+        return await HostTurnDelivery.continueStored(session, text: "", turnId: nil) != .busy
     }
 
     private func scheduleRetry() {
@@ -301,15 +296,16 @@ final class HostContinuationInbox {
         }
     }
 
-    private func prune() {
-        let cutoff = Self.nowMs() - Self.maxAgeMs
-        let before = state.entries.count
-        state.entries.removeAll { $0.createdMs < cutoff }
-        if state.entries.count != before {
-            Self.log.notice("dropped \(before - self.state.entries.count) results older than 7 days")
-            Store.save(state)
+    #if DEBUG
+        /// Reads the saved state again, as a relaunch does, or starts empty.
+        func _reloadForTesting(empty: Bool = false) {
+            retryTask?.cancel()
+            delivering = []
+            taken = []
+            state = empty ? State() : Store.load()
+            drain()
         }
-    }
+    #endif
 
     nonisolated static func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
@@ -353,10 +349,24 @@ final class HostContinuationInbox {
         static var url: URL { OsaurusPaths.chatHistory().appendingPathComponent("host-continuations.json") }
 
         static func load() -> State {
-            guard let data = try? EncryptedFileStore.readPolicyAware(plaintextURL: url),
-                let state = try? JSONDecoder().decode(State.self, from: data)
-            else { return State() }
-            return state
+            guard EncryptedFileStore.existingTwin(forPlaintextURL: url) != nil else { return State() }
+            do {
+                return try JSONDecoder().decode(State.self, from: EncryptedFileStore.readPolicyAware(plaintextURL: url))
+            } catch {
+                HostContinuationInbox.log.error(
+                    "saved state is unreadable: \(String(describing: error), privacy: .public)")
+                setAside(url)
+                return State()
+            }
+        }
+
+        /// Copies a saved file that can't be read next to itself, so the
+        /// next save doesn't write over what it holds.
+        static func setAside(_ url: URL) {
+            guard let file = EncryptedFileStore.existingTwin(forPlaintextURL: url) else { return }
+            let copy = file.deletingLastPathComponent()
+                .appendingPathComponent("unreadable-\(HostContinuationInbox.nowMs())-\(file.lastPathComponent)")
+            try? FileManager.default.copyItem(at: file, to: copy)
         }
 
         /// Queues `state` for disk and returns at once. Callers are on the

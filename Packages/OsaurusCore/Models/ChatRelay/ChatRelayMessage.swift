@@ -25,6 +25,9 @@ public enum ChatRelayNotice: Codable, Sendable, Equatable {
     case working(note: String?)
     /// The receiver held the message and did not reply before the deadline.
     case holdExpired
+    /// The message can't be delivered: its receiver no longer exists or
+    /// can't run on this Mac.
+    case undeliverable
 }
 
 public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {

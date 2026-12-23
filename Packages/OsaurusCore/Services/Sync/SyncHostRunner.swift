@@ -559,7 +559,11 @@ final class SyncHostRunner: ObservableObject {
     /// goes out as the agent, and its approvals reach the user's devices.
     /// There is no request turn, so no `hostRun` state is written and the
     /// ledger isn't touched.
-    func continueWithHostText(_ text: String, sessionId: UUID) async -> HostTextOutcome {
+    func continueWithHostText(
+        _ text: String,
+        sessionId: UUID,
+        hostTurn: HostTurnTicket
+    ) async -> HostTextOutcome {
         guard let core = SyncService.shared.core else { return .notSynced }
         let found = await Task.detached(priority: .utility) { () -> (scope: String, session: ChatSessionData)? in
             let store = SyncConversationStore.shared
@@ -592,7 +596,7 @@ final class SyncHostRunner: ObservableObject {
         } else {
             SyncConversationStore.shared.setAgentSender(nil, forSession: sessionId)
         }
-        let dispatch = DispatchRequest(
+        var dispatch = DispatchRequest(
             prompt: text,
             agentId: workspaceTarget == nil ? agentId : nil,
             target: workspaceTarget.map(AgentDispatchTarget.workspace),
@@ -603,6 +607,7 @@ final class SyncHostRunner: ObservableObject {
             taskIntent: .hostContinuation,
             syncReviewerScope: scope
         )
+        dispatch.hostTurn = hostTurn
         guard let handle = await BackgroundTaskManager.shared.dispatchChat(dispatch) else {
             active[scope] = nil
             schedule(scope)
@@ -635,8 +640,9 @@ final class SyncHostRunner: ObservableObject {
         SyncSecretPromptQueue.shared.cancelAll(scope: scope)
         if hadApprovals { writeApprovals(scope: scope, pending: []) }
         if hadPrompts { writePrompts(scope: scope, pending: []) }
-        // A request may have come in during the run.
+        // A request, or a message from another chat, may have come in during the run.
         schedule(scope)
+        HostTurnDelivery.nudge()
     }
 
     // MARK: - Workspace agents

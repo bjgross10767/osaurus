@@ -31,50 +31,68 @@ public struct ChatRelayRoute: Codable, Equatable, Sendable {
     }
 }
 
-/// Why the first queued message for a chat has not been handed over yet.
+/// Why a chat's queued messages have not been delivered yet. Each clears by
+/// itself.
 public enum ChatRelayQueueReason: String, Codable, Sendable, Equatable {
-    /// The sender and receiver hit the loop guard: the message waits until a
-    /// person types in either chat or the owner delivers it.
-    case loopPause
-    /// The receiver has been woken too many times in a row by background
-    /// results (`HostContinuationInbox.maxChain`): the message waits until a
-    /// person types there or the owner delivers it.
-    case wakeLimit
+    /// The receiver is running a turn, or waiting on a question, an
+    /// approval, a compaction or a message the person queued.
+    case busy
+    /// The two chats have messaged each other several times in a row with no
+    /// person typing in either: the next turn is spaced out.
+    case paced
+    /// The receiver is closed and being resumed to take the message.
+    case starting
 }
 
-/// A message `chat_send` accepted that has not been handed to the
-/// receiving chat yet. Kept in send order in `ChatRelayState.queued`.
+/// A message `chat_send` accepted that is not in the receiving chat's stored
+/// transcript yet. Kept in send order in `ChatRelayState.queued`.
 public struct ChatRelayQueuedMessage: Codable, Equatable, Sendable {
     public let message: ChatRelayMessage
-    /// The turn the receiver gets, rendered when the message was accepted.
+    /// What the receiver reads, rendered when the message was accepted. It
+    /// has the message's id, so it is recognized in the transcript.
     public let text: String
     public let queuedAt: Date
     /// Why the message could not go the last time it was first in line.
     public var reason: ChatRelayQueueReason?
-    /// A person lifted the loop guard's pause for this message (typed in
-    /// either chat, or chose Deliver Waiting Messages): it goes without
-    /// being checked or counted by the guard.
-    public var released: Bool
+    /// The receiver has taken the message in a turn that is not known to be
+    /// saved yet. It is not offered again unless a relaunch finds it missing.
+    public var handedOver: Bool
 
     public init(
         message: ChatRelayMessage,
         text: String,
         queuedAt: Date,
         reason: ChatRelayQueueReason? = nil,
-        released: Bool = false
+        handedOver: Bool = false
     ) {
         self.message = message
         self.text = text
         self.queuedAt = queuedAt
         self.reason = reason
-        self.released = released
+        self.handedOver = handedOver
     }
+
+    /// Reads entries of earlier formats: a reason that no longer exists is
+    /// dropped (the next attempt sets one), and a text without the message's
+    /// id is rendered again with it.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        message = try container.decode(ChatRelayMessage.self, forKey: .message)
+        let saved = try container.decode(String.self, forKey: .text)
+        text = saved.contains(message.id.uuidString.lowercased()) ? saved : ChatRelayFormatter.render(message)
+        queuedAt = try container.decode(Date.self, forKey: .queuedAt)
+        reason = (try? container.decodeIfPresent(String.self, forKey: .reason))
+            .flatMap { $0 }.flatMap(ChatRelayQueueReason.init(rawValue:))
+        handedOver = try container.decodeIfPresent(Bool.self, forKey: .handedOver) ?? false
+    }
+
+    func isHandedOver(to chatId: UUID) -> Bool { handedOver && message.toChatId == chatId }
 }
 
 /// What the chat relay keeps across launches: messages still owed a reply,
-/// the loop guard's counts, automatic acknowledgements waiting for their
-/// chat to be idle, accepted messages waiting to be handed over, and the
-/// chats other chats created. Pure data; `ChatRelayEngine` changes it.
+/// the pacing counts, automatic acknowledgements waiting for their chat to
+/// be idle, accepted messages waiting to be delivered, and the chats other
+/// chats created. Pure data; `ChatRelayEngine` changes it.
 public struct ChatRelayState: Codable, Equatable, Sendable {
     /// New messages (`acceptsReply`) whose receiver has not replied yet:
     /// those that need a reply, and those that don't but may still get one.
@@ -82,6 +100,9 @@ public struct ChatRelayState: Codable, Equatable, Sendable {
     /// Pair key (`ChatRelayState.pairKey`) → automatic exchanges between
     /// the two chats since a human-typed turn in either.
     public var exchangeCounts: [String: Int]
+    /// Pair key → when the pair's last automatic exchange was delivered, or
+    /// the turn it started ended. Pacing delays count from it.
+    public var lastExchanges: [String: Date]
     /// Automatic acknowledgements not yet written into the sender's chat,
     /// because it was running a turn when they were made.
     public var unrecordedNotes: [ChatRelayMessage]
@@ -90,7 +111,7 @@ public struct ChatRelayState: Codable, Equatable, Sendable {
     /// Every new message of the last `ChatRelayEngine.maxAge`, answered or
     /// not, oldest first.
     public var routes: [ChatRelayRoute]
-    /// Accepted messages not yet handed to their receiver, in the order they
+    /// Accepted messages not yet saved in their receiver, in the order they
     /// were sent (all receivers together; each receiver's are taken in this
     /// order).
     public var queued: [ChatRelayQueuedMessage]
@@ -101,7 +122,8 @@ public struct ChatRelayState: Codable, Equatable, Sendable {
         unrecordedNotes: [ChatRelayMessage] = [],
         createdChats: [ChatRelayCreatedChat] = [],
         routes: [ChatRelayRoute] = [],
-        queued: [ChatRelayQueuedMessage] = []
+        queued: [ChatRelayQueuedMessage] = [],
+        lastExchanges: [String: Date] = [:]
     ) {
         self.pendingReplies = pendingReplies
         self.exchangeCounts = exchangeCounts
@@ -109,6 +131,7 @@ public struct ChatRelayState: Codable, Equatable, Sendable {
         self.createdChats = createdChats
         self.routes = routes
         self.queued = queued
+        self.lastExchanges = lastExchanges
     }
 
     /// Fields added after the first release decode as empty when missing.
@@ -120,6 +143,7 @@ public struct ChatRelayState: Codable, Equatable, Sendable {
         createdChats = try container.decodeIfPresent([ChatRelayCreatedChat].self, forKey: .createdChats) ?? []
         routes = try container.decodeIfPresent([ChatRelayRoute].self, forKey: .routes) ?? []
         queued = try container.decodeIfPresent([ChatRelayQueuedMessage].self, forKey: .queued) ?? []
+        lastExchanges = try container.decodeIfPresent([String: Date].self, forKey: .lastExchanges) ?? [:]
     }
 
     /// The same key whichever chat is the sender.

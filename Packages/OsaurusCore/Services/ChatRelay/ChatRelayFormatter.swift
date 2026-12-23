@@ -58,6 +58,14 @@ public enum ChatRelayFormatter {
         return result
     }
 
+    /// The turn that carries `texts`, rendered messages in the order they were
+    /// sent. Each keeps its header and reply instructions, word for word.
+    public static func turnText(_ texts: [String]) -> String {
+        guard texts.count > 1 else { return texts.first ?? "" }
+        let lead = "\(texts.count) messages from other chats, in the order they were sent. Handle each one on its own."
+        return ([lead] + texts).joined(separator: "\n\n")
+    }
+
     /// The text delivered into the receiving chat. `regardsReceiversMessage`:
     /// the message a new message is about (`regarding`) was sent by the
     /// receiver, so it reads "your message".
@@ -74,6 +82,9 @@ public enum ChatRelayFormatter {
         case .holdExpired:
             return "📨 \"\(t)\" did not reply to your message \(r ?? m) within 24 hours "
                 + "(automatic acknowledgement). No reply needed."
+        case .undeliverable:
+            return "📨 Your message \(r ?? m) to \"\(t)\" (chat id \(f)) could not be delivered: "
+                + "that chat was deleted or its agent is no longer on this Mac. No reply will come."
         case nil:
             break
         }
@@ -82,7 +93,7 @@ public enum ChatRelayFormatter {
         }
         if let r {
             return [
-                "📨 Reply from \"\(t)\" (chat id \(f)) to your message \(r):",
+                "📨 Reply from \"\(t)\" (chat id \(f), message id \(m)) to your message \(r):",
                 "",
                 message.body,
                 "",

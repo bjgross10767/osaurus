@@ -4225,10 +4225,8 @@ private struct SessionRow: View {
         )
     }
 
-    /// File history badge: outstanding changed files (or a dimmed icon when
-    /// every change was reverted). Opens the chat's File Changes inspector.
-    /// Messages other chats sent here that the chat relay is still holding
-    /// (loop guard pause or wake limit).
+    /// Messages other chats sent here that wait for this chat to be free or
+    /// for the chat relay's pacing. They arrive by themselves.
     private var waitingMessages: Int { relay.waitingCount(for: session.id) }
 
     private func deliverWaitingMessages() {
@@ -4260,6 +4258,8 @@ private struct SessionRow: View {
         .accessibilityValue(Text(verbatim: "\(count)"))
     }
 
+    /// File history badge: outstanding changed files (or a dimmed icon when
+    /// every change was reverted). Opens the chat's File Changes inspector.
     private func fileChangesBadge(_ summary: FileChangeSessionSummary) -> some View {
         let active = summary.outstandingFiles > 0
         let color = active ? theme.text.link : theme.text.tertiary

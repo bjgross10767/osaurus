@@ -75,6 +75,10 @@ public struct DispatchRequest: Sendable {
     /// Host-only execution provenance; never persisted or supplied by a model
     /// or an HTTP payload. Delegation explicitly carries it across queued work.
     var inferenceSourceOverride: RequestSource? = nil
+    /// Set by `HostTurnDelivery`: the run puts a host turn into (or goes on
+    /// in) one of the user's own chats, and answers here whether the chat
+    /// took it.
+    var hostTurn: HostTurnTicket? = nil
     /// Who runs this: an agent hosted here, or a teammate's shared workspace
     /// agent (run on their Mac over the relay). nil = anonymous, which every
     /// non-Chat surface refuses (`Agent.rejectBuiltInForExternalSurface`).

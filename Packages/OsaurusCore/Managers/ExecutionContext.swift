@@ -240,6 +240,9 @@ public final class ExecutionContext: ObservableObject {
 
     // MARK: - Execution
 
+    /// Answered when the run's host turn is in the chat, or can't be.
+    var hostTurn: HostTurnTicket?
+
     /// Load picker items. Call before `start(prompt:)`.
     public func prepare() async {
         if chatSession.source == .delegation {
@@ -294,6 +297,7 @@ public final class ExecutionContext: ObservableObject {
             // of files. The run still executes (the result must reach the
             // watcher log/UI), but the model is told the truth up front so it
             // reports the real problem instead of inventing one.
+            if let hostTurn { return await startHostTurn(hostTurn, text: folderFailure + "\n\n" + prompt) }
             chatSession.send(
                 folderFailure + "\n\n" + prompt,
                 attachments: attachments,
@@ -302,6 +306,7 @@ public final class ExecutionContext: ObservableObject {
             )
             return nil
         }
+        if let hostTurn { return await startHostTurn(hostTurn, text: prompt) }
         chatSession.send(
             prompt,
             attachments: attachments,
@@ -309,6 +314,25 @@ public final class ExecutionContext: ObservableObject {
             turnOverrides: generationOverrides
         )
         return nil
+    }
+
+    /// Puts a host turn into the chat, or without a turn id continues the
+    /// chat as it stands. Returns why nothing started, so the task ends
+    /// instead of waiting for a stream that never comes.
+    private func startHostTurn(_ ticket: HostTurnTicket, text: String) async -> String? {
+        let taken: Bool
+        if let turnId = ticket.turnId {
+            switch chatSession.takeHostTurn(text, turnId: turnId) {
+            case .taken: taken = true
+            case .settling: taken = await chatSession.hostTurnSettled(turnId)
+            case .refused: taken = false
+            }
+        } else {
+            chatSession.send(text, taskIntent: .hostContinuation)
+            taken = chatSession.hasRunUnderWay
+        }
+        ticket.settle(taken)
+        return taken ? nil : "The chat could not take the message yet."
     }
 
     /// Resolve the stored bookmark onto THIS context's session folder state

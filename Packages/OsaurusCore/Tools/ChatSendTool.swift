@@ -23,9 +23,9 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
         + "needs its own reply. Pass `reply_needed: false` for a message that needs no answer (a status "
         + "update, a result): the other chat is told no reply is needed and no automatic "
         + "acknowledgement comes back, though a reply it sends anyway still arrives. A valid message is never "
-        + "refused: when the other chat can't take it yet (the loop guard paused the two chats, or that chat "
-        + "was woken too many times in a row), the result says `status: \"queued\"` with its place in line, "
-        + "and it arrives in the order sent once a person types there. Do not send it again; end your turn."
+        + "refused or lost: when the other chat can't take it yet, the result says `status: \"queued\"` with its "
+        + "place in line and the reason (`busy`, `starting`, or `paced` when two chats keep messaging each other), "
+        + "and it arrives by itself, in the order sent. Do not send it again; end your turn."
 
     public let parameters: JSONValue? = .object([
         "type": .string("object"),
@@ -202,9 +202,6 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
                                     + "chat replies anyway, it arrives in this chat as a new turn."
                         )
                     }
-                    if queued == nil {
-                        parts.append("If that chat is running a turn now, it gets the message when that turn ends.")
-                    }
                     let note = parts.joined(separator: " ")
                     var result: [String: Any] = [
                         "message_id": sent.id.uuidString.lowercased(),
@@ -216,7 +213,7 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
                     ]
                     if let queued {
                         result["queue_position"] = queued.position
-                        result["queue_reason"] = ChatRelayToolResults.queueReasonCode(queued.reason)
+                        result["queue_reason"] = queued.reason.rawValue
                     }
                     result["note"] = note
                     if let about = sent.regarding { result["regarding"] = about.uuidString.lowercased() }
