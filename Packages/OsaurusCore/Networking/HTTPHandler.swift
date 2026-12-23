@@ -6456,7 +6456,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// chat list as metadata only (`ChatMetadataListing`), for the owner's
     /// devices and local tools. Owner callers only (`callerOwnsThisMac`): the
     /// gate has already required the app token, an approved CLI token or a
-    /// key, and refused agent-scoped keys and unlisted browser origins.
+    /// key, refused agent-scoped keys and unlisted browser origins, and sent
+    /// a remote owner key without the Secure Channel a 426
+    /// (`ownerChannelRoutes`).
     private func handleListChatsEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
@@ -6532,7 +6534,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
 
     /// GET, PATCH, DELETE /chats/{id}, GET /chats/{id}/context, POST
     /// /chats/{id}/truncate and GET /chats/{id}/turns/{turn}/images/{n}
-    /// (`ChatsAPI`). Same callers as `GET /chats`: the owner only.
+    /// (`ChatsAPI`). Same callers as `GET /chats`: the owner, on this Mac
+    /// or through the Secure Channel (`ownerChannelRoutes`).
     private func handleChatEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
@@ -6542,6 +6545,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     ) {
         guard callerOwnsThisMac(context) else {
             sendOwnerOnlyForbidden(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+            return
+        }
+        if requiresOwnerChannel(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent) {
             return
         }
         let cors = stateRef.value.corsHeaders
@@ -6591,6 +6597,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             responseHead.headers.add(name: "Content-Length", value: String(reply.body.count))
         }
         responseHead.headers.add(name: "Cache-Control", value: "no-store")
+        responseHead.headers.add(name: "X-Content-Type-Options", value: "nosniff")
         for (name, value) in cors { responseHead.headers.add(name: name, value: value) }
         var buffer = context.channel.allocator.buffer(capacity: reply.body.count)
         buffer.writeBytes(reply.body)
@@ -7099,6 +7106,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// tools are confined by the external deny list and key scope instead.
     static let ownerChannelRoutes = [
         "/agents", "/approvals", "/runs", "/tasks", "/memory/ingest", "/memory/context", "/credits/balance",
+        "/chats",
     ]
 
     static func isSecureChannelPath(_ path: String) -> Bool {

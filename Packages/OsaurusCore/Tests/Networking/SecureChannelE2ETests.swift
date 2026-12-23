@@ -342,6 +342,71 @@ struct SecureChannelE2ETests {
         #expect(!HTTPHandler.isOwnerChannelRoute("/mcp/call"))
         #expect(!HTTPHandler.isOwnerChannelRoute("/mcp/tools"))
         #expect(!HTTPHandler.isOwnerChannelRoute("/chat/completions"))
+        #expect(HTTPHandler.isOwnerChannelRoute("/chats"))
+        #expect(HTTPHandler.isOwnerChannelRoute("/chats/abc/truncate"))
+        #expect(!HTTPHandler.isOwnerChannelRoute("/chatsx"))
+    }
+
+    /// Chats are owner reads and writes: a remote owner key reaches them
+    /// only through the Secure Channel.
+    @Test func plaintextChats_relayOrigin_return426() async throws {
+        let server = try await startSecureTestServer(trustLoopback: true)
+        defer { Task { await server.shutdown() } }
+        let id = UUID().uuidString
+        let routes: [(String, String, String?)] = [
+            ("GET", "/chats", nil),
+            ("GET", "/chats/\(id)", nil),
+            ("GET", "/chats/\(id)/turns/\(id)/images/0", nil),
+            ("GET", "/chats/\(id)/context", nil),
+            ("PATCH", "/chats/\(id)", #"{"title":"x"}"#),
+            ("DELETE", "/chats/\(id)", nil),
+            ("POST", "/chats/\(id)/truncate", #"{"from_turn_id":"\#(id)"}"#),
+        ]
+        for (method, path, body) in routes {
+            let request = plaintextOwnerRequest(server: server, method: method, path: path, body: body)
+            let (data, resp) = try await URLSession.shared.data(for: request)
+            #expect((resp as? HTTPURLResponse)?.statusCode == 426, "\(method) \(path)")
+            #expect(String(decoding: data, as: UTF8.self).contains("secure_channel_required"), "\(method) \(path)")
+        }
+    }
+
+    /// Inside the Secure Channel the owner key reads and changes chats.
+    @MainActor
+    @Test func secureCall_chats_ownerKey_passes() async throws {
+        try await ChatHistoryTestStorage.run {
+            let db = ConversationStores.current
+            try db.open()
+            let chat = ChatSessionData(title: "Secure chat", turns: [ChatTurnData(role: .user, content: "hi")])
+            try db.saveSession(chat)
+            let server = try await startSecureTestServer()
+            defer { Task { await server.shutdown() } }
+            let session = try self.establishSession()
+
+            func call(_ method: String, _ path: String, _ body: String? = nil) async throws -> (Int, String) {
+                let inner = SecureChannel.InnerRequest(
+                    method: method,
+                    path: path,
+                    authorization: "Bearer \(TestAuth.bearerToken)",
+                    accept: "application/json",
+                    contentType: body == nil ? nil : "application/json",
+                    body: body.map { Data($0.utf8).base64urlEncoded }
+                )
+                let (sealed, seq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
+                let request = try self.secureCallRequest(server: server, call: sealed)
+                let (data, _) = try await URLSession.shared.data(for: request)
+                let opener = session.makeResponseOpener(requestSeq: seq)
+                let reply = try SecureChannelClient.openBufferedResponse(data, opener: opener)
+                let text = reply.body.flatMap { Data(base64urlEncoded: $0) }.map { String(decoding: $0, as: UTF8.self) }
+                return (reply.status, text ?? "")
+            }
+
+            let list = try await call("GET", "/chats")
+            #expect(list.0 == 200, "\(list.1)")
+            #expect(list.1.contains(chat.id.uuidString))
+            let renamed = try await call("PATCH", "/chats/\(chat.id.uuidString)", #"{"title":"Renamed"}"#)
+            #expect(renamed.0 == 200, "\(renamed.1)")
+            #expect(renamed.1.contains("Renamed"))
+        }
     }
 
     /// Loopback (the Mac's own CLI) still edits in plaintext.

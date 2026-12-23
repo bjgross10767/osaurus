@@ -80,6 +80,7 @@ struct ChatsAPIParsingTests {
         #expect(try parse(#"{"title":"  New name  "}"#).get() == ChatsAPI.Patch(title: "New name"))
         #expect(try parse(#"{"archived":true}"#).get() == ChatsAPI.Patch(archived: true))
         #expect(try parse(#"{"pinned":false,"other":1}"#).get() == ChatsAPI.Patch(pinned: false))
+        #expect(try parse(#"{"title":"Line one\nline\ttwo\u0007"}"#).get().title == "Line one line two")
         let long = String(repeating: "a", count: 300)
         #expect(try parse(#"{"title":"\#(long)"}"#).get().title?.count == ChatsAPI.maxTitleLength)
         for bad in [
@@ -178,6 +179,23 @@ struct ChatsAPIParsingTests {
         }
     }
 
+    @Test func replyTextNamesNoMacPath() throws {
+        let file = OsaurusPaths.generatedImages().appendingPathComponent("x.png")
+        let session = ChatSessionData(turns: [
+            ChatTurnData(role: .system, content: "SYSTEM-MARKER"),
+            ChatTurnData(role: .user, content: "draw"),
+            ChatTurnData(role: .assistant, content: "Here: ![cat](\(file.absoluteString))"),
+        ])
+        let object = try ChatsAPI.detailObject(session: session, page: ChatsAPI.Page()) { _ in nil }.get()
+        let turns = try #require(object["turns"] as? [[String: Any]])
+        #expect(turns.compactMap { $0["role"] as? String } == ["assistant", "user"], "system turns are not listed")
+        let reply = try #require(turns.first?["text"] as? String)
+        #expect(reply.contains("generated-images/x.png"))
+        #expect(!reply.contains(OsaurusPaths.generatedImages().deletingLastPathComponent().path), "\(reply)")
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        #expect(!body.contains("SYSTEM-MARKER"))
+    }
+
     @Test func pagesNewestFirst() throws {
         let turns = (0 ..< 7).map { ChatTurnData(role: $0 % 2 == 0 ? .user : .assistant, content: "t\($0)") }
         let session = ChatSessionData(turns: turns)
@@ -222,6 +240,7 @@ struct ChatsAPIRouteTests {
         let status: Int
         let body: Data
         let contentType: String?
+        let noSniff: String?
         var text: String { String(decoding: body, as: UTF8.self) }
         func object() throws -> [String: Any] {
             try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
@@ -247,7 +266,8 @@ struct ChatsAPIRouteTests {
         return Response(
             status: http?.statusCode ?? -1,
             body: data,
-            contentType: http?.value(forHTTPHeaderField: "Content-Type")
+            contentType: http?.value(forHTTPHeaderField: "Content-Type"),
+            noSniff: http?.value(forHTTPHeaderField: "X-Content-Type-Options")
         )
     }
 
@@ -337,7 +357,7 @@ struct ChatsAPIRouteTests {
     /// Runs `body` against a server holding one saved chat.
     @MainActor
     private static func withChat(
-        trustLoopback: Bool = false,
+        trustLoopback: Bool = true,
         turns: [ChatTurnData] = [
             ChatTurnData(role: .user, content: "hello"), ChatTurnData(role: .assistant, content: "hi"),
         ],
@@ -360,13 +380,12 @@ struct ChatsAPIRouteTests {
     }
 
     @MainActor
-    @Test func acceptsTheOwnersKeyOnEveryPath() async throws {
+    @Test func acceptsTheOwnerOnLoopbackAndRefusesPlainRemoteKeys() async throws {
         let owner = try Self.ownerKey()
-        for trustLoopback in [false, true] {
+        for trustLoopback in [true, false] {
             try await Self.withChat(trustLoopback: trustLoopback) { server, session, store in
-                // LAN (no loopback trust), a reverse proxy on this Mac
-                // (forwarded headers over loopback), the relay, and the
-                // approved CLI on loopback.
+                // A reverse proxy on this Mac forwards over loopback with its
+                // forwarding headers; the approved CLI is on loopback too.
                 var forwarded = owner
                 forwarded["X-Forwarded-For"] = "192.168.1.40"
                 forwarded["X-Forwarded-Proto"] = "https"
@@ -374,7 +393,14 @@ struct ChatsAPIRouteTests {
                 var relayed = owner
                 relayed[HTTPHandler.relayOriginHeaderName] = "1"
                 let cli = [CLIAccessStore.headerName: store.mint(label: "chats")]
-                for (name, headers) in [("key", owner), ("forwarded", forwarded), ("relay", relayed), ("cli", cli)] {
+                // Loopback trust off (Expose to Network) makes a keyed caller
+                // remote; the relay always is.
+                let allowed =
+                    trustLoopback ? [("key", owner), ("forwarded", forwarded), ("cli", cli)] : [("cli", cli)]
+                let remote =
+                    trustLoopback
+                    ? [("relay", relayed)] : [("key", owner), ("forwarded", forwarded), ("relay", relayed)]
+                for (name, headers) in allowed {
                     let label = "\(name) trustLoopback=\(trustLoopback)"
                     let list = try await Self.send(server, "GET", "/chats", headers: headers)
                     #expect(list.status == 200, "\(label): \(list.text)")
@@ -388,6 +414,17 @@ struct ChatsAPIRouteTests {
                     #expect(detail.status == 200, "\(label): \(detail.text)")
                     #expect(detail.contentType?.hasPrefix("application/json") == true)
                 }
+                // A remote owner key in plain HTTP reaches no chat route, reads
+                // included: chats travel only inside the Secure Channel.
+                for (name, headers) in remote {
+                    for (method, path, body) in Self.everyRoute(session.id) {
+                        let label = "\(name) \(method) \(path) trustLoopback=\(trustLoopback)"
+                        let result = try await Self.send(server, method, path, headers: headers, body: body)
+                        #expect(result.status == 426, "\(label): \(result.status) \(result.text)")
+                        #expect(result.text.contains("secure_channel_required"), "\(label)")
+                    }
+                }
+                #expect(await ChatSessionStore.loadAsync(id: session.id) != nil, "a refused DELETE deleted")
             }
         }
     }
@@ -467,6 +504,7 @@ struct ChatsAPIRouteTests {
             #expect(image.status == 200)
             #expect(image.body == png)
             #expect(image.contentType == "image/png")
+            #expect(image.noSniff == "nosniff")
 
             let absent = try await Self.send(
                 server,
@@ -531,7 +569,9 @@ struct ChatsAPIRouteTests {
     @MainActor
     @Test func truncateDropsTheTurnAndAfter() async throws {
         let owner = try Self.ownerKey()
-        let turns = (0 ..< 4).map { ChatTurnData(role: $0 % 2 == 0 ? .user : .assistant, content: "t\($0)") }
+        var turns = (0 ..< 4).map { ChatTurnData(role: $0 % 2 == 0 ? .user : .assistant, content: "t\($0)") }
+        // A tool result after the last reply: stored, cut, but not counted.
+        turns.append(ChatTurnData(role: .tool, content: "r", toolCallId: "call_1"))
         try await Self.withChat(turns: turns) { server, session, _ in
             let path = "/chats/\(session.id.uuidString)"
             let cut = try await Self.send(
@@ -551,6 +591,70 @@ struct ChatsAPIRouteTests {
             #expect(rows.compactMap { $0["text"] as? String } == ["t1", "t0"])
             let stored = try #require(await ChatSessionStore.loadAsync(id: session.id))
             #expect(stored.turns.map(\.content) == ["t0", "t1"])
+        }
+    }
+
+    /// Delete and truncate wait for a reply in progress instead of
+    /// stopping it or cutting under it.
+    @MainActor
+    @Test func refusesChangesWhileTheChatReplies() async throws {
+        let owner = try Self.ownerKey()
+        try await Self.withChat { server, session, _ in
+            let live = ChatSession()
+            live.load(from: try #require(await ChatSessionStore.loadAsync(id: session.id)))
+            LiveChatSessionRegistry.shared.register(live, id: session.id)
+            defer {
+                LiveChatSessionRegistry.shared.unregister(id: session.id)
+                live.isStreaming = false
+            }
+            live.isStreaming = true
+            let path = "/chats/\(session.id.uuidString)"
+            let deleted = try await Self.send(server, "DELETE", path, headers: owner)
+            #expect(deleted.status == 409, "\(deleted.text)")
+            let cut = try await Self.send(
+                server,
+                "POST",
+                "\(path)/truncate",
+                headers: owner,
+                body: #"{"from_turn_id":"\#(session.turns[0].id.uuidString)"}"#
+            )
+            #expect(cut.status == 409, "\(cut.text)")
+            #expect(live.turns.count == 2)
+            #expect(await ChatSessionStore.loadAsync(id: session.id)?.turns.count == 2)
+
+            // Once it finishes, the open copy is cut through its own path.
+            live.isStreaming = false
+            let after = try await Self.send(
+                server,
+                "POST",
+                "\(path)/truncate",
+                headers: owner,
+                body: #"{"from_turn_id":"\#(session.turns[1].id.uuidString)"}"#
+            )
+            #expect(after.status == 200, "\(after.text)")
+            #expect(try after.object()["removed"] as? Int == 1)
+            #expect(live.turns.count == 1)
+        }
+    }
+
+    /// The routes reach only chats `GET /chats` lists: not a raw inference
+    /// record kept for the API log.
+    @MainActor
+    @Test func leavesUnlistedChatsAlone() async throws {
+        let owner = try Self.ownerKey()
+        try await Self.withChat { server, _, _ in
+            let raw = ChatSessionData(
+                title: "raw",
+                turns: [ChatTurnData(role: .user, content: "x")],
+                source: .http
+            )
+            #expect(raw.isRawInferenceRecord)
+            try ConversationStores.current.saveSession(raw)
+            for (method, path, body) in Self.everyRoute(raw.id) where path != "/chats" {
+                let result = try await Self.send(server, method, path, headers: owner, body: body)
+                #expect(result.status == 404, "\(method) \(path): \(result.status) \(result.text)")
+            }
+            #expect(await ChatSessionStore.loadAsync(id: raw.id) != nil)
         }
     }
 

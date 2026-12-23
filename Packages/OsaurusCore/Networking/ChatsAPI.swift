@@ -137,9 +137,15 @@ enum ChatsAPI {
         return .success(page)
     }
 
+    /// Whether a stored turn is one a client sees: tool results are folded
+    /// into the call that made them, and system turns are the app's.
+    static func isListed(_ turn: ChatTurnData) -> Bool {
+        turn.role != .tool && turn.role != .system
+    }
+
     /// `{"chat": row, "turns": [...], "next_before": id or null}`. Turns are
-    /// newest first; tool-result turns are folded into the call that made
-    /// them. Fails with `404` when `before` is not one of the listed turns.
+    /// newest first, listed turns only (`isListed`). Fails with `404` when
+    /// `before` is not one of the listed turns.
     static func detailObject(
         session: ChatSessionData,
         page: Page,
@@ -149,7 +155,7 @@ enum ChatsAPI {
         for turn in session.turns where turn.role == .tool {
             if let callId = turn.toolCallId { results[callId] = turn.content }
         }
-        let newestFirst = Array(session.turns.filter { $0.role != .tool }.reversed())
+        let newestFirst = Array(session.turns.filter(isListed).reversed())
         var start = 0
         if let before = page.before {
             guard let index = newestFirst.firstIndex(where: { $0.id == before }) else {
@@ -169,7 +175,9 @@ enum ChatsAPI {
     }
 
     /// One turn. Adding a field here is an API change: keep content to what
-    /// the chat shows, and never tool arguments or output.
+    /// the chat shows, and never tool arguments or output. Text goes out as
+    /// Sync sends it (`SyncHostPaths.syncedContent`): a reply's paths into
+    /// the data folder are relative, so no Mac path leaves.
     static func turnObject(_ turn: ChatTurnData, chatId: UUID, toolResults: [String: String] = [:]) -> [String: Any] {
         let calls: [[String: Any]] = (turn.toolCalls ?? []).map { call in
             let result = turn.toolResults[call.id] ?? toolResults[call.id]
@@ -190,7 +198,7 @@ enum ChatsAPI {
             "id": turn.id.uuidString,
             "role": turn.role.rawValue,
             "created_at": turn.createdAt.map { ChatMetadataListing.formatDate($0) as Any } ?? NSNull(),
-            "text": turn.content,
+            "text": SyncHostPaths.syncedContent(turn.content, role: turn.role),
             "tool_calls": calls,
             "images": images,
         ]
@@ -209,7 +217,8 @@ enum ChatsAPI {
     }
 
     /// `{"title"?: String, "archived"?: Bool, "pinned"?: Bool}`, at least one.
-    /// The title is trimmed and cut to `maxTitleLength` characters.
+    /// The title's control characters and line breaks become spaces, then it
+    /// is trimmed and cut to `maxTitleLength` characters.
     static func parsePatch(_ body: Data) -> Result<Patch, Reply> {
         let expected = "Expected a JSON object with any of title (string), archived (bool), pinned (bool)."
         guard let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
@@ -218,7 +227,9 @@ enum ChatsAPI {
         var patch = Patch()
         if let raw = object["title"] {
             guard let title = raw as? String else { return .failure(.badRequest("title must be a string.")) }
-            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let breaks = CharacterSet.controlCharacters.union(.newlines)
+            let flat = String(String.UnicodeScalarView(title.unicodeScalars.map { breaks.contains($0) ? " " : $0 }))
+            let trimmed = flat.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return .failure(.badRequest("title must not be empty.")) }
             patch.title = String(trimmed.prefix(maxTitleLength))
         }
@@ -255,7 +266,9 @@ enum ChatsAPI {
             case .success(let parsed): page = parsed
             case .failure(let reply): return reply
             }
-            guard let session = await ChatSessionStore.loadAsync(id: id) else { return chatNotFound }
+            guard await listedChat(id) != nil, let session = await ChatSessionStore.loadAsync(id: id) else {
+                return chatNotFound
+            }
             let names = agentNames()
             switch detailObject(session: session, page: page, agentName: { names[$0] }) {
             case .success(let object): return .json(object)
@@ -263,8 +276,12 @@ enum ChatsAPI {
             }
 
         case .image(let chatId, let turnId, let index):
-            guard let session = await ChatSessionStore.loadAsync(id: chatId) else { return chatNotFound }
-            guard let turn = session.turns.first(where: { $0.id == turnId }) else { return turnNotFound }
+            guard await listedChat(chatId) != nil, let session = await ChatSessionStore.loadAsync(id: chatId) else {
+                return chatNotFound
+            }
+            guard let turn = session.turns.first(where: { $0.id == turnId && isListed($0) }) else {
+                return turnNotFound
+            }
             let images = SessionTurnImages.entries(for: turn)
             guard images.indices.contains(index), let data = images[index].load() else {
                 return .notFound("No image \(index) on that turn.")
@@ -277,11 +294,14 @@ enum ChatsAPI {
             case .success(let parsed): patch = parsed
             case .failure(let reply): return reply
             }
-            guard let current = await metadata(id) else { return chatNotFound }
+            guard let current = await listedChat(id) else { return chatNotFound }
             return .json(row(for: apply(patch, to: current)))
 
         case .delete(let id):
-            guard await metadata(id) != nil else { return chatNotFound }
+            guard await listedChat(id) != nil else { return chatNotFound }
+            // No suspension from here on: nothing can start a reply between
+            // the check and the delete. Delete would stop a reply.
+            if isReplying(id) { return chatIsReplying }
             ChatWindowManager.shared.deleteSession(id: id)
             return .noContent
 
@@ -294,7 +314,7 @@ enum ChatsAPI {
             return await truncate(id, fromTurnId: turnId)
 
         case .context(let id):
-            guard let session = await metadata(id) else { return chatNotFound }
+            guard let session = await listedChat(id) else { return chatNotFound }
             let agentId = session.agentId ?? Agent.defaultId
             let usage = await PhoneContextUsage.compute(sessionId: id, agentId: agentId, model: session.selectedModel)
             let record = SyncContextUsage.Record(
@@ -312,6 +332,9 @@ enum ChatsAPI {
 
     private static var chatNotFound: Reply { .notFound("No chat with that id.") }
     private static var turnNotFound: Reply { .notFound("No turn with that id in this chat.") }
+    private static var chatIsReplying: Reply {
+        .error(.conflict, type: "conflict_error", "The chat is replying. Try again when it finishes.")
+    }
 
     @MainActor
     private static func agentNames() -> [UUID: String] {
@@ -324,12 +347,32 @@ enum ChatsAPI {
         return ChatMetadataListing.row(for: session) { names[$0] }
     }
 
-    /// The chat's metadata (no turns): the sidebar's copy when it has one,
-    /// else the store's.
+    /// The chat's metadata (no turns), when it is one `GET /chats` lists:
+    /// the routes here never reach a chat the list leaves out (raw
+    /// inference records, the app's internal conversations).
     @MainActor
-    private static func metadata(_ id: UUID) async -> ChatSessionData? {
-        if let listed = ChatSessionsManager.shared.session(for: id) { return listed }
-        return await ChatSessionStore.loadMetadataAsync(ids: [id]).first
+    private static func listedChat(_ id: UUID) async -> ChatSessionData? {
+        await ChatSessionStore.loadAllAsync().first { $0.id == id }
+    }
+
+    /// Every live copy of the chat: open windows and tabs, and a shared
+    /// registry instance.
+    @MainActor
+    private static func liveSessions(_ id: UUID) -> [ChatSession] {
+        let windows = ChatWindowManager.shared
+        var seen = Set<ObjectIdentifier>()
+        return
+            ([windows.session(forSessionId: id), LiveChatSessionRegistry.shared.registeredSession(for: id)]
+            .compactMap { $0 } + windows.sessions(forSessionId: id))
+            .filter { seen.insert(ObjectIdentifier($0)).inserted }
+    }
+
+    /// Whether the chat is producing a reply right now, in a window or as a
+    /// background task.
+    @MainActor
+    private static func isReplying(_ id: UUID) -> Bool {
+        BackgroundTaskManager.sharedIfInitialized?.liveTask(forSessionId: id) != nil
+            || liveSessions(id).contains(where: \.isStreaming)
     }
 
     /// Applies a patch through the sidebar's own calls, which also update
@@ -357,36 +400,39 @@ enum ChatsAPI {
     /// Drops `turnId` and every turn after it. An open chat is cut through
     /// its own `deleteTurn` (the Mac's turn delete, which saves), so its next
     /// save cannot put the turns back; otherwise the stored chat is cut.
-    /// Refused with `409` while the chat is replying.
+    /// Refused with `409` while the chat is replying, or when it changed
+    /// while the transcript was being read. `removed` counts listed turns.
     @MainActor
     private static func truncate(_ id: UUID, fromTurnId turnId: UUID) async -> Reply {
-        guard await metadata(id) != nil else { return chatNotFound }
-        let windows = ChatWindowManager.shared
-        var seen = Set<ObjectIdentifier>()
-        let live =
-            ([windows.session(forSessionId: id), LiveChatSessionRegistry.shared.registeredSession(for: id)]
-            .compactMap { $0 } + windows.sessions(forSessionId: id))
-            .filter { seen.insert(ObjectIdentifier($0)).inserted }
-        let running = BackgroundTaskManager.sharedIfInitialized?.liveTask(forSessionId: id) != nil
-        if running || live.contains(where: \.isStreaming) {
-            return .error(.conflict, type: "conflict_error", "The chat is replying. Try again when it finishes.")
+        guard await listedChat(id) != nil, let stored = await ChatSessionStore.loadAsync(id: id) else {
+            return chatNotFound
         }
-
+        // No suspension from here on: a reply cannot start, nor a save land,
+        // between these checks and the cut.
+        if isReplying(id) { return chatIsReplying }
+        let live = liveSessions(id)
         let removed: Int
+        let updated: ChatSessionData
         if let first = live.first {
             guard let index = first.turns.firstIndex(where: { $0.id == turnId }) else { return turnNotFound }
-            removed = first.turns.count - index
+            removed = first.turns[index...].filter { $0.role != .tool && $0.role != .system }.count
             for session in live { session.deleteTurn(id: turnId) }
+            updated = ChatSessionsManager.shared.session(for: id) ?? stored
         } else {
-            guard var session = await ChatSessionStore.loadAsync(id: id) else { return chatNotFound }
+            // A save that landed while the store was read (a reply that just
+            // finished) is newer than this copy: cutting it would drop turns.
+            if let listed = ChatSessionsManager.shared.session(for: id), listed.updatedAt > stored.updatedAt {
+                return .error(.conflict, type: "conflict_error", "The chat changed while it was read. Try again.")
+            }
+            var session = stored
             guard let index = session.turns.firstIndex(where: { $0.id == turnId }) else { return turnNotFound }
-            removed = session.turns.count - index
+            removed = session.turns[index...].filter(isListed).count
             session.turns.removeSubrange(index...)
             session.updatedAt = Date()
             ChatSessionsManager.shared.saveAsync(session)
             NotificationCenter.default.post(name: ChatHistoryWriter.didPersistExternallyNotification, object: nil)
+            updated = session
         }
-        guard let updated = await metadata(id) else { return chatNotFound }
         return .json(["chat": row(for: updated), "removed": removed])
     }
 }
