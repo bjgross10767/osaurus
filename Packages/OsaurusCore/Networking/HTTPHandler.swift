@@ -305,6 +305,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         /// loopback validation, so owner-only routes (`/credits/*`) can
         /// refuse agent-scoped keys that loopback trust lets past the gate.
         var callerAccessKeyIsMaster: Bool = false
+        /// The nonce of that verified key (its id in the access key list,
+        /// never the key itself), for audit records.
+        var callerAccessKeyNonce: String?
         /// Set when the request arrived as an encrypted `/secure/call`
         /// envelope and was rewritten to its inner request. Routes that
         /// hard-require end-to-end encryption (`/agents/{id}/run`,
@@ -541,6 +544,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             stateRef.value.authedScopeIsMaster = false
             stateRef.value.callerHasVerifiedAccessKey = false
             stateRef.value.callerAccessKeyIsMaster = false
+            stateRef.value.callerAccessKeyNonce = nil
             stateRef.value.harnessGrant = nil
             stateRef.value.loopbackTrustWithdrawn = false
             stateRef.value.cliAccessGranted = false
@@ -837,6 +841,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                         stateRef.value.authedScopeIsMaster =
                             apiKeyValidator.isMasterScoped(audience: audience)
                         stateRef.value.callerAccessKeyIsMaster = stateRef.value.authedScopeIsMaster
+                        stateRef.value.callerAccessKeyNonce = keyNonce
                         stateRef.value.authedKeyIsWorkspaceMinted =
                             !stateRef.value.authedScopeIsMaster
                             && WorkspaceAgentAccessHost.isWorkspaceMintedKey(nonce: keyNonce)
@@ -976,10 +981,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 let authHeader = head.headers.first(name: "Authorization") ?? ""
                 if authHeader.hasPrefix("Bearer ") {
                     let token = String(authHeader.dropFirst(7))
-                    if case .valid(_, let audience, _) = apiKeyValidator.validate(rawKey: token) {
+                    if case .valid(_, let audience, let keyNonce) = apiKeyValidator.validate(rawKey: token) {
                         stateRef.value.callerHasVerifiedAccessKey = true
                         stateRef.value.callerAccessKeyIsMaster =
                             apiKeyValidator.isMasterScoped(audience: audience)
+                        stateRef.value.callerAccessKeyNonce = keyNonce
                     }
                 }
             }
@@ -6562,8 +6568,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let id: String
         let tool: String
         let description: String
-        /// The call's arguments, as the Mac's own card shows them.
+        /// The call's arguments, as the Mac's own card shows them, cut to
+        /// `maxApprovalArgumentsBytes` of UTF-8.
         let arguments: String
+        /// Whether `arguments` was cut.
+        let truncated: Bool
         /// `sandboxVM | nativeHost | remoteServer`, or null when the card is
         /// not about running a tool somewhere.
         let surface: String?
@@ -6579,12 +6588,30 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             id = prompt.id.uuidString
             tool = prompt.toolName
             description = prompt.description
-            arguments = prompt.argumentsJSON
+            (arguments, truncated) = HTTPHandler.cappedApprovalArguments(prompt.argumentsJSON)
             surface = prompt.surface
             offers_run_lease = prompt.offersRunLease
             presented = prompt.isPresented
             session_id = prompt.terminalSession
         }
+    }
+
+    /// The most of a card's arguments `GET /approvals` sends, in UTF-8 bytes.
+    static let maxApprovalArgumentsBytes = 16 * 1024
+
+    /// `arguments` cut to `maxApprovalArgumentsBytes` on a character
+    /// boundary, and whether it was cut.
+    static func cappedApprovalArguments(_ arguments: String) -> (String, Bool) {
+        guard arguments.utf8.count > maxApprovalArgumentsBytes else { return (arguments, false) }
+        var kept = ""
+        var bytes = 0
+        for character in arguments {
+            let size = character.utf8.count
+            guard bytes + size <= maxApprovalArgumentsBytes else { break }
+            kept.append(character)
+            bytes += size
+        }
+        return (kept, true)
     }
 
     private struct ApprovalsResponse: Encodable {
@@ -6593,6 +6620,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
 
     private struct ApprovalDecisionRequest: Decodable {
         let decision: String
+        /// Required `true` with `always_allow` from the owner: the Mac asks
+        /// before that answer too, since it lets the tool run for every
+        /// agent without asking again.
+        var confirm: Bool? = nil
         /// The terminal approval session `osaurus agent run` sent with its run.
         var session: String? = nil
     }
@@ -6794,7 +6825,18 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 return
             }
             terminalSession = nil
+            if outcome == .alwaysAllow, request.confirm != true {
+                reply(
+                    .badRequest,
+                    #"{"error":"confirmation_required","message":"always_allow lets this tool run for every agent without asking. Send \"confirm\": true to grant it."}"#
+                )
+                return
+            }
         }
+        let answerer = ToolPermissionPromptService.OwnerAnswerer(
+            keyId: stateRef.value.callerAccessKeyNonce,
+            transport: stateRef.value.isSecureChannel ? .secureChannel : .loopback
+        )
 
         let loop = context.eventLoop
         let ctx = NIOLoopBound(context, eventLoop: loop)
@@ -6809,7 +6851,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     )
                     return answered ? #"{"ok":true}"# : nil
                 }
-                return ToolPermissionPromptService.resolveFromOwnerDevice(id: promptId, outcome: outcome)
+                return ToolPermissionPromptService.resolveFromOwnerAPI(
+                    id: promptId,
+                    outcome: outcome,
+                    answeredBy: answerer
+                )
                     .map { #"{"decision":""# + Self.decisionName($0) + #"","ok":true}"# }
             }
             // A card that is gone was already answered on the Mac, or its run

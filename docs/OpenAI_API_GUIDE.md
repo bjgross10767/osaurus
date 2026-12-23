@@ -903,7 +903,7 @@ The rows Sync sends the iPhone in an agent's detail, built by the same code:
             "remote_safe": true, "built_in": false, "agent_enabled": true}]}
 ```
 
-`policy` is `auto | ask | deny`; `blocked_by` lists ungranted requirements when there are any. The avatar route sends the agent's own image bytes (`Content-Type` from the file, `nosniff`, as a download); `404 no_custom_avatar` for an agent on a mascot, `404 agent_not_found` for an unknown id.
+`policy` is `auto | ask | deny`; `blocked_by` lists ungranted requirements when there are any. The avatar route sends the agent's own image bytes (`Content-Type` from the file, `nosniff`, as a download): only a PNG, JPEG, GIF, WebP or HEIC file of 5 MB or less that, with symlinks resolved, lies inside the avatars folder. `404 no_custom_avatar` for an agent on a mascot or whose file fails those checks, `404 agent_not_found` for an unknown id.
 
 ### Approval Cards: `GET /approvals`, `POST /approvals/{id}`
 
@@ -911,10 +911,10 @@ Every tool approval card on this Mac's panel (a chat's, a terminal run's, a phon
 
 ```json
 {"approvals": [{"id": "<uuid>", "tool": "web_fetch", "description": "...", "arguments": "{\"url\":\"...\"}",
-                "surface": "nativeHost", "offers_run_lease": true, "presented": true}]}
+                "surface": "nativeHost", "offers_run_lease": true, "presented": true, "truncated": false}]}
 ```
 
-`session_id` is present on a terminal run's card. `POST /approvals/{id}` with `{"decision": "deny" | "allow_once" | "allow_for_run" | "always_allow"}` answers it through the same resolution as the card's buttons: the run resumes, the Mac's panel and notification go away. The answer is narrowed to what the card offers (`allow_for_run` without `offers_run_lease`, or `always_allow` on a per-call card or one whose lasting answer is shown only on the Mac, become `allow_once`) and the reply names it: `{"decision": "allow_once", "ok": true}`. `404 approval_not_pending` when the card is gone, `400 bad_request` for another decision, `400 invalid_approval_id`.
+`session_id` is present on a terminal run's card. `arguments` is cut to 16 KB of UTF-8, and `truncated` is `true` when it was. `POST /approvals/{id}` with `{"decision": "deny" | "allow_once" | "allow_for_run" | "always_allow"}` answers it through the same resolution as the card's buttons: the run resumes, the Mac's panel and notification go away. `always_allow` sets the tool to run without asking for every agent, so it needs `"confirm": true` in the body (the Mac asks before it too); without it the reply is `400 confirmation_required` and the card stays open. The answer is recorded in the activity log as from the `api` surface, with the key's short id and whether it came from this Mac or the Secure Channel. The answer is narrowed to what the card offers (`allow_for_run` without `offers_run_lease`, or `always_allow` on a per-call card or one whose lasting answer is shown only on the Mac, become `allow_once`) and the reply names it: `{"decision": "allow_once", "ok": true}`. `404 approval_not_pending` when the card is gone, `400 bad_request` for another decision, `400 invalid_approval_id`.
 
 Only an all-agents key may list or answer every card, on this Mac or inside the Secure Channel, and never with a browser `Origin` (even one Allowed Origins lists): an answer is consent to run something here. The `osaurus` command's token keeps its own rule (`?session=` and `"session"` for its own run only, `403 cli_only` otherwise), and the app's token and agent-scoped keys get `403 owner_only`.
 

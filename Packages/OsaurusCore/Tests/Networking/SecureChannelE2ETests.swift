@@ -151,6 +151,45 @@ struct SecureChannelE2ETests {
         #expect(answer.status == 404 && answer.text.contains("approval_not_pending"), "\(answer.text)")
     }
 
+    /// A browser `Origin` only on the inner (encrypted) request still marks
+    /// a page: the owner's approval routes refuse it inside the channel.
+    @Test func secureCall_approvals_innerOriginOnly_isRefused() async throws {
+        let server = try await startSecureTestServer(trustLoopback: true)
+        defer { Task { await server.shutdown() } }
+
+        func call(_ method: String, _ path: String, body: String? = nil) async throws -> (status: Int, text: String) {
+            let session = try establishSession()
+            let inner = SecureChannel.InnerRequest(
+                method: method,
+                path: path,
+                authorization: "Bearer \(TestAuth.bearerToken)",
+                accept: "application/json",
+                contentType: body == nil ? nil : "application/json",
+                headers: ["Origin": "https://page.example"],
+                body: body.map { Data($0.utf8).base64urlEncoded }
+            )
+            let (sealed, requestSeq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
+            var request = try secureCallRequest(server: server, call: sealed)
+            request.setValue("1", forHTTPHeaderField: HTTPHandler.relayOriginHeaderName)
+            let (data, _) = try await URLSession.shared.data(for: request)
+            let response = try SecureChannelClient.openBufferedResponse(
+                data,
+                opener: session.makeResponseOpener(requestSeq: requestSeq)
+            )
+            let text = String(decoding: response.body.flatMap { Data(base64urlEncoded: $0) } ?? Data(), as: UTF8.self)
+            return (response.status, text)
+        }
+
+        let list = try await call("GET", "/approvals")
+        let answer = try await call("POST", "/approvals/\(UUID().uuidString)", body: #"{"decision":"deny"}"#)
+
+        #expect(list.status == 403 && !list.text.contains(#""approvals""#), "\(list.status) \(list.text)")
+        #expect(
+            answer.status == 403 && !answer.text.contains("approval_not_pending"),
+            "\(answer.status) \(answer.text)"
+        )
+    }
+
     // MARK: - Encrypted SSE Stream
 
     @Test func secureCall_chatStream_decryptsSSEWithFin() async throws {

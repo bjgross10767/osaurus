@@ -184,8 +184,10 @@ final class SyncManageDetail {
         {
             builder.set("chatQuickActions", rows)
         }
-        if let url = agent.customAvatarURL, let bytes = try? Data(contentsOf: url), bytes.count <= avatarLimit {
-            builder.attach("avatarImage", bytes: bytes, mediaType: SharedArtifact.mimeType(from: url.lastPathComponent))
+        if let avatar = agent.servableCustomAvatar(), let bytes = try? Data(contentsOf: avatar.url),
+            bytes.count <= avatarLimit
+        {
+            builder.attach("avatarImage", bytes: bytes, mediaType: avatar.contentType)
         }
         return builder.payload(.agent, agentId: id)
     }

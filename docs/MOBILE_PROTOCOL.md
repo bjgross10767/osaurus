@@ -1726,18 +1726,23 @@ answered on either surface disappears from both.
 ```json
 {"approvals":[{"id":"<uuid>","tool":"file_write","description":"…",
                "arguments":"{\"path\":\"…\"}","surface":"nativeHost",
-               "offers_run_lease":true,"presented":true}]}
+               "offers_run_lease":true,"presented":true,"truncated":false}]}
 ```
 
 Everything outstanding, the card on screen first (`presented: true`) and the
 queue behind it after. `surface` is `sandboxVM | nativeHost | remoteServer`,
-or null for a card that is not about running a tool somewhere.
+or null for a card that is not about running a tool somewhere. `arguments`
+is cut to 16 KB of UTF-8; `truncated` says whether it was.
 
 ### 16.2 `POST /approvals/{id}`
 
-Body `{"decision":"deny" | "allow_once" | "allow_for_run" | "always_allow"}`
-— the same four answers the Mac's card offers; `allow_for_run` only when the
-card said `offers_run_lease`. The waiting run resumes immediately and any
+Body `{"decision":"deny" | "allow_once" | "allow_for_run" | "always_allow"}`,
+the same four answers the Mac's card offers; `allow_for_run` only when the
+card said `offers_run_lease`. `always_allow` lets the tool run for every agent
+without asking, so, as the Mac asks before it, it needs `"confirm":true` in
+the body; without it the answer is `400 confirmation_required` and the card
+stays open. The answer is recorded with `surface: "api"` and the answering
+key's short id (§21.1). The waiting run resumes immediately and any
 open panel on the Mac is torn down, exactly as if the button had been
 pressed there. `404 approval_not_pending` when the card is already gone —
 answered on the Mac, or its run ended. An unknown decision is a `400`, never
@@ -2063,7 +2068,10 @@ live, with `: ping` keepalives:
 `event` is `raised | updated | resolved | retracted`. `outcome` is
 `approved | denied | allowed_for_conversation | replied | dismissed |
 timed_out | abandoned`; `surface` is `inline | desktop | phone | push |
-system`. When `N` has fallen out of the replay window the stream starts with
+system | api`. `api` is the owner's all-agents key answering
+`POST /approvals/{id}`; its `decided_by` is the owner (from this Mac) or the
+owner's device (inside the Secure Channel), whose `label` names the key's
+short id and the transport. Treat an unknown `surface` as display text. When `N` has fallen out of the replay window the stream starts with
 `{"event":"reset","seq":<current>}`: re-list with `GET /attention`. An
 access key may hold 4 streams at once; a fifth gets
 `429 {"error":"too_many_streams"}`.
