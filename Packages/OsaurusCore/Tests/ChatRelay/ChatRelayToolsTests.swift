@@ -66,8 +66,13 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
         let createdBy: UUID
         let agentId: UUID
         let title: String?
+        let projectId: UUID?
         let open: Bool
     }
+
+    var projectList: [ChatRelayProjectInfo] = []
+    var projectCalls: [(chat: UUID, project: UUID?)] = []
+    var projectsCreated: [String] = []
 
     var agentList: [ChatRelayAgentInfo] = []
     var chatAgents: [UUID: UUID] = [:]
@@ -76,11 +81,32 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
 
     func agents() -> [ChatRelayAgentInfo] { agentList }
     func agentId(ofChat chatId: UUID) -> UUID? { chatAgents[chatId] }
-    func createChat(createdBy: UUID, agentId: UUID, title: String?, open: Bool) throws -> UUID {
+    func createChat(createdBy: UUID, agentId: UUID, title: String?, projectId: UUID?, open: Bool) throws -> UUID {
         if let createError { throw createError }
         let id = UUID()
-        created.append(Created(id: id, createdBy: createdBy, agentId: agentId, title: title, open: open))
+        created.append(
+            Created(id: id, createdBy: createdBy, agentId: agentId, title: title, projectId: projectId, open: open)
+        )
         return id
+    }
+
+    func projects() -> [ChatRelayProjectInfo] { projectList }
+    func createProject(name: String) -> ChatRelayProjectInfo {
+        let project = ChatRelayProjectInfo(id: UUID(), name: name)
+        projectList.append(project)
+        projectsCreated.append(name)
+        return project
+    }
+    func setProject(chatId: UUID, projectId: UUID?) {
+        projectCalls.append((chatId, projectId))
+        stored = stored.map { info in
+            var info = info
+            if info.id == chatId {
+                info.projectId = projectId
+                info.projectName = projectList.first { $0.id == projectId }?.name
+            }
+            return info
+        }
     }
 
     func setArchived(chatId: UUID, archived: Bool) {
@@ -326,7 +352,16 @@ struct ChatRelayToolsTests {
             func setArchived(chatId: UUID, archived: Bool) {}
             func agents() -> [ChatRelayAgentInfo] { [] }
             func agentId(ofChat chatId: UUID) -> UUID? { nil }
-            func createChat(createdBy: UUID, agentId: UUID, title: String?, open: Bool) throws -> UUID { UUID() }
+            func createChat(
+                createdBy: UUID,
+                agentId: UUID,
+                title: String?,
+                projectId: UUID?,
+                open: Bool
+            ) throws -> UUID { UUID() }
+            func projects() -> [ChatRelayProjectInfo] { [] }
+            func createProject(name: String) -> ChatRelayProjectInfo { ChatRelayProjectInfo(id: UUID(), name: name) }
+            func setProject(chatId: UUID, projectId: UUID?) {}
         }
         let target = chat("Docs")
         let tool = ChatSendTool(backend: Failing(target))
@@ -764,6 +799,254 @@ struct ChatRelayToolsTests {
         #expect(rows[1]["created_by"] == nil)
     }
 
+    // MARK: - Projects
+
+    private let kenseme = ChatRelayProjectInfo(id: UUID(), name: "Kenseme")
+    private let blaze = ChatRelayProjectInfo(id: UUID(), name: "Blaze")
+
+    private func projectBackend(_ chats: [ChatRelayChatInfo] = []) -> FakeRelayBackend {
+        let backend = createBackend()
+        backend.stored = chats
+        backend.projectList = [kenseme, blaze]
+        return backend
+    }
+
+    private func inProject(_ title: String, _ project: ChatRelayProjectInfo, daysAgo: Double = 0)
+        -> ChatRelayChatInfo
+    {
+        var info = chat(title, daysAgo: daysAgo)
+        info.projectId = project.id
+        info.projectName = project.name
+        return info
+    }
+
+    @Test func createInAnExistingProjectByNameOrId() async throws {
+        let backend = projectBackend()
+        let tool = ChatCreateTool(backend: backend)
+        let byName = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"project":"  kenseme "}"#))
+        }
+        let byId = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"project":"\#(blaze.id.uuidString)"}"#))
+        }
+        #expect(backend.created.map(\.projectId) == [kenseme.id, blaze.id])
+        #expect(byName["project_id"] as? String == kenseme.id.uuidString.lowercased())
+        #expect(byName["project_name"] as? String == "Kenseme")
+        #expect(byId["project_name"] as? String == "Blaze")
+        #expect(backend.projectsCreated.isEmpty)
+    }
+
+    @Test func createWithoutAProjectHasNoProject() async throws {
+        let backend = projectBackend()
+        let json = try await asNativeChat(UUID()) {
+            try result(try await ChatCreateTool(backend: backend).execute(argumentsJSON: "{}"))
+        }
+        #expect(backend.created.first?.projectId == nil)
+        #expect(json["project_id"] == nil && json["project_name"] == nil)
+    }
+
+    @Test func createRefusesAnAmbiguousProject() async throws {
+        let backend = projectBackend()
+        backend.projectList.append(ChatRelayProjectInfo(id: UUID(), name: "KENSEME"))
+        let out = try await asNativeChat(UUID()) {
+            try await ChatCreateTool(backend: backend).execute(argumentsJSON: #"{"project":"Kenseme"}"#)
+        }
+        #expect(ToolEnvelope.isError(out))
+        let message = ToolEnvelope.failureMessage(out)
+        for project in backend.projectList where project.name.lowercased() == "kenseme" {
+            #expect(message.contains(project.id.uuidString.lowercased()))
+        }
+        #expect(message.contains("No chat was created"))
+        #expect(backend.created.isEmpty && backend.projectsCreated.isEmpty)
+    }
+
+    @Test func createRefusesAnUnknownProjectUnlessAskedToCreateIt() async throws {
+        let backend = projectBackend()
+        let tool = ChatCreateTool(backend: backend)
+        let refused = try await asNativeChat(UUID()) {
+            try await tool.execute(argumentsJSON: #"{"project":"Nowhere"}"#)
+        }
+        #expect(ToolEnvelope.isError(refused))
+        #expect(ToolEnvelope.failureMessage(refused).contains("create_project"))
+        #expect(backend.created.isEmpty && backend.projectsCreated.isEmpty)
+
+        let made = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"project":" Nowhere ","create_project":true}"#))
+        }
+        #expect(backend.projectsCreated == ["Nowhere"])
+        let project = try #require(backend.projectList.last)
+        #expect(backend.created.first?.projectId == project.id)
+        #expect(made["project_id"] as? String == project.id.uuidString.lowercased())
+        #expect(made["project_name"] as? String == "Nowhere")
+
+        // An existing project is used, not created again.
+        _ = try await asNativeChat(UUID()) {
+            try await tool.execute(argumentsJSON: #"{"project":"Blaze","create_project":true}"#)
+        }
+        #expect(backend.projectsCreated == ["Nowhere"])
+        #expect(backend.created.last?.projectId == blaze.id)
+    }
+
+    @Test func createValidatesProjectArguments() async throws {
+        let backend = projectBackend()
+        let tool = ChatCreateTool(backend: backend)
+        try await asNativeChat(UUID()) {
+            for json in [#"{"project":"  "}"#, #"{"project":4}"#, #"{"project":"Blaze","create_project":"yes"}"#] {
+                let out = try await tool.execute(argumentsJSON: json)
+                #expect(ToolEnvelope.isError(out), "\(json)")
+            }
+        }
+        #expect(backend.created.isEmpty)
+    }
+
+    @Test func setProjectPutsMovesAndRemoves() async throws {
+        let docs = chat("Docs")
+        let backend = projectBackend([docs])
+        let tool = ChatSetProjectTool(backend: backend)
+
+        let put = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"to":"docs","project":"Kenseme"}"#))
+        }
+        #expect(put["ok"] as? Bool == true && put["changed"] as? Bool == true)
+        #expect(put["chat_id"] as? String == docs.id.uuidString.lowercased())
+        #expect(put["title"] as? String == "Docs")
+        #expect(put["project_id"] as? String == kenseme.id.uuidString.lowercased())
+        #expect(put["project_name"] as? String == "Kenseme")
+
+        let again = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"to":"Docs","project":"Kenseme"}"#))
+        }
+        #expect(again["changed"] as? Bool == false)
+        #expect(backend.projectCalls.count == 1)
+
+        let moved = try await asNativeChat(UUID()) {
+            try result(
+                try await tool.execute(
+                    argumentsJSON: #"{"to":"\#(docs.id.uuidString)","project":"\#(blaze.id.uuidString)"}"#
+                )
+            )
+        }
+        #expect(moved["project_name"] as? String == "Blaze" && moved["changed"] as? Bool == true)
+
+        let removed = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"to":"Docs"}"#))
+        }
+        #expect(removed["changed"] as? Bool == true)
+        #expect(removed["project_id"] is NSNull && removed["project_name"] is NSNull)
+        #expect(backend.projectCalls.last?.project == nil)
+
+        let nullProject = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"to":"Docs","project":null}"#))
+        }
+        #expect(nullProject["changed"] as? Bool == false)
+        #expect(backend.projectCalls.count == 3)
+    }
+
+    @Test func setProjectCanTargetTheCallingChatAndSkipsArchivedOnes() async throws {
+        let me = chat("Me")
+        let old = chat("Old", archived: true)
+        let backend = projectBackend([me, old])
+        let tool = ChatSetProjectTool(backend: backend)
+        let json = try await asNativeChat(me.id) {
+            try result(try await tool.execute(argumentsJSON: #"{"to":"Me","project":"Blaze"}"#))
+        }
+        #expect(json["changed"] as? Bool == true)
+        #expect(backend.projectCalls.first?.chat == me.id)
+        let archived = try await asNativeChat(me.id) {
+            try await tool.execute(argumentsJSON: #"{"to":"Old","project":"Blaze"}"#)
+        }
+        #expect(ToolEnvelope.failureMessage(archived).contains("No active chat"))
+        #expect(backend.projectCalls.count == 1)
+    }
+
+    @Test func setProjectRefusesUnknownAmbiguousAndBadInput() async throws {
+        let first = chat("Twin", daysAgo: 1)
+        let second = chat("twin", daysAgo: 2)
+        let backend = projectBackend([first, second, chat("Docs")])
+        let tool = ChatSetProjectTool(backend: backend)
+        try await asNativeChat(UUID()) {
+            let twin = try await tool.execute(argumentsJSON: #"{"to":"Twin","project":"Blaze"}"#)
+            #expect(ToolEnvelope.failureMessage(twin).contains(first.id.uuidString.lowercased()))
+            let missingChat = try await tool.execute(argumentsJSON: #"{"to":"Nope","project":"Blaze"}"#)
+            #expect(ToolEnvelope.isError(missingChat))
+            let unknown = try await tool.execute(argumentsJSON: #"{"to":"Docs","project":"Nowhere"}"#)
+            #expect(ToolEnvelope.failureMessage(unknown).contains("create_project"))
+            #expect(ToolEnvelope.failureMessage(unknown).contains("Nothing was changed"))
+            for json in [
+                "{}", #"{"to":"  "}"#, #"{"to":"Docs","project":""}"#, #"{"to":"Docs","project":3}"#,
+                #"{"to":"Docs","project":"Blaze","create_project":"yes"}"#,
+            ] {
+                let out = try await tool.execute(argumentsJSON: json)
+                #expect(ToolEnvelope.isError(out), "\(json)")
+            }
+        }
+        #expect(backend.projectCalls.isEmpty && backend.projectsCreated.isEmpty)
+
+        let ambiguousProject = projectBackend([chat("Docs")])
+        ambiguousProject.projectList.append(ChatRelayProjectInfo(id: UUID(), name: "BLAZE"))
+        let out = try await asNativeChat(UUID()) {
+            try await ChatSetProjectTool(backend: ambiguousProject)
+                .execute(argumentsJSON: #"{"to":"Docs","project":"blaze"}"#)
+        }
+        #expect(ToolEnvelope.failureMessage(out).contains("2 projects are named"))
+        #expect(ambiguousProject.projectCalls.isEmpty)
+    }
+
+    @Test func setProjectCreatesAMissingProjectOnRequest() async throws {
+        let docs = chat("Docs")
+        let backend = projectBackend([docs])
+        let json = try await asNativeChat(UUID()) {
+            try result(
+                try await ChatSetProjectTool(backend: backend)
+                    .execute(argumentsJSON: #"{"to":"Docs","project":"Fresh","create_project":true}"#)
+            )
+        }
+        #expect(backend.projectsCreated == ["Fresh"])
+        #expect(json["project_name"] as? String == "Fresh" && json["changed"] as? Bool == true)
+        #expect(backend.projectCalls.first?.project == backend.projectList.last?.id)
+    }
+
+    @Test func setProjectNeedsAChat() async throws {
+        let backend = projectBackend([chat("Docs")])
+        let tool = ChatSetProjectTool(backend: backend)
+        let bare = try await tool.execute(argumentsJSON: #"{"to":"Docs","project":"Blaze"}"#)
+        #expect(ToolEnvelope.failureMessage(bare).contains("no chat context"))
+        let external = try await ChatExecutionContext.$isExternalSurface.withValue(true) {
+            try await ChatExecutionContext.$currentSessionId.withValue(UUID().uuidString) {
+                try await tool.execute(argumentsJSON: #"{"to":"Docs","project":"Blaze"}"#)
+            }
+        }
+        #expect(ToolEnvelope.isError(external))
+        #expect(backend.projectCalls.isEmpty)
+    }
+
+    @Test func listShowsProjectsAndFiltersByThem() async throws {
+        let a = inProject("A", kenseme, daysAgo: 1)
+        let b = inProject("B", blaze, daysAgo: 2)
+        let c = chat("C", daysAgo: 3)
+        let backend = projectBackend([a, b, c])
+        let tool = ChatListTool(backend: backend)
+        let all = try await asNativeChat(UUID()) { try result(try await tool.execute(argumentsJSON: "{}")) }
+        let rows = try #require(all["chats"] as? [[String: Any]])
+        #expect(rows.map { $0["project"] as? String } == ["Kenseme", "Blaze", nil])
+
+        let byName = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"project":" kenseme"}"#))
+        }
+        #expect((byName["chats"] as? [[String: Any]])?.map { $0["title"] as? String } == ["A"])
+        let byId = try await asNativeChat(UUID()) {
+            try result(try await tool.execute(argumentsJSON: #"{"project":"\#(blaze.id.uuidString)"}"#))
+        }
+        #expect((byId["chats"] as? [[String: Any]])?.map { $0["title"] as? String } == ["B"])
+        #expect(byId["total_matching"] as? Int == 1)
+
+        let unknown = try await asNativeChat(UUID()) {
+            try await tool.execute(argumentsJSON: #"{"project":"Nowhere"}"#)
+        }
+        #expect(ToolEnvelope.isError(unknown))
+        #expect(!ToolEnvelope.failureMessage(unknown).contains("create_project"))
+    }
+
     // MARK: - Sender identity
 
     @Test func senderComesFromTheNativeChatContextNotFromArguments() async throws {
@@ -830,7 +1113,7 @@ struct ChatRelayToolsTests {
         #expect(ToolRegistry.externallyDeniedToolNames.contains("chat_send"))
         #expect(ToolRegistry.externallyDeniedToolNames.contains("chat_hold"))
         #expect(ExternalMCPToolPolicy.externalMCPDenialMessage(for: "chat_hold") != nil)
-        for name in ["chat_archive", "chat_unarchive", "chat_create"] {
+        for name in ["chat_archive", "chat_unarchive", "chat_create", "chat_set_project"] {
             #expect(ToolRegistry.externallyDeniedToolNames.contains(name))
             #expect(ExternalMCPToolPolicy.externalMCPDenialMessage(for: name) != nil)
             #expect(!ExternalMCPToolPolicy.isToolVisibleToExternalMCP(name: name, enabled: true))
@@ -847,11 +1130,13 @@ struct ChatRelayToolsTests {
             #expect(ToolRegistry.isDeniedForCurrentSurface("chat_archive"))
             #expect(ToolRegistry.isDeniedForCurrentSurface("chat_unarchive"))
             #expect(ToolRegistry.isDeniedForCurrentSurface("chat_create"))
+            #expect(ToolRegistry.isDeniedForCurrentSurface("chat_set_project"))
             try await ChatExecutionContext.$harnessChatId.withValue(UUID()) {
                 #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_send"))
                 #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_hold"))
                 #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_archive"))
                 #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_create"))
+                #expect(!ToolRegistry.isDeniedForCurrentSurface("chat_set_project"))
                 // The carve-out is only for the two chat tools.
                 #expect(ToolRegistry.isDeniedForCurrentSurface("file_write"))
             }
@@ -863,6 +1148,7 @@ struct ChatRelayToolsTests {
         #expect(
             names.isSuperset(of: [
                 "chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive", "chat_create",
+                "chat_set_project",
             ])
         )
     }
@@ -906,6 +1192,7 @@ struct ChatRelayToolsTests {
             #expect(ChatArchiveTool().defaultPermissionPolicy == .ask)
             #expect(ChatUnarchiveTool().defaultPermissionPolicy == .ask)
             #expect(ChatCreateTool().defaultPermissionPolicy == .ask)
+            #expect(ChatSetProjectTool().defaultPermissionPolicy == .ask)
         }
         await withSetting(true) {
             #expect(ChatSendTool().defaultPermissionPolicy == .auto)
@@ -914,6 +1201,7 @@ struct ChatRelayToolsTests {
             #expect(ChatArchiveTool().defaultPermissionPolicy == .auto)
             #expect(ChatUnarchiveTool().defaultPermissionPolicy == .auto)
             #expect(ChatCreateTool().defaultPermissionPolicy == .auto)
+            #expect(ChatSetProjectTool().defaultPermissionPolicy == .auto)
         }
     }
 
@@ -933,12 +1221,14 @@ struct ChatRelayToolsTests {
                 #expect(
                     resolved.isDisjoint(with: [
                         "chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive", "chat_create",
+                        "chat_set_project",
                     ])
                 )
                 let surface = HarnessToolSurface.names(agentId: agent.id, allowsConfigWrites: false)
                 #expect(
                     surface.isDisjoint(with: [
                         "chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive", "chat_create",
+                        "chat_set_project",
                     ])
                 )
                 _ = await manager.delete(id: agent.id)
@@ -962,6 +1252,7 @@ struct ChatRelayToolsTests {
                 #expect(
                     resolved.isSuperset(of: [
                         "chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive", "chat_create",
+                        "chat_set_project",
                     ])
                 )
 
@@ -969,6 +1260,7 @@ struct ChatRelayToolsTests {
                 #expect(
                     surface.isSuperset(of: [
                         "chat_list", "chat_send", "chat_hold", "chat_archive", "chat_unarchive", "chat_create",
+                        "chat_set_project",
                     ])
                 )
 
@@ -995,6 +1287,7 @@ struct ChatRelayToolsTests {
                 #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_hold"))
                 #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_archive"))
                 #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_create"))
+                #expect(HarnessGrantStore.agentPolicyAllows(grant, toolName: "chat_set_project"))
                 _ = await manager.delete(id: agent.id)
             }
         }

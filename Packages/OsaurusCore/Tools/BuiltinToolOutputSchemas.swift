@@ -102,6 +102,7 @@ enum BuiltinToolOutputSchemas {
                         "is_harness_agent": S.boolean("Its agent is a harness (Claude Code) agent."),
                         "archived": S.boolean("The chat is archived; `chat_unarchive` brings it back."),
                         "created_by": S.string("Id of the chat that started this one with `chat_create`, when one did."),
+                        "project": S.string("Name of the project the chat is in, when it is in one."),
                     ],
                     required: ["id", "title", "last_active", "is_open", "is_harness_agent", "archived"]
                 ),
@@ -152,11 +153,25 @@ enum BuiltinToolOutputSchemas {
             "agent_id": S.string("Id of the new chat's agent."),
             "agent_name": S.string("Name of the new chat's agent."),
             "opened": S.boolean("The chat was opened in a window."),
+            "project_id": S.string("Id of the project the chat was put in, when `project` was given."),
+            "project_name": S.string("Name of that project."),
             "message_id": S.string("Id of the first message, when one was delivered."),
             "message_error": S.string("Why the first message was not delivered, when it was not."),
             "note": S.string("What happens next."),
         ],
         required: ["ok", "chat_id", "title", "agent_id", "agent_name", "opened"]
+    )
+
+    static let chatSetProject = S.object(
+        [
+            "ok": S.boolean("The chat is now in the requested project (or none)."),
+            "chat_id": S.string("Id of the chat."),
+            "title": S.string("Title of the chat."),
+            "project_id": S.nullable(S.string("Id of the chat's project now, null when it has none.")),
+            "project_name": S.nullable(S.string("Name of the chat's project now, null when it has none.")),
+            "changed": S.boolean("False when the chat was already in that project (or already had none)."),
+        ],
+        required: ["ok", "chat_id", "title", "project_id", "project_name", "changed"]
     )
 
     static let calculate = S.object(
@@ -354,6 +369,7 @@ extension ChatSendTool { public var outputSchema: JSONValue? { BuiltinToolOutput
 extension ChatHoldTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatHold } }
 extension ChatArchiveTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatArchiveToggle } }
 extension ChatUnarchiveTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatArchiveToggle } }
+extension ChatSetProjectTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatSetProject } }
 extension ChatCreateTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.chatCreate } }
 extension CalculatorTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.calculate } }
 extension AskOwnerTool { public var outputSchema: JSONValue? { BuiltinToolOutputSchemas.askOwner } }

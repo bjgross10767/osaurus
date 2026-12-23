@@ -3,7 +3,8 @@
 import Foundation
 
 /// Global switches for the chat relay tools (`chat_list`, `chat_send`,
-/// `chat_hold`, `chat_archive`, `chat_unarchive`, `chat_create`).
+/// `chat_hold`, `chat_archive`, `chat_unarchive`, `chat_create`,
+/// `chat_set_project`).
 public struct ChatRelayConfiguration: Codable, Equatable, Sendable {
     /// "Chat relay: let every agent message other chats". Off (the upstream
     /// default): the two tools behave like any opt-in built-in, so only an
@@ -108,8 +109,10 @@ enum ChatRelayPolicy {
     static let archiveToolName = "chat_archive"
     static let unarchiveToolName = "chat_unarchive"
     static let createToolName = "chat_create"
+    static let setProjectToolName = "chat_set_project"
     static let toolNames: Set<String> = [
         listToolName, sendToolName, holdToolName, archiveToolName, unarchiveToolName, createToolName,
+        setProjectToolName,
     ]
 
     /// True when every agent gets the chat tools with no approval prompt.
