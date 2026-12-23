@@ -237,6 +237,9 @@ struct ModelsAPITests {
         )
         #expect(ModelsAPIRoute(method: .PUT, path: "/agents/abc/coder-model") == .coderModel(agent: "abc", write: true))
         #expect(ModelsAPIRoute(method: .GET, path: "/agents/abc/coder-skills") == .coderSkills(agent: "abc"))
+        #expect(ModelsAPIRoute(method: .GET, path: "/agents/abc/tools") == .agentTools(agent: "abc"))
+        #expect(ModelsAPIRoute(method: .GET, path: "/agents/abc/avatar") == .agentAvatar(agent: "abc"))
+        #expect(ModelsAPIRoute(method: .PATCH, path: "/agents/abc/tools") == nil)
         #expect(ModelsAPIRoute(method: .GET, path: "/agents/abc") == nil)
         #expect(
             ModelsAPIRoute(method: .GET, path: "/artifacts/c/a%20b.txt")
@@ -258,6 +261,8 @@ struct ModelsAPITests {
         ("GET", "/agents/\(UUID().uuidString)/coder-model", nil),
         ("PUT", "/agents/\(UUID().uuidString)/coder-model", #"{"model":"opus"}"#),
         ("GET", "/agents/\(UUID().uuidString)/coder-skills", nil),
+        ("GET", "/agents/\(UUID().uuidString)/tools", nil),
+        ("GET", "/agents/\(UUID().uuidString)/avatar", nil),
         ("GET", "/artifacts/\(UUID().uuidString)/x.txt", nil),
     ]
 
@@ -678,6 +683,82 @@ struct ModelsAPITests {
         )
         await server.shutdown()
         #expect(answer.status == 426 && answer.body.contains("secure_channel_required"), "\(answer.body)")
+    }
+
+    // MARK: - /agents/{id}/tools, /agents/{id}/avatar
+
+    /// The tool catalog and avatar Sync sends the iPhone, for the owner's
+    /// all-agents key through the proxy; owner-only (an agent-scoped key is
+    /// refused even for its own agent), and Secure Channel only from
+    /// another machine.
+    @Test func agentToolsAndAvatar_serveSyncsAnswerToTheOwnerOnly() async throws {
+        let keys = try Self.keys()
+        try await Self.withCoderAgent(address: keys.scopedAddress) { coder, plain in
+            let avatars = OsaurusPaths.agents().appendingPathComponent("avatars", isDirectory: true)
+            try FileManager.default.createDirectory(at: avatars, withIntermediateDirectories: true)
+            let filename = "models-api-\(UUID().uuidString).png"
+            let image = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+            try image.write(to: avatars.appendingPathComponent(filename))
+            let pictured = Agent(name: "Models API avatar", customAvatarFilename: filename)
+            AgentManager.shared.add(pictured)
+            AvatarExistenceCache.shared.invalidateAll()
+            defer { try? FileManager.default.removeItem(at: avatars.appendingPathComponent(filename)) }
+
+            let proxy = try await Self.startServer(validator: keys.validator, trustLoopback: true)
+            func get(_ path: String, _ token: String) async throws -> Answer {
+                try await Self.send("GET", path, token: token, headers: Self.forwarded, server: proxy)
+            }
+            let tools = try await get("/agents/\(coder.id.uuidString)/tools", keys.allAgents)
+            let avatar = try await get("/agents/\(pictured.id.uuidString)/avatar", keys.allAgents)
+            let noAvatar = try await get("/agents/\(plain.id.uuidString)/avatar", keys.allAgents)
+            let unknown = try await get("/agents/\(UUID().uuidString)/tools", keys.allAgents)
+            let scopedTools = try await get("/agents/\(coder.id.uuidString)/tools", keys.scoped)
+            let scopedAvatar = try await get("/agents/\(coder.id.uuidString)/avatar", keys.scoped)
+            let expected = ToolRegistry.shared.listTools().map { HTTPHandler.agentToolDTO(for: $0, agent: coder) }
+            await proxy.shutdown()
+            _ = await AgentManager.shared.delete(id: pictured.id)
+            let lan = try await Self.startServer(validator: keys.validator, trustLoopback: false)
+            let plainTools = try await Self.send(
+                "GET",
+                "/agents/\(coder.id.uuidString)/tools",
+                token: keys.allAgents,
+                server: lan
+            )
+            let plainAvatar = try await Self.send(
+                "GET",
+                "/agents/\(coder.id.uuidString)/avatar",
+                token: keys.allAgents,
+                server: lan
+            )
+            await lan.shutdown()
+
+            #expect(tools.status == 200, "\(tools.body)")
+            let json = try #require(try JSONSerialization.jsonObject(with: tools.data) as? [String: Any])
+            let rows = try #require(json["tools"] as? [[String: Any]])
+            #expect(rows.map { $0["name"] as? String } == expected.map(\.name))
+            if let row = rows.first, let want = expected.first {
+                #expect(row["policy"] as? String == want.policy)
+                #expect(row["agent_enabled"] as? Bool == want.agent_enabled)
+                #expect(row["remote_safe"] as? Bool == want.remote_safe)
+                #expect(row["built_in"] as? Bool == want.built_in)
+            }
+            #expect(avatar.status == 200, "\(avatar.body)")
+            #expect(avatar.data == image)
+            #expect(avatar.contentType == "image/png", "\(avatar.contentType ?? "nil")")
+            #expect(avatar.headers["x-content-type-options"] == "nosniff")
+            #expect(noAvatar.status == 404 && noAvatar.body.contains("no_custom_avatar"), "\(noAvatar.body)")
+            #expect(unknown.status == 404 && unknown.body.contains("agent_not_found"), "\(unknown.body)")
+            #expect(scopedTools.status == 403 && scopedTools.body.contains("owner_only"), "\(scopedTools.body)")
+            #expect(scopedAvatar.status == 403 && scopedAvatar.body.contains("owner_only"), "\(scopedAvatar.body)")
+            #expect(
+                plainTools.status == 426 && plainTools.body.contains("secure_channel_required"),
+                "\(plainTools.body)"
+            )
+            #expect(
+                plainAvatar.status == 426 && plainAvatar.body.contains("secure_channel_required"),
+                "\(plainAvatar.body)"
+            )
+        }
     }
 
     // MARK: - /artifacts

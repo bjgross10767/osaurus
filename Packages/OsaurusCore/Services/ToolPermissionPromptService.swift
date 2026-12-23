@@ -121,10 +121,11 @@ enum ToolPermissionPromptService {
         /// Set only for a caller-owned card answered on this Mac.
         var standingChoice: StandingChoice? = nil
 
-        /// Only paired-phone cards reach the phone's `GET /approvals`, as in
-        /// the computer-use and config queues: a card from a Mac chat is
-        /// answered on the Mac.
-        var fromPairedPhone: Bool { requester == .pairedPhone }
+        /// The terminal approval session whose run raised the card, if any.
+        var terminalSession: String? {
+            if case .terminal(let session) = requester { return session }
+            return nil
+        }
 
         var presentation: ToolApprovalPresentation {
             ToolApprovalPresentation.make(
@@ -316,9 +317,10 @@ enum ToolPermissionPromptService {
         pendingRequest(id: id).map { $0.offersRunLease && !$0.perCallApprovalOnly }
     }
 
-    // MARK: - Terminal approvals
+    // MARK: - Terminal and owner approvals
 
-    /// One card as `osaurus agent run` sees it (`GET /approvals?session=`).
+    /// One card as `GET /approvals` shows it: to `osaurus agent run` for
+    /// its own session, or to the owner for every card on this Mac's panel.
     struct RemotePrompt: Sendable, Equatable {
         let id: UUID
         let toolName: String
@@ -330,6 +332,61 @@ enum ToolPermissionPromptService {
         let surface: String?
         /// True for the card on screen; the rest are queued behind it.
         let isPresented: Bool
+        /// The terminal approval session whose run raised the card, if one did.
+        var terminalSession: String? = nil
+    }
+
+    /// Every card this Mac's panel is showing or holding, presented card
+    /// first: chats on this Mac, terminal runs and phone runs alike. Cards
+    /// held for another synced device are answered there and not listed.
+    static var ownerPrompts: [RemotePrompt] {
+        var result: [RemotePrompt] = []
+        if let slot, let request = presentedRequest {
+            result.append(remotePrompt(id: slot.id, request: request, isPresented: true))
+        }
+        for entry in queue where entry.id != slot?.id {
+            result.append(remotePrompt(id: entry.id, request: entry.request, isPresented: false))
+        }
+        return result
+    }
+
+    /// Answers any card on this Mac's panel for the owner on another of
+    /// their devices, through the same `resolve` the panel's buttons use, so
+    /// the panel, the attention item and the waiting run all settle. Returns
+    /// the answer applied (narrowed as `narrowedRemoteOutcome` says), or nil
+    /// when the card is gone: already answered, its run ended, or held for a
+    /// synced device.
+    @discardableResult
+    static func resolveFromOwnerDevice(id: UUID, outcome: PromptResolution) -> PromptResolution? {
+        guard continuations[id] != nil, let request = pendingRequest(id: id) else { return nil }
+        let applied = narrowedRemoteOutcome(outcome, for: request)
+        resolve(
+            id: id,
+            outcome: applied,
+            attention: AttentionResolution(
+                outcome: attentionOutcome(for: applied),
+                surface: .phone,
+                decidedBy: .ownerDevice(nil)
+            )
+        )
+        return applied
+    }
+
+    /// What an answer from off the panel may grant: never "Allow for This
+    /// Task" on a card without a lease, never a lasting grant on a per-call
+    /// card or one whose lasting answer is a caller's own `StandingChoice`
+    /// (its confirmation shows only on this Mac), and never the agent-scoped
+    /// entries. Each is narrowed to Allow Once.
+    private static func narrowedRemoteOutcome(_ outcome: PromptResolution, for request: PromptRequest)
+        -> PromptResolution
+    {
+        let offersLease = request.offersRunLease && !request.perCallApprovalOnly
+        switch outcome {
+        case .allowForRun where !offersLease: return .allowOnce
+        case .alwaysAllow where request.perCallApprovalOnly || request.standingChoice != nil: return .allowOnce
+        case .alwaysAllowForAgent, .neverAskForAgent: return .allowOnce
+        default: return outcome
+        }
     }
 
     /// The cards raised by the terminal run with approval `session`,
@@ -354,15 +411,7 @@ enum ToolPermissionPromptService {
         guard continuations[id] != nil, let request = pendingRequest(id: id),
             request.requester == .terminal(session: session)
         else { return false }
-        let offersLease = request.offersRunLease && !request.perCallApprovalOnly
-        let outcome: PromptResolution =
-            switch outcome {
-            case .allowForRun where !offersLease: .allowOnce
-            case .alwaysAllow where request.perCallApprovalOnly: .allowOnce
-            case .alwaysAllowForAgent, .neverAskForAgent: .allowOnce
-            default: outcome
-            }
-        resolve(id: id, outcome: outcome)
+        resolve(id: id, outcome: narrowedRemoteOutcome(outcome, for: request))
         return true
     }
 
@@ -380,7 +429,8 @@ enum ToolPermissionPromptService {
             argumentsJSON: request.argumentsJSON,
             offersRunLease: request.offersRunLease && !request.perCallApprovalOnly,
             surface: request.executionSurface?.rawValue,
-            isPresented: isPresented
+            isPresented: isPresented,
+            terminalSession: request.terminalSession
         )
     }
 
