@@ -52,6 +52,18 @@ extension ChatSession {
             return
         }
 
+        // Computer Use over the bridge runs only for a turn a person started
+        // in this chat's window (`HarnessBridgeCall.attendedScope`).
+        if HarnessBridgeCall.isAttendedTurn(
+            hasWindow: windowState != nil,
+            personPresent: ChatExecutionContext.hasPersonPresent,
+            reviewsElsewhere: ChatExecutionContext.reviewsElsewhere
+                || ChatExecutionContext.hasInteractiveToolReviewer
+        ) {
+            HarnessBridgeCall.beginAttendedTurn(chatId: chatId, runId: runId)
+        }
+        defer { HarnessBridgeCall.endAttendedTurn(chatId: chatId, runId: runId) }
+
         let streamStart = Date()
         let processor = StreamingDeltaProcessor(turn: turn) { [weak self] in
             self?.rebuildVisibleBlocks()
@@ -63,6 +75,7 @@ extension ChatSession {
         var lastNotice: String?
         var openDialogs: [String: ClarifyPromptState] = [:]
         var textFollowsTool = false
+        var sawContextUsage = false
 
         func noteOutput(_ text: String) {
             let now = Date()
@@ -138,6 +151,10 @@ extension ChatSession {
                     rebuildVisibleBlocks()
                 case .notice(let text, _):
                     appendNotice(text)
+                case .fastModeUnavailable:
+                    if ClaudeCodeFastModeStore.shared.turnOffForMissingCredits(chatId: chatId) {
+                        appendNotice(ClaudeCodeFastMode.creditsUnavailableNotice())
+                    }
                 case .dialog(let request):
                     if let state = presentHarnessDialog(request, session: session) {
                         openDialogs[request.id] = state
@@ -146,6 +163,10 @@ extension ChatSession {
                     if outputTokens > 0 { turn.generationTokenCount = outputTokens }
                     if tokensPerSecond.isFinite, tokensPerSecond > 0 { authoritativeRate = tokensPerSecond }
                     if let stopReason { turn.terminalStopReason = stopReason }
+                case .contextUsage(let usage):
+                    // Live in memory while the turn runs; written once below.
+                    sawContextUsage = true
+                    HarnessContextUsageStore.shared.update(chatId: chatId, reading: usage, persist: false)
                 case .turnCompleted, .turnFailed:
                     // The session ends the stream for these.
                     break
@@ -158,6 +179,8 @@ extension ChatSession {
                 failHarnessTurn(error, on: turn)
             }
         }
+
+        if sawContextUsage { HarnessContextUsageStore.shared.flush() }
 
         // Nothing waits for an Osaurus tool call once the turn is over
         // (Stop, a failure, or a harness that exited mid-call).
@@ -207,6 +230,7 @@ extension ChatSession {
             turn.content += "\n\n" + message
         }
         lastStreamError = message
+        lastStreamFailureKind = .harnessError
         rebuildVisibleBlocks()
     }
 
@@ -258,6 +282,55 @@ extension ChatSession {
         )
         promptQueue.enqueue(.clarify(state))
         return state
+    }
+
+    /// The composer chip's click: the same path as typing `/fast off`.
+    func turnOffClaudeCodeFastMode() {
+        _ = handleClaudeCodeFastModeCommand(ClaudeCodeFastMode.chipOffCommandText)
+    }
+
+    /// Run `/fast`, `/fast on` or `/fast off` typed in a Claude Code harness
+    /// chat: no model turn, just the stored setting, transcript notices, and
+    /// an idle process stopped so the next send relaunches with it. Returns
+    /// false (and changes nothing) for any other text or chat.
+    func handleClaudeCodeFastModeCommand(_ text: String, attachments: [Attachment] = []) -> Bool {
+        guard attachments.isEmpty, hostDeviceElsewhere == nil,
+            let command = ClaudeCodeFastMode.command(for: text, harness: harnessSelection)
+        else { return false }
+        if sessionId == nil {
+            sessionId = UUID()
+            createdAt = Date()
+            isDirty = true
+        }
+        guard let chatId = sessionId else { return false }
+
+        let history = ClaudeCodeFastMode.HistorySize(
+            messages: turns.filter { $0.role == .user || $0.role == .assistant }.count,
+            approximateTokens: ContextBudgetManager.estimateTokens(for: turns)
+        )
+        let change = ClaudeCodeFastModeStore.shared.apply(command, chatId: chatId)
+        let notices = ClaudeCodeFastMode.notices(
+            enabled: change.enabled,
+            changed: change.changed,
+            firstEnable: change.firstEnable,
+            history: history
+        )
+        // The re-billing warning, when there is one, is the first row.
+        let leadsWithWarning = change.enabled && change.changed && !history.isEmpty
+        // Distinct times keep the rows in order once placed by time.
+        let now = Date()
+        for (offset, notice) in notices.enumerated() {
+            ConversationEventLog.shared.record(
+                sessionId: chatId,
+                text: notice,
+                icon: offset == 0 && leadsWithWarning ? "exclamationmark.triangle" : "bolt",
+                at: now.addingTimeInterval(Double(offset) * 0.001)
+            )
+        }
+        if change.changed {
+            Task { await HarnessSessionManager.shared.endProcessIfIdle(chatId: chatId) }
+        }
+        return true
     }
 
     /// Shut down this chat's harness process (it resumes on the next send

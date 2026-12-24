@@ -31,12 +31,12 @@ The mental model: agents are *who* you talk to; a project is *what* you're worki
 
 ## Getting Started
 
-1. Settings… (⌘,) → **Projects** (in the Context group) → **New Project**. Settings is the only place projects are created, edited, and deleted.
+1. Create a project from the chat sidebar: the **+** on its **Projects** header (or the **New Project…** row while there are none) opens a name field; Return creates it, Esc cancels. You can also right-click a chat → **Move to Project** → **New Project…**, which creates the project and moves that chat into it. Settings… (⌘,) → **Projects** (in the Context group) → **New Project** works too. Settings is where projects are edited and deleted.
 2. On the project page, set **Instructions**, grant **Knowledge** collections, optionally pick a **Default Agent**, and optionally choose a **Working Folder**
-3. In the chat sidebar, the project has its own group below Agents. Click the group's **+** (**New Chat**, also in its right-click menu) — the chat is a member of the project and starts on the project's Default Agent (or the window's agent when none is set). The group's gear opens the project in Settings.
+3. In the chat sidebar, the project has its own group, above Agents (right after Pinned). Click the group's **+** (**New Chat**, also in its right-click menu); the chat is a member of the project and starts on the project's Default Agent (or the window's agent when none is set). The group's gear opens the project in Settings.
 4. Chat with any agent. Instructions and knowledge apply automatically, and everything the chats learn accumulates in the project's shared memory
 
-Existing chats can be moved in from the sidebar (right-click → **Move to Project**).
+Existing chats can be moved in from the sidebar (right-click → **Move to Project**, which also lists **New Project…**).
 
 ---
 
@@ -63,6 +63,7 @@ A chat belongs to a project via `ChatSessionData.projectId` (chat-history schema
 
 - **Set/clear:** `ChatSessionsManager.setProject(id:projectId:)` persists the column and posts `.chatSessionProjectDidChange` so any open window holding a live `ChatSession` updates its copy — otherwise the next compose would inject the wrong project's context.
 - **New Chat in the project's sidebar group** stamps `session.projectId` before the first turn.
+- **From a chat:** `chat_create` (`project`) and `chat_set_project` use the same stamp and `setProject`; see [Chat Relay](CHAT_RELAY.md#projects).
 - **Switching agents** preserves `projectId` (a fresh chat started by an agent switch stays in the project).
 - **Delete:** `ChatSessionsManager.deleteProject(id:)` detaches every member session, removes the record, and purges the project's memory namespace.
 

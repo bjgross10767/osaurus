@@ -335,6 +335,10 @@ struct SettingsSearchSelfFindProbe {
             ("always allow", "tools.autoAllowAll"),
             ("approve tools", "tools.autoAllowAll"),
             ("Auto-Allow All Tool Calls", "tools.autoAllowAll"),
+            ("Run Hooks", "tools.hooks"),
+            ("hooks", "tools.hooks"),
+            ("claude code hooks", "tools.hooks"),
+            ("Hooks File", "tools.hooks.file"),
             ("smooth streaming", "settings.chat.smoothStreaming"),
             ("clipboard monitoring", "settings.chat.clipboard"),
             ("keep mac awake", "settings.chat.keepAwakeForAgentRuns"),
@@ -349,6 +353,7 @@ struct SettingsSearchSelfFindProbe {
             ("Shared Agent Conversations", "settings.notifications.sharedConversations"),
             ("Agent Notifications", "settings.notifications.agentNotices"),
             ("Desktop Notifications Only in the Background", "settings.notifications.desktopWhenInactive"),
+            ("Notify When a Chat Fails or Needs You", "settings.notifications.chatStatus"),
             // General: the one external-models switch + Advanced subsections.
             ("Use Models Already on This Mac", "storage.externalModels"),
             ("lm studio", "storage.externalModels"),

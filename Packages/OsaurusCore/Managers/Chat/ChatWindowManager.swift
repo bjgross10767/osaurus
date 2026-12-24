@@ -1376,6 +1376,58 @@ public final class ChatWindowManager: NSObject, ObservableObject {
         state.onTabLayoutChanged = { [weak self] in
             self?.scheduleTabLayoutPersist()
         }
+        observeViewedChat(of: state)
+    }
+
+    // MARK: - Viewed Chat
+
+    /// Per window: active tab, the chat loaded in it, and Chat vs Home.
+    private var viewedChatSubscriptions: [UUID: AnyCancellable] = [:]
+    private var viewedChatObservers: [NSObjectProtocol] = []
+
+    /// The chat the user is looking at: the active tab of the key chat
+    /// window, showing Chat, while Osaurus is frontmost. Opening or
+    /// focusing it clears its "failed, needs your attention" mark.
+    func viewedChatSessionId() -> UUID? {
+        guard NSApp.isActive else { return nil }
+        for (id, state) in windowStates where nsWindows[id]?.isKeyWindow == true {
+            return state.mainSurface == .chat ? state.session.sessionId : nil
+        }
+        return nil
+    }
+
+    private func refreshViewedChat() {
+        SessionActivityMonitor.shared.noteViewing(viewedChatSessionId())
+    }
+
+    /// `@Published` emits before the value lands, so the read is deferred
+    /// one main-queue hop; the work is a dictionary lookup.
+    private func scheduleViewedChatRefresh() {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.refreshViewedChat() }
+        }
+    }
+
+    private func observeViewedChat(of state: ChatWindowState) {
+        if viewedChatObservers.isEmpty {
+            let names: [Notification.Name] = [
+                NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+            ]
+            viewedChatObservers = names.map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.scheduleViewedChatRefresh() }
+                }
+            }
+        }
+        viewedChatSubscriptions[state.windowId] = Publishers.CombineLatest3(
+            state.$activeTabId.removeDuplicates(),
+            state.$session.map { $0.$sessionId }.switchToLatest().removeDuplicates(),
+            state.$mainSurface.removeDuplicates()
+        )
+        .sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleViewedChatRefresh() }
+        }
     }
 
     private func scheduleTabLayoutPersist() {
@@ -1889,6 +1941,7 @@ public final class ChatWindowManager: NSObject, ObservableObject {
         // and its @State storage are released even if the panel lingers briefly.
         nsWindows[id]?.contentViewController = nil
         floorSubscriptions.removeValue(forKey: id)
+        viewedChatSubscriptions.removeValue(forKey: id)
         nsWindows.removeValue(forKey: id)
         windows.removeValue(forKey: id)
 

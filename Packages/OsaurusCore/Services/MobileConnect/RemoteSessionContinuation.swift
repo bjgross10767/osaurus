@@ -22,18 +22,38 @@ enum RemoteSessionContinuation {
     /// The stored conversation as model messages, oldest first. Turns the
     /// Mac excluded from context (compacted away) are skipped, as are
     /// system turns — the run endpoint composes its own system prompt.
-    static func history(for sessionId: UUID) async -> [ChatMessage] {
+    /// Stored documents go back in as text; stored pictures only when the
+    /// run's model reads them (`supportsImages`), as in the Mac's own chat.
+    static func history(for sessionId: UUID, supportsImages: Bool = false) async -> [ChatMessage] {
         guard let session = await ChatSessionStore.loadAsync(id: sessionId) else { return [] }
-        return session.turns.compactMap(message(from:))
+        let turns = session.turns
+        // Off the main actor: large files are read back from the blob store.
+        return await Task.detached(priority: .userInitiated) {
+            turns.compactMap { message(from: $0, supportsImages: supportsImages) }
+        }.value
     }
 
     nonisolated static func message(from turn: ChatTurnData) -> ChatMessage? {
+        message(from: turn, supportsImages: false)
+    }
+
+    nonisolated static func message(from turn: ChatTurnData, supportsImages: Bool) -> ChatMessage? {
         guard !turn.modelContextExcluded, turn.role != .system else { return nil }
         let hasContent = !turn.content.isEmpty
         let hasCalls = !(turn.toolCalls?.isEmpty ?? true)
         let hasReasoning = !turn.thinking.isEmpty || turn.reasoningItemId != nil || turn.reasoningEncrypted != nil
         let hasNativeState = !turn.responsesOutputItems.isEmpty || !turn.anthropicThinkingBlocks.isEmpty
-        guard hasContent || hasCalls || hasReasoning || hasNativeState else { return nil }
+        // A message may be only a picture or a file. Skipping it would leave
+        // the reply that follows answering nothing.
+        let hasFiles = turn.role == .user && (turn.attachments.hasImages || turn.attachments.hasDocuments)
+        guard hasContent || hasCalls || hasReasoning || hasNativeState || hasFiles else { return nil }
+        if hasFiles {
+            let text = ChatSession.buildUserMessageText(content: turn.content, attachments: turn.attachments)
+            let images = supportsImages ? turn.attachments.loadImages() : []
+            // A message with pictures is sent without the injected blocks.
+            guard images.isEmpty else { return ChatMessage(role: "user", text: text, imageData: images) }
+            return ChatMessage(role: "user", content: (turn.injectedContextPrefix ?? "") + text)
+        }
         // The blocks the turn was sent with go back in front, so the model
         // reads the same bytes again and a local model's cache still matches.
         return ChatMessage(
@@ -236,6 +256,15 @@ enum RemoteSessionContinuation {
 
     static func isPhoneReplying(_ sessionId: UUID) -> Bool { phoneRuns[sessionId] != nil }
 
+    /// A dispatch is answering in this chat (the phone's message sent
+    /// through `/agents/{id}/dispatch`, a schedule, a sync host run). A
+    /// `/run` continuing it now would load the transcript without that
+    /// reply and append its own turns into the middle of it, so the run
+    /// refuses instead (`append` waits only for a Mac window's reply).
+    static func isDispatchReplying(_ sessionId: UUID, manager: BackgroundTaskManager = .shared) -> Bool {
+        manager.backgroundTasks[sessionId]?.status.isActive == true
+    }
+
     static func beginPhoneRun(_ sessionId: UUID) {
         phoneRuns[sessionId, default: 0] += 1
         // "Running…" on the chat in History, as for a reply the Mac makes.
@@ -252,6 +281,7 @@ enum RemoteSessionContinuation {
         phoneRuns.removeValue(forKey: sessionId)
         SessionActivityMonitor.shared.reportSession(sessionId, status: nil)
         ChatWindowManager.shared.session(forSessionId: sessionId)?.sendHeldForPhone()
+        HostTurnDelivery.nudge()
     }
 
     /// Image prompts starting a phone chat, by chat id, with the agent to

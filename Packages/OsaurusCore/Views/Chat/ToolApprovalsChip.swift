@@ -86,6 +86,9 @@ struct ToolApprovalsChipPopover: View {
             return L("\(agentName) is set to Never Ask, so tool calls run without an approval card.")
         case .globalAutoAllow, .agentToolPolicy:
             return L("Auto-Allow All Tool Calls is on, so tool calls run without an approval card.")
+        case .hookAllow:
+            // Per call only: the chip follows settings, never a hook.
+            return reason.displayDetail
         }
     }
 

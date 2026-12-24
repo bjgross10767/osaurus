@@ -58,6 +58,9 @@ public struct NotificationPreferences: Codable, Equatable, Sendable {
     /// Desktop notifications only when the app isn't frontmost (in-app
     /// cards already show what's needed).
     public var desktopOnlyWhenInactive: Bool
+    /// A macOS notification when a chat the user isn't looking at fails or
+    /// needs their input (`ChatStatusNotifier`). On by default.
+    public var chatStatusDesktop: Bool
 
     public static let `default` = NotificationPreferences(
         routes: [
@@ -67,12 +70,18 @@ public struct NotificationPreferences: Codable, Equatable, Sendable {
             .sharedConversations: [.inApp, .desktop, .phone],
             .agentNotices: [.inApp, .desktop, .phone, .push],
         ],
-        desktopOnlyWhenInactive: true
+        desktopOnlyWhenInactive: true,
+        chatStatusDesktop: true
     )
 
-    public init(routes: [NotificationCategory: Set<NotificationChannelID>], desktopOnlyWhenInactive: Bool) {
+    public init(
+        routes: [NotificationCategory: Set<NotificationChannelID>],
+        desktopOnlyWhenInactive: Bool,
+        chatStatusDesktop: Bool = true
+    ) {
         self.routes = routes
         self.desktopOnlyWhenInactive = desktopOnlyWhenInactive
+        self.chatStatusDesktop = chatStatusDesktop
     }
 
     public func allows(_ kind: AttentionKind, on channel: NotificationChannelID) -> Bool {
@@ -91,7 +100,7 @@ public struct NotificationPreferences: Codable, Equatable, Sendable {
         routes[category] = set
     }
 
-    private enum CodingKeys: String, CodingKey { case routes, desktopOnlyWhenInactive }
+    private enum CodingKeys: String, CodingKey { case routes, desktopOnlyWhenInactive, chatStatusDesktop }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -103,6 +112,7 @@ public struct NotificationPreferences: Codable, Equatable, Sendable {
         }
         self.routes = routes
         desktopOnlyWhenInactive = try c.decodeIfPresent(Bool.self, forKey: .desktopOnlyWhenInactive) ?? true
+        chatStatusDesktop = try c.decodeIfPresent(Bool.self, forKey: .chatStatusDesktop) ?? true
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -111,6 +121,7 @@ public struct NotificationPreferences: Codable, Equatable, Sendable {
         for (category, channels) in routes { raw[category.rawValue] = channels.map(\.rawValue).sorted() }
         try c.encode(raw, forKey: .routes)
         try c.encode(desktopOnlyWhenInactive, forKey: .desktopOnlyWhenInactive)
+        try c.encode(chatStatusDesktop, forKey: .chatStatusDesktop)
     }
 }
 

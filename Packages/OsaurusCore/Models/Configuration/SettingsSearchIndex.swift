@@ -1440,6 +1440,30 @@ public enum SettingsSearchIndex {
             disambiguation:
                 "Global switch for every agent: tools set to Ask run without an approval card. Tools set to Deny, sends and deletes, MCP tools their server marks destructive, configuration changes, delegation, image and video costs, Computer or Browser Use, and teammates on a shared agent still ask. To turn approvals off or keep them on for one custom agent instead, use Tool Approvals on that agent's Tools tab, which can override this switch either way."
         ),
+            // User hooks (docs/HOOKS.md): shell commands from hooks.json that run
+            // before and after tool calls, on prompt submit and at turn end.
+            .init(
+                id: "tools.hooks",
+                tab: .tools,
+                section: "All Tools",
+                title: "Run Hooks",
+                keywords: [
+                    "hooks", "hook", "claude code hooks", "pretooluse", "posttooluse", "userpromptsubmit",
+                    "stop hook", "sessionstart", "lifecycle", "shell command", "hooks.json",
+                ],
+                subTab: "All",
+                disambiguation:
+                    "Off by default. Runs the commands in ~/.osaurus/config/hooks.json for in-app chats and harness chats' Osaurus tools; HTTP API, plugin, channel, automation and remote runs fire a hook only when its entry lists that surface. Not Automations, which start runs instead of checking them. The file is edited by hand; agents and osaurus_config cannot change it."
+            ),
+            .init(
+                id: "tools.hooks.file",
+                tab: .tools,
+                section: "All Tools",
+                title: "Hooks File",
+                keywords: ["hooks.json", "hook config", "hook warnings", "broken hooks"],
+                subTab: "All",
+                disambiguation: "Shows where hooks.json lives, how many hooks loaded, and every entry Osaurus skipped."
+            ),
         .init(
             id: "settings.chat.spellCheck",
             tab: .chat,
@@ -1694,6 +1718,22 @@ public enum SettingsSearchIndex {
             ],
             disambiguation: "General → Notifications. On (default), macOS notifications for requests that have a card in the chat are skipped while Osaurus is frontmost; the card and the toast (Show Notifications) show it. Off, Desktop notifications post even while you're in the app."
         ),
+            .init(
+                id: "settings.notifications.chatStatus",
+                tab: .settings,
+                section: "Notifications",
+                title: "Notify When a Chat Fails or Needs You",
+                keywords: [
+                    "chat failed", "failed chat", "red x", "needs your input", "chat notification",
+                    "notify when chat fails", "background chat", "error notification",
+                ],
+                disambiguation:
+                    "General → Notifications. On (default), a macOS notification when a chat you aren't looking "
+                    + "at fails (the red X on its row and tab) or starts waiting on you (the question mark), once "
+                    + "per change; clicking it opens the chat. Nothing for an ordinary finished turn, and nothing "
+                    + "while that chat is the visible tab of the frontmost window. A question that already reached "
+                    + "the desktop through Questions from Agents or Approvals is not notified twice."
+            ),
         .init(
             id: "settings.legal",
             tab: .settings,
@@ -4007,7 +4047,7 @@ public enum SettingsSearchIndex {
             title: "Projects",
             keywords: ["project", "group chats", "project settings", "manage projects"],
             disambiguation:
-                "Settings → Projects groups chats around shared instructions, knowledge, memory and a working folder; they appear in the chat sidebar below Agents. Not Workspaces (sharing with teammates)."
+                "Settings → Projects groups chats around shared instructions, knowledge, memory and a working folder; they appear at the top of the chat sidebar, above Agents; the sidebar can also create them. Not Workspaces (sharing with teammates)."
         ),
         .init(
             id: "projects.new",

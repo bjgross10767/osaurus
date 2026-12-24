@@ -266,6 +266,50 @@ struct ChatSessionSidebarFilterTests {
         #expect(ChatSessionSidebar.navigatorVisibleChats(chats, cap: 20, activeIds: [ids[7]]).map(\.id) == ids)
     }
 
+    @Test("An agent row shows a status only for chats that are out of sight")
+    func agentRowStatusSkipsChatsOnScreen() {
+        let pinned = UUID(), hidden = UUID(), idle = UUID()
+        let marks: [UUID: SessionActivityMonitor.Status] = [pinned: .waitingForInput, hidden: .working]
+        func status(_ onScreen: Set<UUID>) -> SessionActivityMonitor.Status? {
+            ChatSessionSidebar.agentRowStatus(chatIds: [pinned, hidden, idle], onScreen: onScreen, indicators: marks)
+        }
+        #expect(status([]) == .waitingForInput)
+        #expect(status([pinned]) == .working)
+        #expect(status([pinned, hidden]) == nil)
+    }
+
+    @Test("Show all lists every chat; off keeps the cap and pins live chats past it")
+    func agentVisibleChatsShowAll() {
+        let chats = Array(repeating: 0, count: 12).map { _ in Chat() }
+        let ids = chats.map(\.id)
+        let capped = Array(ids.prefix(ChatSessionSidebar.chatsPerAgent))
+        func visible(_ showAll: Bool, _ live: Set<UUID> = []) -> [UUID] {
+            ChatSessionSidebar.agentVisibleChats(chats, showAll: showAll, activeIds: live).map(\.id)
+        }
+
+        #expect(visible(false) == capped)
+        #expect(visible(false, [ids[9]]) == capped + [ids[9]])
+        #expect(visible(true) == ids)
+        #expect(visible(true, [ids[9]]) == ids)
+        #expect(ChatSessionSidebar.agentVisibleChats([Chat](), showAll: true, activeIds: []).isEmpty)
+    }
+
+    @Test("agent expansion and show-all state survive a round trip through storage")
+    func agentExpansionStorageRoundTrip() {
+        let a = UUID(), b = UUID(), c = UUID()
+        let expansion = [a: true, b: false]
+        let text = ChatSessionSidebar.encodeAgentExpansion(expansion)
+        #expect(ChatSessionSidebar.decodeAgentExpansion(text) == expansion)
+        #expect(text == ChatSessionSidebar.encodeAgentExpansion(expansion))
+        #expect(ChatSessionSidebar.decodeAgentExpansion("") == [:])
+        #expect(ChatSessionSidebar.decodeAgentExpansion("junk,\(a.uuidString):2,\(b.uuidString):1") == [b: true])
+
+        let ids: Set<UUID> = [a, c]
+        #expect(ChatSessionSidebar.decodeIdSet(ChatSessionSidebar.encodeIdSet(ids)) == ids)
+        #expect(ChatSessionSidebar.decodeIdSet("") == [])
+        #expect(ChatSessionSidebar.decodeIdSet("nope,\(b.uuidString)") == [b])
+    }
+
     @Test("the Shift-click order is the rows as reported top to bottom, each once")
     func visibleChatOrderKeepsFirstReport() {
         let a = UUID(), b = UUID(), c = UUID()

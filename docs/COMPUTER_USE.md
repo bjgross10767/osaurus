@@ -74,6 +74,21 @@ gate allows the action, and whether the action actually landed.
   surface that wants Computer Use must bind the custom agent id (the chat turn,
   `AgentDelegationDispatcher`, `AgentToolLoop`, and the Claude Code bridge
   grant do; a bare `/v1` tool execution with no agent binding is refused).
+- **Harness agents.** An agent on an external harness (Claude Code, Pi) reaches
+  `computer_use` over the `/mcp/call` bridge. `HarnessComputerUse` lists and
+  admits it only when `authorizationRefusal` passes and a Computer Use model is
+  configured: the agent's own override, else Model Defaults → Computer Use
+  Model. `ComputerUseKind.fallbackModel` returns nil for a harness agent, so
+  the third step (the chat model) never applies and a missing model fails
+  closed with a message naming both settings. A call runs only while the
+  token's chat has a turn a person started in its window
+  (`HarnessBridgeCall.beginAttendedTurn`) and is still open, never for an
+  automation, channel, API, paired-device, or delegated turn; it then runs as
+  the chat's own call (not an external surface), so the confirm overlay, the
+  take-over prompt and the live feed (keyed by the harness's tool-use id) reach
+  that window. As a second check, `resolveModel` refuses a harness agent's run
+  on an external surface. Browser Use stays refused for harness agents. See
+  [HARNESS_RUNTIMES.md](HARNESS_RUNTIMES.md).
 - **Readiness.** The agent editor's Computer Use card reports
   `systemPermissionMissing` (Unavailable) when Accessibility is not granted, so
   "Active" is only shown when the first call could actually start.

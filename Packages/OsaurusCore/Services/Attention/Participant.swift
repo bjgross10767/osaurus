@@ -253,9 +253,7 @@ public enum ParticipantFormatter {
     /// - `@username via Slack` (channel sender)
     public static func short(_ p: Participant, viewerIsOwner: Bool = true) -> String {
         switch p.kind {
-        case .owner where viewerIsOwner:
-            return p.atHandle.map { L("You (\($0))") } ?? L("You")
-        case .ownerDevice where viewerIsOwner:
+        case .owner where viewerIsOwner, .ownerDevice where viewerIsOwner:
             let you = p.atHandle.map { L("You (\($0))") } ?? L("You")
             return p.deviceLabel.map { "\(you) · \($0)" } ?? you
         case .agent, .remoteAgent:

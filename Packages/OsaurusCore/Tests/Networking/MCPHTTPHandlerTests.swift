@@ -357,6 +357,56 @@ struct MCPHTTPHandlerTests {
         #expect(loose.contains("no chat to attach a workflow draft"), "\(loose)")
     }
 
+    /// Any agent's harness bound to a chat lists `clarify` (with the
+    /// ask-the-person description) whether or not a person can answer now,
+    /// since Claude Code reads its tool list once per process; a call when
+    /// nobody can answer is refused.
+    @Test func agent_grant_lists_clarify_and_refuses_the_call_when_no_person_can_answer() async throws {
+        let chatId = UUID()
+        let grant = HarnessGrantStore.shared.mint(
+            agentId: UUID(),
+            chatId: chatId,
+            allowsConfigWrites: false,
+            allowedToolNames: ["clarify"]
+        )
+        let previous = HarnessBridgeCall.personCanAnswer
+        defer {
+            HarnessGrantStore.shared.revoke(grant)
+            HarnessBridgeCall.personCanAnswer = previous
+        }
+        let server = try await startTestServer()
+        defer { Task { await server.shutdown() } }
+
+        func listed() async throws -> [[String: Any]] {
+            var list = URLRequest(url: URL(string: "http://\(server.host):\(server.port)/mcp/tools")!)
+            list.setValue(grant, forHTTPHeaderField: HarnessGrantStore.headerName)
+            let (data, _) = try await URLSession.shared.data(for: list)
+            return try #require(
+                (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["tools"] as? [[String: Any]]
+            )
+        }
+
+        HarnessBridgeCall.personCanAnswer = { $0 == chatId }
+        let attended = try await listed()
+        let clarify = try #require(attended.first { $0["name"] as? String == "clarify" })
+        #expect(clarify["description"] as? String == HarnessClarifyBridge.agentToolDescription)
+
+        HarnessBridgeCall.personCanAnswer = { _ in false }
+        let unattended = try await listed()
+        #expect(unattended.contains { $0["name"] as? String == "clarify" })
+        var call = URLRequest(url: URL(string: "http://\(server.host):\(server.port)/mcp/call")!)
+        call.httpMethod = "POST"
+        call.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        call.setValue(grant, forHTTPHeaderField: HarnessGrantStore.headerName)
+        call.httpBody = try JSONSerialization.data(withJSONObject: [
+            "name": "clarify", "arguments": ["question": "Which folder?"],
+        ])
+        let (data, _) = try await URLSession.shared.data(for: call)
+        let body = String(decoding: data, as: UTF8.self)
+        #expect(body.contains(#""isError":true"#), "\(body)")
+        #expect(body.contains("No one is here to answer"), "\(body)")
+    }
+
     @Test func harness_token_is_confined_to_inference_and_mcp_routes() async throws {
         let grant = HarnessGrantStore.shared.mint(agentId: UUID(), allowsConfigWrites: false)
         defer { HarnessGrantStore.shared.revoke(grant) }

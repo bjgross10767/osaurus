@@ -214,6 +214,10 @@ public final class ExecutionContext: ObservableObject {
         self.pendingReattachSession = liveSession == nil ? existing : nil
     }
 
+    /// The run continues a chat with the person's own next message: its
+    /// folder stays the chat's (see `activateFolderContextIfNeeded`).
+    var keepsSessionFolder = false
+
     /// Set when this context was built via `init(reattaching:)`. Lets
     /// `prepare()` re-apply the persisted model once picker items load.
     private var pendingReattachSession: ChatSessionData?
@@ -235,6 +239,9 @@ public final class ExecutionContext: ObservableObject {
     }
 
     // MARK: - Execution
+
+    /// Answered when the run's host turn is in the chat, or can't be.
+    var hostTurn: HostTurnTicket?
 
     /// Load picker items. Call before `start(prompt:)`.
     public func prepare() async {
@@ -269,7 +276,12 @@ public final class ExecutionContext: ObservableObject {
 
     /// Begin execution with the given prompt.
     @discardableResult
-    public func start(prompt: String, taskIntent: ChatTaskIntent? = nil, generationOverrides: ChatTurnOverrides? = nil) async -> String? {
+    public func start(
+        prompt: String,
+        taskIntent: ChatTaskIntent? = nil,
+        generationOverrides: ChatTurnOverrides? = nil,
+        attachments: [Attachment] = []
+    ) async -> String? {
         do { try generationOverrides?.validate(forWorkspaceAgent: workspaceTarget != nil) }
         catch {
             let message = error.localizedDescription
@@ -285,11 +297,42 @@ public final class ExecutionContext: ObservableObject {
             // of files. The run still executes (the result must reach the
             // watcher log/UI), but the model is told the truth up front so it
             // reports the real problem instead of inventing one.
-            chatSession.send(folderFailure + "\n\n" + prompt, taskIntent: taskIntent, turnOverrides: generationOverrides)
+            if let hostTurn { return await startHostTurn(hostTurn, text: folderFailure + "\n\n" + prompt) }
+            chatSession.send(
+                folderFailure + "\n\n" + prompt,
+                attachments: attachments,
+                taskIntent: taskIntent,
+                turnOverrides: generationOverrides
+            )
             return nil
         }
-        chatSession.send(prompt, taskIntent: taskIntent, turnOverrides: generationOverrides)
+        if let hostTurn { return await startHostTurn(hostTurn, text: prompt) }
+        chatSession.send(
+            prompt,
+            attachments: attachments,
+            taskIntent: taskIntent,
+            turnOverrides: generationOverrides
+        )
         return nil
+    }
+
+    /// Puts a host turn into the chat, or without a turn id continues the
+    /// chat as it stands. Returns why nothing started, so the task ends
+    /// instead of waiting for a stream that never comes.
+    private func startHostTurn(_ ticket: HostTurnTicket, text: String) async -> String? {
+        let taken: Bool
+        if let turnId = ticket.turnId {
+            switch chatSession.takeHostTurn(text, turnId: turnId) {
+            case .taken: taken = true
+            case .settling: taken = await chatSession.hostTurnSettled(turnId)
+            case .refused: taken = false
+            }
+        } else {
+            chatSession.send(text, taskIntent: .hostContinuation)
+            taken = chatSession.hasRunUnderWay
+        }
+        ticket.settle(taken)
+        return taken ? nil : "The chat could not take the message yet."
     }
 
     /// Resolve the stored bookmark onto THIS context's session folder state
@@ -310,6 +353,13 @@ public final class ExecutionContext: ObservableObject {
     /// restored onto THIS session, `folderContextFromDispatchBookmark` set —
     /// is unit-testable without starting inference.
     func activateFolderContextIfNeeded() async -> String? {
+        // The person's next message in one of their chats
+        // (`DispatchSessionContinuation`): the chat keeps the folder it has,
+        // live in its Mac window or as stored, exactly as if typed at the
+        // Mac. Nothing here may clear or replace it, nor mark it as a
+        // dispatch folder (which would lift the sandbox rule for an
+        // interactive pick).
+        if keepsSessionFolder { return nil }
         // A dispatch may carry a picker bookmark (GUI-created Watcher) OR a
         // plain path (orchestrator-created Watcher, whose config tool stores
         // no bookmark). Either must reach the run — a path-only dispatch used

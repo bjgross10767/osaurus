@@ -15,7 +15,10 @@
 >
 > - The owner HTTP routes other clients use stay: agent runs and dispatch, `/runs/*`,
 >   `/tasks/*`, `/approvals`, `/memory/*`, `/models`, `/credits/balance`. On this Mac they
->   need an access key like any other caller beyond inference.
+>   need an access key like any other caller beyond inference. `GET /approvals` and
+>   `POST /approvals/{id}` (§16.1, §16.2) answer the owner's all-agents key again, for every
+>   card on the Mac's panel; `GET /agents/{id}/tools` (§14.4) and `GET /agents/{id}/avatar`
+>   (§13) answer it too, with the rows and bytes Sync sends. See `docs/OpenAI_API_GUIDE.md`.
 > - The run event stream (§6) still answers as on upstream `main` `eb0e968c3`
 >   (`PhoneLegacySSEParityTests`).
 
@@ -1139,7 +1142,9 @@ applies and nothing is sent to the model. Fields without a value (`icon`,
 
 `PUT {"model":"<id>","option":"<option id or thinking>","value":"high" | true | null}`
 stores one choice (`null` resets it) and answers with the same body as
-`POST`. `404 unknown_option`, `400 invalid_value`.
+`POST`. `404 unknown_option`, `400 invalid_value`, and `404 model_not_found`
+for an id that is not a 12.1 row. A `PUT` from another machine needs the
+Secure Channel, as do `PUT /models/favorites` and every owner write.
 
 A local bundle with a native MTP head also gets a last `nativeMTPDepth`
 option (`off` / `auto`, meaning Off (AR) / On (Adaptive)). Default resolution is bundle-aware: a usable Flash-Next native head enables Adaptive; a compatible bundled Qwen27B DFlash2 drafter enables DFlash2. Explicit Off takes precedence. Capability discovery must not require loading weights.
@@ -1150,7 +1155,9 @@ per-model choice; setting it writes that setting, `null` meaning `off`.
 
 `{"key":"<favorite_key from 12.1>","favorite":true}` adds the model to the
 Mac's favourites (`false` removes it), as the heart on a picker row does, and
-answers with the whole list: `{"favorites":["…"]}`.
+answers with the whole list: `{"favorites":["…"]}`. A key no picker row shows
+is `400 unknown_favorite_key`, though a stored one may still be removed; a
+key over 512 characters is `400 invalid_request`.
 
 ### 12.5 Image models
 
@@ -1472,6 +1479,71 @@ nothing twice. An existing chat is never replaced.
 - An older phone chat (a hosted row the Mac shows read-only) becomes an
   ordinary chat the first time the phone continues it, unless a Mac tab
   or window holds it then; the next run tries again.
+- A run that names a chat refuses up front, with the dispatch route's codes
+  below: `400 invalid_request` (not a UUID) before the stream opens;
+  `session_not_found` (unless the paired phone's `osaurus_create_session`
+  starts it), `session_agent_mismatch`, and `session_busy` while a dispatch is
+  replying in it, as an in-band error event whose `code` is that value and
+  whose message starts with it. Retry a busy chat when that reply ends.
+  A caller that isn't the owner has its `osaurus_session_id` ignored, as
+  before: no refusal and no chat.
+
+**Continuing a chat through `POST /agents/{id}/dispatch`.** A coder agent
+(a Claude Code harness chat) refuses `/run`, so its chats are continued
+through the dispatch route instead. The body takes an optional
+`"osaurus_session_id": "<session uuid>"` beside `prompt`:
+
+```json
+{ "prompt": "status", "osaurus_session_id": "0913c076-5b55-4f9a-b19e-37e9d3743e15" }
+```
+
+The prompt becomes that chat's next user turn, an ordinary one as if typed
+at the Mac, and the chat's agent answers it in the chat (in its open Mac
+window when there is one). The response is the usual
+`202 {"id", "status": "running", "poll_url", "osaurus_session_id"}`, and `id` (repeated as
+`osaurus_session_id`) is the chat's own id,
+so `GET /v1/tasks/{id}` follows the reply and a client that compares it to
+the chat it sent into reloads that same chat. `title`, `session_id` and
+`external_session_key` are ignored when `osaurus_session_id` is present.
+
+Unlike `/run`, a chat that can't take the message is refused, never run
+statelessly or as a new chat:
+
+| Status | `error` | When |
+|---|---|---|
+| 403 | `owner_only` | The caller isn't this Mac's owner (loopback or a master key, the same rule as `/run`). |
+| 403 | `built_in_agent_not_exposable` | `{id}` is a built-in agent (the Default agent, the Architect, ...), which no dispatch reaches. |
+| 400 | `invalid_request` | `osaurus_session_id` isn't a UUID string, or the prompt is a command the chat handles on the Mac instead of sending (`/fast`, `/fast on`, `/fast off` in a Claude Code chat). |
+| 404 | `session_not_found` | No chat has that id, or it is a workspace chat served for a teammate. |
+| 409 | `session_agent_mismatch` | The chat belongs to a different agent than `{id}`. |
+| 409 | `session_busy` | A reply is running in that chat (on the Mac, from the phone, or a dispatch), the local model is answering another chat, or the chat is running first-run setup. Retry when it ends. |
+| 409 | `session_hosted_elsewhere` | Another of the owner's Macs runs that chat's agent (a synced chat hosted there). Send the message to that Mac. |
+| 500 | `dispatch_failed` | The Mac accepted the chat but could not start the reply for another reason. |
+
+Each body also has a `message`. A chat that changes between the check and
+the reply's start (a Mac reply begins first) fails the task with that same
+reason, read from `GET /v1/tasks/{id}`, rather than leaving it running. The
+chat keeps its own working folder, the one its Mac window shows; the
+agent's working folder is not applied to it. No Mac notification is shown
+while the chat is open in a Mac window. Absent or `null`, the field changes
+nothing: the dispatch runs exactly as before. A Mac that supports this
+lists `"dispatch_continue"` in `features` (§14.5 above); an older Mac
+ignores the field and starts a new chat, so check for it first.
+
+**Files with a message.** Both routes take `osaurus_attachments`, a list of
+`{"type":"image","mime","data"}` and
+`{"type":"document","filename","mime","data"}` with base64 `data`, from the
+master key only (loopback or the Secure Channel, no browser `Origin`; anyone
+else is `403 owner_only`). At most 8 items, 4 pictures, 3 MB a picture, 5 MB a
+document, 7 MB together, decoded. They land on the message's user turn as the
+Mac's composer would attach them, and a `/run` that continues a chat replays
+the chat's stored documents, and its pictures when the model has vision. A bad
+item refuses the whole request with a plain HTTP status before anything is
+sent: `400 invalid_attachment`, `413 attachment_too_large`,
+`415 unsupported_attachment`, and on `/run` `415 vision_not_supported`. A Mac
+that supports this lists `"run_attachments"` and `"dispatch_attachments"` in
+`features` on `GET /agents/{id}`; an older Mac ignores the field, so check
+first. Details: OpenAI_API_GUIDE.md, "Sending Pictures and Documents".
 
 ### 14.6 `GET /projects`
 
@@ -1561,10 +1633,12 @@ result names it (`context_id`, `filename` in the marker's metadata), so a
 client can show an image while the run is still going, before the chat is
 saved, or open a page or document shared by path. `Content-Type` follows
 the file's extension. Only files in `~/.osaurus/artifacts/` are served:
-`404 artifact_not_found` for a file outside it, a missing one, a directory,
+`404 artifact_not_found` for a file outside the chat's own folder there, a missing one, a directory,
 or a name `share_artifact` would not have written. `413 artifact_too_large` for a file over 100 MB:
-the body goes out whole. Owner-only, and over the Secure Channel only (426 otherwise),
-though it is a read.
+the body goes out whole, always as a download (`Content-Disposition:
+attachment`, `X-Content-Type-Options: nosniff`). Owner-only (`403
+owner_only` otherwise); from another machine over the Secure Channel only
+(426 otherwise), though it is a read.
 
 ### 14.13 `GET /sessions/{id}/context?agent_id=…&model=…`
 
@@ -1667,18 +1741,23 @@ answered on either surface disappears from both.
 ```json
 {"approvals":[{"id":"<uuid>","tool":"file_write","description":"…",
                "arguments":"{\"path\":\"…\"}","surface":"nativeHost",
-               "offers_run_lease":true,"presented":true}]}
+               "offers_run_lease":true,"presented":true,"truncated":false}]}
 ```
 
 Everything outstanding, the card on screen first (`presented: true`) and the
 queue behind it after. `surface` is `sandboxVM | nativeHost | remoteServer`,
-or null for a card that is not about running a tool somewhere.
+or null for a card that is not about running a tool somewhere. `arguments`
+is cut to 16 KB of UTF-8; `truncated` says whether it was.
 
 ### 16.2 `POST /approvals/{id}`
 
-Body `{"decision":"deny" | "allow_once" | "allow_for_run" | "always_allow"}`
-— the same four answers the Mac's card offers; `allow_for_run` only when the
-card said `offers_run_lease`. The waiting run resumes immediately and any
+Body `{"decision":"deny" | "allow_once" | "allow_for_run" | "always_allow"}`,
+the same four answers the Mac's card offers; `allow_for_run` only when the
+card said `offers_run_lease`. `always_allow` lets the tool run for every agent
+without asking, so, as the Mac asks before it, it needs `"confirm":true` in
+the body; without it the answer is `400 confirmation_required` and the card
+stays open. The answer is recorded with `surface: "api"` and the answering
+key's short id (§21.1). The waiting run resumes immediately and any
 open panel on the Mac is torn down, exactly as if the button had been
 pressed there. `404 approval_not_pending` when the card is already gone —
 answered on the Mac, or its run ended. An unknown decision is a `400`, never
@@ -2004,7 +2083,10 @@ live, with `: ping` keepalives:
 `event` is `raised | updated | resolved | retracted`. `outcome` is
 `approved | denied | allowed_for_conversation | replied | dismissed |
 timed_out | abandoned`; `surface` is `inline | desktop | phone | push |
-system`. When `N` has fallen out of the replay window the stream starts with
+system | api`. `api` is the owner's all-agents key answering
+`POST /approvals/{id}`; its `decided_by` is the owner (from this Mac) or the
+owner's device (inside the Secure Channel), whose `label` names the key's
+short id and the transport. Treat an unknown `surface` as display text. When `N` has fallen out of the replay window the stream starts with
 `{"event":"reset","seq":<current>}`: re-list with `GET /attention`. An
 access key may hold 4 streams at once; a fifth gets
 `429 {"error":"too_many_streams"}`.

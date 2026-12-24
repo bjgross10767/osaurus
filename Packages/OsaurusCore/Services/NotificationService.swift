@@ -99,6 +99,14 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Asks for permission to notify, for posts that ask on first need
+    /// (`ChatStatusNotifier`). macOS asks the user once; later calls return
+    /// the standing answer. False without a notification center.
+    func requestAuthorizationIfNeeded() async -> Bool {
+        guard let center else { return false }
+        return (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+    }
+
     func removeDelivered(identifiers: [String]) {
         center?.removeDeliveredNotifications(withIdentifiers: identifiers)
         center?.removePendingNotificationRequests(withIdentifiers: identifiers)
@@ -306,6 +314,12 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             userInfo: info,
             replyText: (response as? UNTextInputNotificationResponse)?.userText
         ) {
+            return
+        }
+
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+            ChatStatusNotifier.handle(userInfo: info)
+        {
             return
         }
 

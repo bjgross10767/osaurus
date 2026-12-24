@@ -37,11 +37,24 @@ actor HarnessSession {
     private var turn: ActiveTurn?
     private var settleWaiters: [CheckedContinuation<Void, Never>] = []
     private var stale = false
+    /// Work the process is still doing outside a turn Osaurus sent.
+    private var background = HarnessBackgroundActivity()
+    /// The last `background.isActive` handed to `activitySink`.
+    private var reportedBackgroundActive = false
+    /// Receives (chat id, active) whenever the process's background activity
+    /// starts or stops, in order.
+    private let activitySink: @Sendable (UUID, Bool) -> Void
 
     private static let log = Logger(subsystem: "com.dinoki.osaurus", category: "HarnessSession")
 
-    init(chatId: UUID) {
+    /// `activitySink` defaults to the chat's running ring; tests pass their
+    /// own.
+    init(
+        chatId: UUID,
+        activitySink: @escaping @Sendable (UUID, Bool) -> Void = HarnessActivityRelay.report
+    ) {
         self.chatId = chatId
+        self.activitySink = activitySink
     }
 
     // MARK: - State
@@ -54,6 +67,9 @@ actor HarnessSession {
     /// so a relaunch elsewhere can be reported.
     var launchedWorkingDirectory: String? { launchedFingerprint?.workingDirectory }
     var processId: Int32? { process?.pid }
+    /// Whether the process is still working after its turn: background tasks
+    /// it reported, or a turn it started itself to handle one.
+    var hasBackgroundActivity: Bool { background.isActive }
 
     /// Whether the next send would start a new process rather than reuse the
     /// running one.
@@ -66,6 +82,17 @@ actor HarnessSession {
     /// the next send restarts it there.
     func markStale() {
         stale = true
+    }
+
+    /// Stop the process now when no turn is running, so the next send
+    /// relaunches (resuming the conversation) with new launch settings. A
+    /// busy session keeps going; its next send relaunches on the changed
+    /// fingerprint instead. Returns true when a process was stopped.
+    @discardableResult
+    func endProcessIfIdle(grace: TimeInterval = 5) async -> Bool {
+        guard turn == nil, let process, process.isRunning else { return false }
+        await shutdownProcess(grace: grace)
+        return true
     }
 
     // MARK: - Turns
@@ -220,6 +247,15 @@ actor HarnessSession {
         codec = nil
         plan = nil
         token = nil
+        background.reset()
+        publishBackgroundActivity()
+    }
+
+    private func publishBackgroundActivity() {
+        let active = background.isActive
+        guard active != reportedBackgroundActive else { return }
+        reportedBackgroundActive = active
+        activitySink(chatId, active)
     }
 
     private func processEnded(generation processGeneration: Int) async {
@@ -257,8 +293,17 @@ actor HarnessSession {
             try? await process?.send(reply)
         }
         for event in events {
+            background.note(event, duringTurn: turn != nil)
             await deliver(event)
         }
+        // A turn ending in a failure can have shut this process down already.
+        guard processGeneration == generation else { return }
+        background.noteCodec(
+            liveTasks: codec.liveBackgroundTaskIds,
+            awaitsFollowUp: codec.awaitsBackgroundFollowUp,
+            duringTurn: turn != nil
+        )
+        publishBackgroundActivity()
     }
 
     private func deliver(_ event: HarnessEvent) async {
@@ -285,6 +330,10 @@ actor HarnessSession {
             } else {
                 current.continuation.yield(event)
             }
+        case .contextUsage:
+            // A usage report is not output: it must not stop a failed first
+            // turn from retrying.
+            current.continuation.yield(event)
         default:
             current.sawOutput = true
             turn = current
@@ -386,6 +435,13 @@ actor HarnessSessionManager {
 
     func markStale(chatId: UUID) async {
         await sessions[chatId]?.markStale()
+    }
+
+    /// See `HarnessSession.endProcessIfIdle`.
+    @discardableResult
+    func endProcessIfIdle(chatId: UUID) async -> Bool {
+        guard let session = sessions[chatId] else { return false }
+        return await session.endProcessIfIdle()
     }
 
     func close(chatId: UUID) async {

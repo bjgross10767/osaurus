@@ -702,6 +702,11 @@ struct HTTPAuthGateTests {
         ("POST", "/agents/00000000-0000-0000-0000-000000000001/run"),
         ("GET", "/sessions"),
         ("GET", "/attention"),
+        ("GET", "/chats"),
+        ("GET", "/chats/00000000-0000-0000-0000-000000000001"),
+        ("PATCH", "/chats/00000000-0000-0000-0000-000000000001"),
+        ("DELETE", "/chats/00000000-0000-0000-0000-000000000001"),
+        ("POST", "/chats/00000000-0000-0000-0000-000000000001/truncate"),
         ("GET", "/workflows"),
         ("POST", "/memory/ingest"),
         ("GET", "/mcp/tools"),
@@ -760,7 +765,8 @@ struct HTTPAuthGateTests {
     }
 
     /// The routes only the 6-digit-paired iPhone called are gone: an owner
-    /// gets 404 for them, not chat history.
+    /// gets 404 for them, not chat history. (`/models/picker` is served
+    /// again by `ModelsAPI`; see `ModelsAPITests`.)
     @Test func removedPhoneRoutesAreNotFoundForTheOwner() async throws {
         let server = try await startAuthTestServer(validator: .forAlice(), trustLoopback: true)
         defer { Task { await server.shutdown() } }
@@ -769,7 +775,7 @@ struct HTTPAuthGateTests {
         for (method, path) in [
             ("GET", "/sessions"), ("GET", "/sessions/00000000-0000-0000-0000-000000000001"),
             ("DELETE", "/sessions/00000000-0000-0000-0000-000000000001"), ("GET", "/projects"),
-            ("GET", "/models/picker"), ("GET", "/privacy/reviews"), ("GET", "/config/approvals"),
+            ("GET", "/privacy/reviews"), ("GET", "/config/approvals"),
             ("GET", "/computer-use/prompts"), ("GET", "/secrets/prompts"), ("GET", "/workspaces/agents"),
             ("POST", "/agents"), ("DELETE", "/agents/00000000-0000-0000-0000-000000000001"),
         ] {

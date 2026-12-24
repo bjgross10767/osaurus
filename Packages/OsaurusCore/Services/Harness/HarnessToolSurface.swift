@@ -27,22 +27,34 @@ enum HarnessToolSurface {
     /// agent's tools are off.
     static func names(agentId: UUID, allowsConfigWrites: Bool) -> Set<String> {
         let manager = AgentManager.shared
-        guard manager.effectiveCapabilities(for: agentId).toolsEnabled else { return [] }
+        let capabilities = manager.effectiveCapabilities(for: agentId)
+        guard capabilities.toolsEnabled else { return [] }
         let resolved = SystemPromptComposer.resolveTools(agentId: agentId, executionMode: .none)
             .map(\.function.name)
         var names = Set(resolved)
+        // Manual tool mode keeps the loop's lifecycle tools to the ticked
+        // names; `clarify` follows its own switch. Whether a person can
+        // answer is checked on each call (`HarnessClarifyBridge`).
+        if capabilities.clarifyEnabled { names.insert(HarnessClarifyBridge.toolName) }
         names.formUnion(ToolRegistry.shared.toolGrantSnapshot(agentId: agentId).enabledDynamicNames)
         names.formUnion(ClaudeCodeConfiguration.osaurusReadOnlyTools)
         if allowsConfigWrites { names.insert(HarnessGrantStore.configWriteToolName) }
-        return filtered(names)
+        // Listed only with its switch on and a model of its own set.
+        if HarnessComputerUse.availabilityRefusal(agentId: agentId) != nil {
+            names.remove(HarnessComputerUse.toolName)
+        }
+        // The chat relay tools are on the external deny list but bound to the
+        // harness token's own chat, so `filtered` would drop them. They stay
+        // when the agent has them (the global setting, or its own pick).
+        let relay = names.intersection(ChatRelayPolicy.toolNames)
+        return filtered(names).union(relay)
     }
 
     /// What no harness token may list, whatever the agent's settings say.
     nonisolated static func filtered(_ names: Set<String>) -> Set<String> {
         names
             .subtracting(HarnessGrantStore.deniedToolNames)
-            .subtracting(HarnessGrantStore.builtInLoopToolNames)
-            .subtracting(HarnessGrantStore.architectOnlyToolNames)
+            .subtracting(HarnessGrantStore.refusedLoopToolNames)
             .subtracting(ToolRegistry.externallyDeniedToolNames)
             .subtracting(ToolRegistry.capabilityToolNames)
             .subtracting(handoffToolNames)

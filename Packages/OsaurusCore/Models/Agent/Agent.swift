@@ -621,12 +621,54 @@ public struct Agent: Codable, Identifiable, Sendable, Equatable {
     /// it, Foundation probes the filesystem (`getattrlist`) on every call to
     /// decide whether to add a trailing slash — an uncached, blocking syscall
     /// that bypassed `AvatarExistenceCache` and hung the main thread.
+    ///
+    /// The stored filename comes from agent JSON on disk, so only its last
+    /// path component is used: `../` or an absolute path can never reach
+    /// outside the avatars folder by name.
     public var customAvatarURL: URL? {
-        guard let name = customAvatarFilename, !name.isEmpty else { return nil }
-        let url = OsaurusPaths.agents()
-            .appendingPathComponent("avatars", isDirectory: true)
-            .appendingPathComponent(name, isDirectory: false)
+        guard let name = Self.avatarFileName(customAvatarFilename) else { return nil }
+        let url = Self.avatarsFolder().appendingPathComponent(name, isDirectory: false)
         return AvatarExistenceCache.shared.exists(atPath: url.path) ? url : nil
+    }
+
+    /// The largest avatar image sent to another device or an HTTP caller.
+    static let maxServedAvatarBytes = 5 * 1024 * 1024
+
+    /// The image types an avatar is sent as, by file extension.
+    static let servedAvatarTypes: [String: String] = [
+        "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
+        "webp": "image/webp", "heic": "image/heic",
+    ]
+
+    /// The custom avatar as a file to send off this Mac (`GET
+    /// /agents/{id}/avatar`, Sync's `avatarImage`): an image type, a regular
+    /// file no larger than `maxServedAvatarBytes`, and, with symlinks
+    /// resolved, still inside the avatars folder. Nil otherwise, which
+    /// callers treat as no custom avatar. Touches the disk; not for views.
+    func servableCustomAvatar() -> (url: URL, contentType: String)? {
+        guard let url = customAvatarURL,
+            let contentType = Self.servedAvatarTypes[url.pathExtension.lowercased()]
+        else { return nil }
+        let folder = Self.avatarsFolder().resolvingSymlinksInPath().standardizedFileURL.path
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        guard resolved.deletingLastPathComponent().path == folder,
+            let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+            values.isRegularFile == true, let size = values.fileSize, size <= Self.maxServedAvatarBytes
+        else { return nil }
+        return (resolved, contentType)
+    }
+
+    private static func avatarsFolder() -> URL {
+        OsaurusPaths.agents().appendingPathComponent("avatars", isDirectory: true)
+    }
+
+    /// The stored avatar filename reduced to its last path component, or nil
+    /// when nothing usable is left.
+    static func avatarFileName(_ stored: String?) -> String? {
+        guard let stored, !stored.isEmpty else { return nil }
+        let name = (stored as NSString).lastPathComponent
+        guard !name.isEmpty, name != ".", name != "..", name != "/", !name.contains("/") else { return nil }
+        return name
     }
 
     // MARK: - Localized Display Helpers

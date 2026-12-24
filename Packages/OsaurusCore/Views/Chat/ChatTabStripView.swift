@@ -671,7 +671,17 @@ private struct ChatTabItemView: View {
     private var glyphColor: Color { isHighlighted ? theme.text.primary : theme.text.secondary }
 
     private var activityStatus: SessionActivityMonitor.Status? {
-        session.sessionId.flatMap { activityMonitor.statuses[$0] }
+        session.sessionId.flatMap { activityMonitor.indicators[$0] }
+    }
+
+    /// Spoken after the title; the red X's text is also its tooltip.
+    private var activityAccessibilityValue: String? {
+        switch activityStatus {
+        case .working: return LCached("Running…")
+        case .waitingForInput: return LCached("Needs your input")
+        case .failed(let reason): return ChatTurnFailure.attentionLabel(reason: reason)
+        case nil: return nil
+        }
     }
 
     @FocusState private var closeFocused: Bool
@@ -685,6 +695,7 @@ private struct ChatTabItemView: View {
                 .navigatorKeyboardRow(id: tabId, activate: onSelect)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: title))
+                .accessibilityValue(Text(verbatim: activityAccessibilityValue ?? ""))
                 .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
                 .accessibilityAction { onSelect() }
                 .padding(.horizontal, isCompact ? 0 : theme.catalogLayoutMetric("component.library.43.elements.layout.chatTabChip.identityInset", inheriting: NativeComponentInspectionStyle.metric(43, "padding", Self.contentInset, theme))).catalogLayoutTarget("component.library.43.elements.layout.chatTabChip.identityInset")
@@ -849,6 +860,11 @@ private struct ChatTabItemView: View {
         var parts = [title, avatarName]
         if let workspace = sharedAgent?.workspaceName { parts.append(workspace) }
         if let originLabel { parts.append(originLabel) }
+        // A failed or waiting chat says so first: the mark on the avatar
+        // is too small to explain itself.
+        if let activity = activityAccessibilityValue, activityStatus?.isLive != true || activityStatus == .waitingForInput {
+            parts.insert(activity, at: 0)
+        }
         return parts.joined(separator: " · ")
     }
 }
@@ -894,7 +910,7 @@ private struct ChatTabContextMenu {
         }
         let session = self.session
         let windowState = self.windowState
-        if activityStatus != nil {
+        if activityStatus?.isLive == true {
             add(to: menu, L("Stop"), icon: "stop.circle") { session.stop() }
             menu.addItem(.separator())
         }
@@ -1254,8 +1270,9 @@ private struct WindowEdgeReader: NSViewRepresentable {
 }
 
 /// Compact twin of the sidebar's `SessionActivityRing`, sized for the tab
-/// avatar: spinning accent gradient while the agent works, steady warning
-/// ring while the run waits for input.
+/// avatar: spinning accent gradient while the agent works, warning ring
+/// with a question mark while the run waits for input, error ring with a red X once its last
+/// turn failed.
 private struct TabActivityRing: View {
     let status: SessionActivityMonitor.Status
 
@@ -1295,8 +1312,21 @@ private struct TabActivityRing: View {
                     .onDisappear { isSpinning = false }
             }
         case .waitingForInput:
-            ring(theme.status.warning.foreground)
+            badgedRing(theme.status.warning.foreground, glyph: "questionmark.circle.fill")
+        case .failed:
+            badgedRing(theme.status.error.foreground, glyph: "xmark.circle.fill")
         }
+    }
+
+    private func badgedRing(_ color: Color, glyph: String) -> some View {
+        ring(color)
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: glyph)
+                    .glyphSize(.micro, weight: .semibold)
+                    .foregroundColor(color)
+                    .background(Circle().fill(theme.surface.canvas))
+                    .offset(x: 3, y: 3)
+            }
     }
 
     private func ring(_ color: Color) -> some View {

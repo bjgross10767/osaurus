@@ -399,6 +399,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         // Configure local notifications
         NotificationService.shared.configureOnLaunch()
         AttentionCenter.shared.installDefaultChannels()
+        // Desktop notifications for chats that fail or need you elsewhere.
+        ChatStatusNotifier.shared.start()
 
         // Store review decisions arrive while a submission is pending.
         RegistryReviewWatcher.shared.start()
@@ -1904,6 +1906,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             { WorkflowDraftStore.flushPendingWrites(timeout: 2.5) },
             { WorkflowRunStore.flushPendingWrites(timeout: 2.5) },
             { HostContinuationInbox.Store.flushSync(timeout: 2.5) },
+            { ChatRelayStore.flushSync(timeout: 2.5) },
             { Keychain.flushPendingWrites(timeout: 2.5) },
             {
                 try? SyncConversationStore.shared.performWrite { SyncAgentDirectory.writePresence(.quitting, core: $0) }

@@ -305,6 +305,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         /// loopback validation, so owner-only routes (`/credits/*`) can
         /// refuse agent-scoped keys that loopback trust lets past the gate.
         var callerAccessKeyIsMaster: Bool = false
+        /// The nonce of that verified key (its id in the access key list,
+        /// never the key itself), for audit records.
+        var callerAccessKeyNonce: String?
         /// Set when the request arrived as an encrypted `/secure/call`
         /// envelope and was rewritten to its inner request. Routes that
         /// hard-require end-to-end encryption (`/agents/{id}/run`,
@@ -328,6 +331,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         /// even while Expose to Network turns loopback trust off, and the
         /// token stands in for a key on locked routes.
         var cliAccessGranted: Bool = false
+        /// The request, or the `/secure/call` envelope around it, carried a
+        /// browser `Origin`. Routes that answer approvals or hand out chat
+        /// content refuse it whatever Allowed Origins lists.
+        var hasBrowserOrigin: Bool = false
     }
     let stateRef: NIOLoopBound<RequestState>
 
@@ -537,9 +544,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             stateRef.value.authedScopeIsMaster = false
             stateRef.value.callerHasVerifiedAccessKey = false
             stateRef.value.callerAccessKeyIsMaster = false
+            stateRef.value.callerAccessKeyNonce = nil
             stateRef.value.harnessGrant = nil
             stateRef.value.loopbackTrustWithdrawn = false
             stateRef.value.cliAccessGranted = false
+            stateRef.value.hasBrowserOrigin = false
             // Clear last request's attribution so a keep-alive connection's
             // next (possibly loopback / public) request can't inherit it.
             _inboundConnection.value = nil
@@ -696,6 +705,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 _isSecureChannel.value = true
             }
 
+            stateRef.value.hasBrowserOrigin =
+                outerHead.headers.first(name: "Origin") != nil || head.headers.first(name: "Origin") != nil
+
             // An approved `osaurus` CLI token: this Mac only, never a browser
             // page (which could otherwise ride a token it never saw), never
             // the relay.
@@ -829,6 +841,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                         stateRef.value.authedScopeIsMaster =
                             apiKeyValidator.isMasterScoped(audience: audience)
                         stateRef.value.callerAccessKeyIsMaster = stateRef.value.authedScopeIsMaster
+                        stateRef.value.callerAccessKeyNonce = keyNonce
                         stateRef.value.authedKeyIsWorkspaceMinted =
                             !stateRef.value.authedScopeIsMaster
                             && WorkspaceAgentAccessHost.isWorkspaceMintedKey(nonce: keyNonce)
@@ -968,10 +981,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 let authHeader = head.headers.first(name: "Authorization") ?? ""
                 if authHeader.hasPrefix("Bearer ") {
                     let token = String(authHeader.dropFirst(7))
-                    if case .valid(_, let audience, _) = apiKeyValidator.validate(rawKey: token) {
+                    if case .valid(_, let audience, let keyNonce) = apiKeyValidator.validate(rawKey: token) {
                         stateRef.value.callerHasVerifiedAccessKey = true
                         stateRef.value.callerAccessKeyIsMaster =
                             apiKeyValidator.isMasterScoped(audience: audience)
+                        stateRef.value.callerAccessKeyNonce = keyNonce
                     }
                 }
             }
@@ -1262,6 +1276,15 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     startTime: startTime,
                     userAgent: userAgent
                 )
+            } else if head.method == .GET, path == "/chats" {
+                handleListChatsEndpoint(
+                    head: head,
+                    context: context,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+            } else if path.hasPrefix("/chats/") {
+                handleChatEndpoint(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
             } else if head.method == .GET, path == "/approvals" {
                 handleListApprovalsEndpoint(
                     head: head,
@@ -1295,6 +1318,15 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 )
             } else if head.method == .POST, path.hasPrefix("/runs/"), path.hasSuffix("/stop") {
                 handleRunStopEndpoint(
+                    head: head,
+                    context: context,
+                    path: path,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+            } else if let route = ModelsAPIRoute(method: head.method, path: path) {
+                handleModelsAPIRoute(
+                    route,
                     head: head,
                     context: context,
                     path: path,
@@ -4478,9 +4510,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// `path` is normalized (no `/v1` / `/api` prefix, no query string).
     static func legacyAgentScopedKeyMayReach(method: HTTPMethod, path: String) -> Bool {
         let components = path.split(separator: "/", omittingEmptySubsequences: true)
-        // `/attention` and `/devices` are the owner's own feed and phones;
-        // their handlers check ownership too.
-        let ownerOnly: Set<Substring> = ["admin", "credits", "attention", "devices"]
+        // `/attention` and `/devices` are the owner's own feed and phones,
+        // `/chats` the owner's chat list; their handlers check ownership too.
+        let ownerOnly: Set<Substring> = ["admin", "credits", "attention", "devices", "chats"]
         return components.first.map { !ownerOnly.contains($0) } ?? true
     }
 
@@ -4725,7 +4757,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         else { return request }
 
         var enriched = request
-        let query = request.messages.last(where: { $0.role == "user" })?.content ?? ""
+        let asked = request.messages.last(where: { $0.role == "user" })
+        let query = asked?.sentTurn?.text ?? asked?.content ?? ""
         await PluginManager.shared.ensurePromptCatalogReady()
         let composed = await SystemPromptComposer.composeChatContext(
             agentId: agentUUID,
@@ -5318,9 +5351,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// its own call instructions), keeps call turns lean and the model warm between them.
     /// `hosted_workflows`: `GET /agents/{id}` lists the workflows the agent runs for the people it's shared
     /// with, and `/agents/{id}/workflows/…` runs them (`HostedWorkflowHost`).
+    /// `dispatch_continue`: `POST /agents/{id}/dispatch` takes `osaurus_session_id` and sends the
+    /// prompt into that chat (`DispatchSessionContinuation`).
+    /// `run_attachments`, `dispatch_attachments`: those routes take
+    /// `osaurus_attachments` from the owner (`RequestAttachments`).
     static let connectFeatures = [
         "session_create", "host_history", "conversation_events", "caller_v2", "context_usage", "voice_call_context",
-        HostedWorkflowHost.feature,
+        HostedWorkflowHost.feature, "dispatch_continue", "run_attachments", "dispatch_attachments",
     ]
 
     /// The Action Bar a client shows for `agent`: its own, else for the
@@ -5528,6 +5565,190 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
 
     private struct DetachedRunScope {
         let keyNonce: String?
+    }
+
+    /// The `ModelsAPI` routes (`/models/picker`, `/models/options`,
+    /// `/models/favorites`, `/agents/{id}/coder-model`,
+    /// `/agents/{id}/coder-skills`, `/agents/{id}/tools`,
+    /// `/agents/{id}/avatar`, `/artifacts/…`): the caller rule the
+    /// route names, then its answer. Writes take the owner-channel rule of
+    /// every owner route that changes something; a shared file is sent only
+    /// over the Secure Channel to a remote caller, as before #3851.
+    private func handleModelsAPIRoute(
+        _ route: ModelsAPIRoute,
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        let method = head.method.rawValue
+        let cors = stateRef.value.corsHeaders
+        let sendJSON: @Sendable (ChannelHandlerContext, HTTPResponseStatus, String) -> Void = { context, status, body in
+            self.sendResponse(
+                context: context,
+                version: head.version,
+                status: status,
+                headers: [("Content-Type", "application/json; charset=utf-8")] + cors,
+                body: body
+            )
+            self.logRequest(
+                method: method,
+                path: path,
+                userAgent: userAgent,
+                requestBody: nil,
+                responseBody: body,
+                responseStatus: Int(status.code),
+                startTime: startTime
+            )
+        }
+        func reply(_ status: HTTPResponseStatus, _ body: String) { sendJSON(context, status, body) }
+        let owner = callerOwnsThisMac(context)
+        var agentId: UUID?
+        if let raw = route.agentPathId {
+            agentId =
+                raw.lowercased() == "default"
+                ? Agent.defaultId : UUID(uuidString: raw) ?? AgentIdentityRegistry.shared.agentId(forAddress: raw)
+            guard agentId != nil else {
+                reply(.badRequest, #"{"error":"invalid_agent_id","message":"Invalid agent id in path."}"#)
+                return
+            }
+        }
+        // A non-owner with no key audience can't be confined to an agent.
+        guard owner || stateRef.value.authedAudience != nil || route.access == .owner else {
+            sendOwnerOnlyForbidden(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+            return
+        }
+        switch route.access {
+        case .owner:
+            guard owner else {
+                sendOwnerOnlyForbidden(
+                    head: head,
+                    context: context,
+                    path: path,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+                return
+            }
+        case .ownerOrPathAgent:
+            if !owner, let agentId,
+                let rejection = Agent.rejectBuiltInForExternalSurface(agentId, source: "http/agents/coder").map({
+                    (code: $0.code, message: $0.message)
+                }) ?? agentScopeRejection(forAgentId: agentId)
+            {
+                reply(.forbidden, #"{"error":"\#(rejection.code)","message":"\#(rejection.message)"}"#)
+                return
+            }
+        }
+        if route.readsOwnerData,
+            sendSecureChannelUpgradeRequiredIfNeeded(
+                head: head,
+                context: context,
+                path: path,
+                startTime: startTime,
+                userAgent: userAgent
+            )
+        {
+            return
+        }
+        if route.isWrite,
+            requiresOwnerChannel(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+        {
+            return
+        }
+        var body = Data()
+        if var buffer = stateRef.value.requestBodyBuffer {
+            body = Data(buffer.readBytes(length: buffer.readableBytes) ?? [])
+        }
+        let loop = context.eventLoop
+        let ctx = NIOLoopBound(context, eventLoop: loop)
+        let hop = Self.makeHop(channel: context.channel, loop: loop)
+        _ = runRequestTask(priority: .userInitiated) {
+            let answer = await ModelsAPI.respond(route, agentId: agentId, body: body)
+            let file: (data: Data, type: String, disposition: String)?
+            if case .file(let url, let type) = answer {
+                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                    hop {
+                        if case .json(let status, let json) = ModelsAPI.missingFile(route) {
+                            sendJSON(ctx.value, status, json)
+                        }
+                    }
+                    return
+                }
+                file = (data, type, ModelsAPI.contentDisposition(filename: url.lastPathComponent))
+            } else {
+                file = nil
+            }
+            hop {
+                guard let file else {
+                    if case .json(let status, let json) = answer { sendJSON(ctx.value, status, json) }
+                    return
+                }
+                let context = ctx.value
+                var responseHead = HTTPResponseHead(version: head.version, status: .ok)
+                var headers = HTTPHeaders()
+                headers.add(name: "Content-Type", value: file.type)
+                headers.add(name: "Content-Length", value: String(file.data.count))
+                headers.add(name: "Cache-Control", value: "no-store")
+                headers.add(name: "X-Content-Type-Options", value: "nosniff")
+                headers.add(name: "Content-Disposition", value: file.disposition)
+                for (name, value) in cors { headers.add(name: name, value: value) }
+                responseHead.headers = headers
+                var buffer = context.channel.allocator.buffer(capacity: file.data.count)
+                buffer.writeBytes(file.data)
+                context.write(NIOAny(HTTPServerResponsePart.head(responseHead)), promise: nil)
+                context.write(NIOAny(HTTPServerResponsePart.body(.byteBuffer(buffer))), promise: nil)
+                context.writeAndFlush(NIOAny(HTTPServerResponsePart.end(nil as HTTPHeaders?)), promise: nil)
+                self.logRequest(
+                    method: method,
+                    path: path,
+                    userAgent: userAgent,
+                    requestBody: nil,
+                    responseBody: "<\(file.data.count) bytes \(file.type)>",
+                    responseStatus: 200,
+                    startTime: startTime
+                )
+            }
+        }
+    }
+
+    /// Whether the caller may read chat content (turns, thinking, tool
+    /// output, images) and change one chat: an all-agents key, presented
+    /// over loopback or inside the Secure Channel (the `ownerChannelRoutes`
+    /// gate has already sent a remote plaintext caller 426), with no browser
+    /// `Origin`. Neither the in-process app token nor the CLI token (any
+    /// agent's shell running as the user can read it and run `osaurus`)
+    /// qualifies.
+    private func callerMayReadChatContent(_ context: ChannelHandlerContext) -> Bool {
+        let state = stateRef.value
+        return state.callerAccessKeyIsMaster && !state.hasBrowserOrigin
+            && (state.isSecureChannel || isLoopbackConnection(context))
+    }
+
+    /// The 403 for an owner caller (the CLI or app token) on a route that
+    /// needs the all-agents key (`callerMayReadChatContent`).
+    private func sendOwnerKeyRequired(
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        var headers = [("Content-Type", "application/json; charset=utf-8")]
+        headers.append(contentsOf: stateRef.value.corsHeaders)
+        let body =
+            #"{"error":"owner_key_required","message":"Reading or changing a chat needs this Mac's all-agents key, sent from this Mac or through the Secure Channel, never from a browser."}"#
+        sendResponse(context: context, version: head.version, status: .forbidden, headers: headers, body: body)
+        logRequest(
+            method: head.method.rawValue,
+            path: path,
+            userAgent: userAgent,
+            requestBody: nil,
+            responseBody: body,
+            responseStatus: 403,
+            startTime: startTime
+        )
     }
 
     private func sendOwnerOnlyForbidden(head: HTTPRequestHead, context: ChannelHandlerContext, path: String, startTime: Date, userAgent: String?) {
@@ -6397,8 +6618,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let id: String
         let tool: String
         let description: String
-        /// The call's arguments, as the Mac's own card shows them.
+        /// The call's arguments, as the Mac's own card shows them, cut to
+        /// `maxApprovalArgumentsBytes` of UTF-8.
         let arguments: String
+        /// Whether `arguments` was cut.
+        let truncated: Bool
         /// `sandboxVM | nativeHost | remoteServer`, or null when the card is
         /// not about running a tool somewhere.
         let surface: String?
@@ -6406,8 +6630,38 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let offers_run_lease: Bool
         /// True for the card on screen; the rest are queued behind it.
         let presented: Bool
-        /// The terminal approval session whose run raised the card.
-        let session_id: String
+        /// The terminal approval session whose run raised the card; absent
+        /// for a card from a chat or a phone run.
+        var session_id: String? = nil
+
+        init(_ prompt: ToolPermissionPromptService.RemotePrompt) {
+            id = prompt.id.uuidString
+            tool = prompt.toolName
+            description = prompt.description
+            (arguments, truncated) = HTTPHandler.cappedApprovalArguments(prompt.argumentsJSON)
+            surface = prompt.surface
+            offers_run_lease = prompt.offersRunLease
+            presented = prompt.isPresented
+            session_id = prompt.terminalSession
+        }
+    }
+
+    /// The most of a card's arguments `GET /approvals` sends, in UTF-8 bytes.
+    static let maxApprovalArgumentsBytes = 16 * 1024
+
+    /// `arguments` cut to `maxApprovalArgumentsBytes` on a character
+    /// boundary, and whether it was cut.
+    static func cappedApprovalArguments(_ arguments: String) -> (String, Bool) {
+        guard arguments.utf8.count > maxApprovalArgumentsBytes else { return (arguments, false) }
+        var kept = ""
+        var bytes = 0
+        for character in arguments {
+            let size = character.utf8.count
+            guard bytes + size <= maxApprovalArgumentsBytes else { break }
+            kept.append(character)
+            bytes += size
+        }
+        return (kept, true)
     }
 
     private struct ApprovalsResponse: Encodable {
@@ -6416,6 +6670,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
 
     private struct ApprovalDecisionRequest: Decodable {
         let decision: String
+        /// Required `true` with `always_allow` from the owner: the Mac asks
+        /// before that answer too, since it lets the tool run for every
+        /// agent without asking again.
+        var confirm: Bool? = nil
         /// The terminal approval session `osaurus agent run` sent with its run.
         var session: String? = nil
     }
@@ -6443,20 +6701,258 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             responseStatus: 403, startTime: startTime)
     }
 
+    /// GET /chats[?updated_since=&include_archived=&limit=&q=]: the owner's
+    /// chat list as metadata only (`ChatMetadataListing`), for the owner's
+    /// devices and local tools. Owner callers only (`callerOwnsThisMac`): the
+    /// gate has already required the app token, an approved CLI token or a
+    /// key, refused agent-scoped keys and unlisted browser origins, and sent
+    /// a remote owner key without the Secure Channel a 426
+    /// (`ownerChannelRoutes`). `q` searches message text only for a caller
+    /// who may read chat content (`callerMayReadChatContent`); the CLI and
+    /// app tokens match titles only.
+    private func handleListChatsEndpoint(
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        let cors = stateRef.value.corsHeaders
+        func respondNow(status: HTTPResponseStatus, body: String) {
+            var headers = [("Content-Type", "application/json; charset=utf-8")]
+            headers.append(contentsOf: cors)
+            sendResponse(context: context, version: head.version, status: status, headers: headers, body: body)
+            logRequest(
+                method: "GET",
+                path: "/chats",
+                userAgent: userAgent,
+                requestBody: nil,
+                responseBody: body,
+                responseStatus: Int(status.code),
+                startTime: startTime
+            )
+        }
+        guard callerOwnsThisMac(context) else {
+            sendOwnerOnlyForbidden(
+                head: head,
+                context: context,
+                path: "/chats",
+                startTime: startTime,
+                userAgent: userAgent
+            )
+            return
+        }
+        let query: ChatMetadataListing.Query
+        switch ChatMetadataListing.parseQuery(Self.queryItems(from: head.uri)) {
+        case .success(let parsed):
+            query = parsed
+        case .failure(let error):
+            respondNow(
+                status: .badRequest,
+                body: Self.errorBody(.openai(type: "invalid_request_error"), message: error.reason)
+            )
+            return
+        }
+        // The CLI and app tokens get titles only: message search would let
+        // them probe what the chats say, one guess at a time.
+        let searchesMessages = callerMayReadChatContent(context)
+        let loop = context.eventLoop
+        let ctx = NIOLoopBound(context, eventLoop: loop)
+        let hop = Self.makeHop(channel: context.channel, loop: loop)
+        runRequestTask(priority: .userInitiated) {
+            let sessions = await ChatSessionStore.loadAllAsync()
+            var contentMatches: Set<UUID> = []
+            if searchesMessages, let search = query.search {
+                contentMatches = await ChatSessionStore.sessionIds(withContentContaining: search)
+            }
+            let agents = await MainActor.run { ChatMetadataListing.Agents.current() }
+            let object = ChatMetadataListing.responseObject(
+                sessions: sessions,
+                query: query,
+                contentMatches: contentMatches,
+                agents: agents
+            )
+            let json = Self.jsonObjectString(object)
+            let count = (object["chats"] as? [Any])?.count ?? 0
+            hop {
+                var headers = [("Content-Type", "application/json; charset=utf-8")]
+                headers.append(contentsOf: cors)
+                self.sendResponse(context: ctx.value, version: head.version, status: .ok, headers: headers, body: json)
+                self.logRequest(
+                    method: "GET",
+                    path: "/chats",
+                    userAgent: userAgent,
+                    requestBody: nil,
+                    responseBody: "{\"chats\":[\(count) rows]}",
+                    responseStatus: 200,
+                    startTime: startTime
+                )
+            }
+        }
+    }
+
+    /// GET, PATCH, DELETE /chats/{id}, GET /chats/{id}/context, POST
+    /// /chats/{id}/truncate and GET /chats/{id}/turns/{turn}/images/{n}
+    /// (`ChatsAPI`). Only the owner's all-agents key, on this Mac or through
+    /// the Secure Channel, never from a browser (`callerMayReadChatContent`):
+    /// the CLI and app tokens, which list chats, get 403 `owner_key_required`.
+    private func handleChatEndpoint(
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        guard callerOwnsThisMac(context) else {
+            sendOwnerOnlyForbidden(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+            return
+        }
+        guard callerMayReadChatContent(context) else {
+            sendOwnerKeyRequired(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+            return
+        }
+        if requiresOwnerChannel(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent) {
+            return
+        }
+        let cors = stateRef.value.corsHeaders
+        let route: ChatsAPI.Route
+        switch ChatsAPI.route(method: head.method, path: path) {
+        case .success(let parsed): route = parsed
+        case .failure(let reply):
+            sendChatsReply(reply, head: head, context: context, cors: cors, path: path, startTime: startTime, userAgent: userAgent)
+            return
+        }
+        let query = Self.queryItems(from: head.uri)
+        var body = Data()
+        if var buffer = stateRef.value.requestBodyBuffer {
+            body = Data(buffer.readBytes(length: buffer.readableBytes) ?? [])
+        }
+        let loop = context.eventLoop
+        let ctx = NIOLoopBound(context, eventLoop: loop)
+        let hop = Self.makeHop(channel: context.channel, loop: loop)
+        runRequestTask(priority: .userInitiated) {
+            let reply = await ChatsAPI.respond(to: route, query: query, body: body)
+            hop {
+                self.sendChatsReply(
+                    reply,
+                    head: head,
+                    context: ctx.value,
+                    cors: cors,
+                    path: path,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+            }
+        }
+    }
+
+    private func sendChatsReply(
+        _ reply: ChatsAPI.Reply,
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        cors: [(String, String)],
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        var responseHead = HTTPResponseHead(version: head.version, status: reply.status)
+        responseHead.headers.add(name: "Content-Type", value: reply.contentType)
+        if reply.status != .noContent {
+            responseHead.headers.add(name: "Content-Length", value: String(reply.body.count))
+        }
+        responseHead.headers.add(name: "Cache-Control", value: "no-store")
+        responseHead.headers.add(name: "X-Content-Type-Options", value: "nosniff")
+        for (name, value) in cors { responseHead.headers.add(name: name, value: value) }
+        var buffer = context.channel.allocator.buffer(capacity: reply.body.count)
+        buffer.writeBytes(reply.body)
+        context.write(NIOAny(HTTPServerResponsePart.head(responseHead)), promise: nil)
+        context.write(NIOAny(HTTPServerResponsePart.body(.byteBuffer(buffer))), promise: nil)
+        context.writeAndFlush(NIOAny(HTTPServerResponsePart.end(nil as HTTPHeaders?)), promise: nil)
+        let isJSONError = reply.contentType.hasPrefix("application/json") && reply.status.code >= 400
+        logRequest(
+            method: head.method.rawValue,
+            path: path,
+            userAgent: userAgent,
+            requestBody: nil,
+            // Error bodies only: chat content and image bytes stay out of the log.
+            responseBody: isJSONError ? String(decoding: reply.body, as: UTF8.self) : nil,
+            responseStatus: Int(reply.status.code),
+            startTime: startTime
+        )
+    }
+
     /// GET /approvals?session= — the cards an `osaurus agent run` in a
     /// terminal is waiting on. Only that approved command can list them.
+    /// Whether the caller may see and answer every approval card on this
+    /// Mac: an all-agents key, presented over loopback or inside the Secure
+    /// Channel (the `ownerChannelRoutes` gate has already sent a remote
+    /// plaintext caller 426), with no browser `Origin`. An answer is consent
+    /// to run something here, so neither the in-process app token, the CLI
+    /// token (an agent's shell can run `osaurus`), an agent-scoped key nor a
+    /// page in a browser qualifies.
+    private func callerMayAnswerEveryApproval(_ context: ChannelHandlerContext) -> Bool {
+        let state = stateRef.value
+        return state.callerAccessKeyIsMaster && !state.hasBrowserOrigin
+            && (state.isSecureChannel || isLoopbackConnection(context))
+    }
+
+    /// The 403 for a caller who may answer neither its own terminal's cards
+    /// nor every card: `cli_only` for the CLI, as before, else `owner_only`.
+    private func sendApprovalForbidden(
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        if stateRef.value.cliAccessGranted {
+            sendTerminalApprovalForbidden(
+                head: head,
+                context: context,
+                path: path,
+                startTime: startTime,
+                userAgent: userAgent
+            )
+        } else {
+            sendOwnerOnlyForbidden(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+        }
+    }
+
+    /// GET /approvals?session=: the cards an `osaurus agent run` in a
+    /// terminal is waiting on; only that approved command can list them.
+    /// GET /approvals: every card on this Mac's approval panel, for the
+    /// owner (`callerMayAnswerEveryApproval`).
     private func handleListApprovalsEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
         startTime: Date,
         userAgent: String?
     ) {
-        guard stateRef.value.cliAccessGranted,
-            let session = Self.terminalApprovalSession(Self.queryParameter("session", in: head.uri))
-        else {
-            sendTerminalApprovalForbidden(
-                head: head, context: context, path: "/approvals", startTime: startTime, userAgent: userAgent)
-            return
+        let rawSession = Self.queryParameter("session", in: head.uri)
+        let session: String?
+        if rawSession != nil {
+            guard stateRef.value.cliAccessGranted, let valid = Self.terminalApprovalSession(rawSession) else {
+                sendTerminalApprovalForbidden(
+                    head: head,
+                    context: context,
+                    path: "/approvals",
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+                return
+            }
+            session = valid
+        } else {
+            guard callerMayAnswerEveryApproval(context) else {
+                sendApprovalForbidden(
+                    head: head,
+                    context: context,
+                    path: "/approvals",
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+                return
+            }
+            session = nil
         }
         let cors = stateRef.value.corsHeaders
         let loop = context.eventLoop
@@ -6464,18 +6960,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let hop = Self.makeHop(channel: context.channel, loop: loop)
         runRequestTask(priority: .userInitiated) {
             let approvals: [ApprovalDTO] = await MainActor.run {
-                ToolPermissionPromptService.terminalPrompts(session: session).map { prompt in
-                    ApprovalDTO(
-                        id: prompt.id.uuidString,
-                        tool: prompt.toolName,
-                        description: prompt.description,
-                        arguments: prompt.argumentsJSON,
-                        surface: prompt.surface,
-                        offers_run_lease: prompt.offersRunLease,
-                        presented: prompt.isPresented,
-                        session_id: session
-                    )
-                }
+                let prompts =
+                    session.map { ToolPermissionPromptService.terminalPrompts(session: $0) }
+                    ?? ToolPermissionPromptService.ownerPrompts
+                return prompts.map(ApprovalDTO.init)
             }
             let json =
                 (try? JSONEncoder.osaurusCanonical().encode(ApprovalsResponse(approvals: approvals)))
@@ -6497,7 +6985,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         }
     }
 
-    /// POST /approvals/{id} — answer one card of the terminal's own run.
+    /// POST /approvals/{id}: answer one card. With `session`, a card of the
+    /// terminal's own run (CLI token); without, any card on this Mac's panel
+    /// (the owner, `callerMayAnswerEveryApproval`), through the same
+    /// resolution as the panel's buttons.
     private func handleAnswerApprovalEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
@@ -6540,24 +7031,68 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             return
         }
 
-        guard stateRef.value.cliAccessGranted, let terminalSession = Self.terminalApprovalSession(request.session)
-        else {
-            sendTerminalApprovalForbidden(
-                head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
-            return
+        let terminalSession: String?
+        if request.session != nil {
+            guard stateRef.value.cliAccessGranted, let valid = Self.terminalApprovalSession(request.session) else {
+                sendTerminalApprovalForbidden(
+                    head: head,
+                    context: context,
+                    path: path,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+                return
+            }
+            terminalSession = valid
+        } else {
+            guard callerMayAnswerEveryApproval(context) else {
+                sendApprovalForbidden(
+                    head: head,
+                    context: context,
+                    path: path,
+                    startTime: startTime,
+                    userAgent: userAgent
+                )
+                return
+            }
+            terminalSession = nil
+            if outcome == .alwaysAllow, request.confirm != true {
+                reply(
+                    .badRequest,
+                    #"{"error":"confirmation_required","message":"always_allow lets this tool run for every agent without asking. Send \"confirm\": true to grant it."}"#
+                )
+                return
+            }
         }
+        let answerer = ToolPermissionPromptService.OwnerAnswerer(
+            keyId: stateRef.value.callerAccessKeyNonce,
+            transport: stateRef.value.isSecureChannel ? .secureChannel : .loopback
+        )
 
         let loop = context.eventLoop
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: context.channel, loop: loop)
         runRequestTask(priority: .userInitiated) {
-            let answered = await MainActor.run {
-                ToolPermissionPromptService.resolveFromTerminal(id: promptId, session: terminalSession, outcome: outcome)
+            let json: String? = await MainActor.run {
+                if let terminalSession {
+                    let answered = ToolPermissionPromptService.resolveFromTerminal(
+                        id: promptId,
+                        session: terminalSession,
+                        outcome: outcome
+                    )
+                    return answered ? #"{"ok":true}"# : nil
+                }
+                return ToolPermissionPromptService.resolveFromOwnerAPI(
+                    id: promptId,
+                    outcome: outcome,
+                    answeredBy: answerer
+                )
+                    .map { #"{"decision":""# + Self.decisionName($0) + #"","ok":true}"# }
             }
             // A card that is gone was already answered on the Mac, or its run
-            // ended — say so rather than pretending the decision landed.
-            let status: HTTPResponseStatus = answered ? .ok : .notFound
-            let json = answered ? #"{"ok":true}"# : #"{"error":"approval_not_pending"}"#
+            // ended. Say so rather than pretending the decision landed.
+            let status: HTTPResponseStatus = json == nil ? .notFound : .ok
+            let body = json ?? #"{"error":"approval_not_pending"}"#
             hop {
                 var headers = [("Content-Type", "application/json; charset=utf-8")]
                 headers.append(contentsOf: cors)
@@ -6566,18 +7101,29 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     version: head.version,
                     status: status,
                     headers: headers,
-                    body: json
+                    body: body
                 )
                 self.logRequest(
                     method: "POST",
                     path: path,
                     userAgent: userAgent,
                     requestBody: nil,
-                    responseBody: json,
+                    responseBody: body,
                     responseStatus: Int(status.code),
                     startTime: startTime
                 )
             }
+        }
+    }
+
+    /// The decision word for an answer that was applied, the inverse of
+    /// `promptResolution(for:)`.
+    static func decisionName(_ resolution: ToolPermissionPromptService.PromptResolution) -> String {
+        switch resolution {
+        case .denied: return "deny"
+        case .allowForRun: return "allow_for_run"
+        case .alwaysAllow: return "always_allow"
+        case .allowOnce, .alwaysAllowForAgent, .neverAskForAgent: return "allow_once"
         }
     }
 
@@ -6932,6 +7478,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// tools are confined by the external deny list and key scope instead.
     static let ownerChannelRoutes = [
         "/agents", "/approvals", "/runs", "/tasks", "/memory/ingest", "/memory/context", "/credits/balance",
+        "/chats",
     ]
 
     static func isSecureChannelPath(_ path: String) -> Bool {
@@ -8092,12 +8639,16 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// an authenticated remote (Secure Channel, agent-scoped), the run also
     /// gets host file tools (`file_read`/`file_write`/`file_edit`) confined to
     /// that folder.
+    ///
+    /// `ready` is the same request coming back once its
+    /// `osaurus_attachments` have been read (`readRunAttachments`).
     private func handleAgentRunEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
         path: String,
         startTime: Date,
-        userAgent: String?
+        userAgent: String?,
+        ready: AgentRunWithAttachments? = nil
     ) {
         // Hard-require end-to-end encryption for remote agent runs: a
         // non-loopback plaintext request (including relay-origin traffic)
@@ -8113,8 +8664,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         }
 
         let data: Data
-        let requestBodyString: String?
-        if let body = stateRef.value.requestBodyBuffer {
+        var requestBodyString: String?
+        if let ready {
+            data = Data()
+            requestBodyString = ready.loggedBody
+        } else if let body = stateRef.value.requestBodyBuffer {
             var bodyCopy = body
             let bytes = bodyCopy.readBytes(length: bodyCopy.readableBytes) ?? []
             data = Data(bytes)
@@ -8129,8 +8683,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         // server-side. The shared `ChatCompletionRequest` decoder requires
         // `model`, so inject an empty value when the caller omitted it; the
         // resolver below maps empty/"default" → the agent's effective model.
-        let runDecodeData = Self.injectingEmptyModelIfMissing(data)
-        guard var decodedReq = try? JSONDecoder().decode(ChatCompletionRequest.self, from: runDecodeData) else {
+        guard
+            var decodedReq = ready?.request
+                ?? (try? JSONDecoder().decode(
+                    ChatCompletionRequest.self,
+                    from: Self.injectingEmptyModelIfMissing(data)
+                ))
+        else {
             sendResponse(
                 context: context,
                 version: head.version,
@@ -8149,10 +8708,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             )
             return
         }
+        let rawAttachments = decodedReq.osaurus_attachments
+        decodedReq.osaurus_attachments = nil
+        if rawAttachments != nil { requestBodyString = RequestAttachments.loggedBody(data) }
         // Host-history mode: this Mac's transcript is the conversation, so
         // the caller contributes its system messages and one new user
         // message only (docs/MOBILE_PROTOCOL.md §21.3).
-        if decodedReq.osaurus_history == "host", decodedReq.session_id?.isEmpty == false {
+        if ready == nil, decodedReq.osaurus_history == "host", decodedReq.session_id?.isEmpty == false {
             guard let trimmed = MultiPartyTranscript.hostModeMessages(decodedReq.messages) else {
                 let message = "In host-history mode the last message must be the caller's user message."
                 sendResponse(
@@ -8275,6 +8837,45 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 responseStatus: 403,
                 startTime: startTime,
                 errorMessage: rejection.message
+            )
+            return
+        }
+
+        // `osaurus_session_id` names one of this Mac's chats. Only the owner
+        // may continue one; anyone else's is ignored, as before. An owner's
+        // that is not a chat id is refused before the stream opens.
+        if ownerRun, let raw = req.osaurus_session_id, UUID(uuidString: raw) == nil {
+            let refusal = DispatchSessionContinuation.Refusal.invalidSessionId
+            sendResponse(
+                context: context,
+                version: head.version,
+                status: refusal.status,
+                headers: [("Content-Type", "application/json; charset=utf-8")] + stateRef.value.corsHeaders,
+                body: refusal.bodyJSON
+            )
+            logRequest(
+                method: "POST",
+                path: path,
+                userAgent: userAgent,
+                requestBody: requestBodyString,
+                responseStatus: Int(refusal.status.code),
+                startTime: startTime,
+                errorMessage: refusal.message
+            )
+            return
+        }
+
+        if let rawAttachments {
+            readRunAttachments(
+                rawAttachments,
+                request: req,
+                agentId: agentId,
+                loggedBody: requestBodyString,
+                head: head,
+                context: context,
+                path: path,
+                startTime: startTime,
+                userAgent: userAgent
             )
             return
         }
@@ -8507,6 +9108,46 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 return
             }
 
+            // Continuing a chat (§14.5): an unknown chat, another agent's, or
+            // one a dispatch is replying in (its reply and this run's turns
+            // would interleave) ends the run with the reason, never a run
+            // without the chat. Same checks as the dispatch route.
+            if includeToolDetail, let raw = req.osaurus_session_id, let id = UUID(uuidString: raw),
+                let refusal = await MainActor.run(body: {
+                    DispatchSessionContinuation.runRefusal(
+                        sessionId: id,
+                        agentId: agentId,
+                        callerOwnsThisMac: ownerRun,
+                        startsChat: req.osaurus_create_session == true
+                            && RemoteSessionContinuation.isPairedPhoneKey(callerKeyNonce)
+                    )
+                })
+            {
+                let msg = DispatchSessionContinuation.streamErrorMessage(refusal)
+                RemoteAgentRunLog.serverError(
+                    "run agent=\(agentId.uuidString) REFUSED session=\(id.uuidString) error=\(refusal.code)"
+                )
+                hop {
+                    writerBound.value.writeStructuredError(
+                        message: msg,
+                        type: "invalid_request_error",
+                        code: refusal.code,
+                        context: ctx.value
+                    )
+                    writerBound.value.writeEnd(ctx.value)
+                }
+                logSelf.logRequest(
+                    method: "POST",
+                    path: path,
+                    userAgent: logUserAgent,
+                    requestBody: logRequestBody,
+                    responseStatus: 200,
+                    startTime: logStartTime,
+                    errorMessage: msg
+                )
+                return
+            }
+
             // Resolve model: a Mode 2 caller omits `model` (decoded as empty),
             // and older clients send the "default" sentinel. Both resolve to
             // the agent's effective model server-side.
@@ -8701,6 +9342,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 modelOverride: model
             )
             var messages = enrichedReq.messages
+            // Enrichment rebuilds the user message; the turn a chat saves for
+            // it goes back on.
+            if let sentTurn = req.messages.last(where: { $0.role == "user" })?.sentTurn,
+                let index = messages.lastIndex(where: { $0.role == "user" })
+            {
+                messages[index].sentTurn = sentTurn
+            }
             // Osaurus Connect: continuing one of the Mac's own chats. Its
             // stored turns become the context, and the turns this run adds
             // are appended back to it below (docs/MOBILE_PROTOCOL.md §14.5).
@@ -8730,7 +9378,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             // request messages and everything the loop appends).
             let persistFrom = SendableInt(0)
             if let continuedSessionId {
-                let history = await RemoteSessionContinuation.history(for: continuedSessionId)
+                let pickerItems = await ModelPickerItemCache.shared.currentItems()
+                let history = await RemoteSessionContinuation.history(
+                    for: continuedSessionId,
+                    supportsImages: ChatSession.modelSupportsImages(modelId: model, pickerItems: pickerItems)
+                )
                 // Keep the composed system prompt first, then the stored
                 // conversation, then this request's new messages.
                 let systemCount = messages.prefix(while: { $0.role == "system" }).count
@@ -10081,6 +10733,137 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         )
     }
 
+    /// A `/run` request whose `osaurus_attachments` are on its messages.
+    private struct AgentRunWithAttachments {
+        let request: ChatCompletionRequest
+        let loggedBody: String?
+    }
+
+    /// Reads a run's `osaurus_attachments` before the stream opens, so a
+    /// refusal is a plain HTTP status, then hands the request back to
+    /// `handleAgentRunEndpoint` with the files on its last user message.
+    private func readRunAttachments(
+        _ raw: JSONValue,
+        request: ChatCompletionRequest,
+        agentId: UUID,
+        loggedBody: String?,
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        let cors = stateRef.value.corsHeaders
+        guard callerMayReadChatContent(context) else {
+            sendAttachmentRefusal(
+                .ownerOnly,
+                requestBody: loggedBody,
+                cors: cors,
+                head: head,
+                context: context,
+                path: path,
+                startTime: startTime,
+                userAgent: userAgent
+            )
+            return
+        }
+        let loop = context.eventLoop
+        let ctx = NIOLoopBound(context, eventLoop: loop)
+        let hop = Self.makeHop(channel: context.channel, loop: loop)
+        _ = runRequestTask(priority: .userInitiated) {
+            do {
+                let items = try RequestAttachments.check(raw.anyValue)
+                let attachments = try await RequestAttachments.attachments(from: items)
+                if attachments.hasImages, let model = await Self.modelWithoutVision(for: request, agentId: agentId) {
+                    throw RequestAttachments.Refusal.noVision(model: model)
+                }
+                var run = request
+                if !attachments.isEmpty {
+                    guard let messages = RequestAttachments.adding(attachments, to: request.messages) else {
+                        throw RequestAttachments.Refusal.invalid("Attachments need a user message to go with.")
+                    }
+                    run.messages = messages
+                }
+                let ready = AgentRunWithAttachments(request: run, loggedBody: loggedBody)
+                hop {
+                    self.handleAgentRunEndpoint(
+                        head: head,
+                        context: ctx.value,
+                        path: path,
+                        startTime: startTime,
+                        userAgent: userAgent,
+                        ready: ready
+                    )
+                }
+            } catch {
+                let refusal = error as? RequestAttachments.Refusal ?? .invalid("The attachments can't be read.")
+                hop {
+                    self.sendAttachmentRefusal(
+                        refusal,
+                        requestBody: loggedBody,
+                        cors: cors,
+                        head: head,
+                        context: ctx.value,
+                        path: path,
+                        startTime: startTime,
+                        userAgent: userAgent
+                    )
+                }
+            }
+        }
+    }
+
+    /// The model an owner's run will use, when it can't read pictures (the
+    /// composer's own check). Nil when it can, and when the run is refused
+    /// for another reason anyway (a harness agent, no model).
+    private static func modelWithoutVision(for request: ChatCompletionRequest, agentId: UUID) async -> String? {
+        let named = request.model.isEmpty || request.model == "default" ? nil : request.model
+        let (isHarness, configured) = await MainActor.run {
+            let manager = AgentManager.shared
+            return (
+                manager.effectiveHarness(for: agentId) != nil,
+                manager.lockedModel(for: agentId) ?? named ?? manager.effectiveModel(for: agentId)
+            )
+        }
+        guard !isHarness else { return nil }
+        var model = configured
+        if model == nil {
+            model = await ModelRuntime.shared.cachedModelSummaries().first(where: { $0.isCurrent })?.name
+        }
+        guard let model, !model.isEmpty else { return nil }
+        let pickerItems = await ModelPickerItemCache.shared.currentItems()
+        return ChatSession.modelSupportsImages(modelId: model, pickerItems: pickerItems) ? nil : model
+    }
+
+    private func sendAttachmentRefusal(
+        _ refusal: RequestAttachments.Refusal,
+        requestBody: String?,
+        cors: [(String, String)],
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        sendResponse(
+            context: context,
+            version: head.version,
+            status: refusal.status,
+            headers: [("Content-Type", "application/json; charset=utf-8")] + cors,
+            body: refusal.bodyJSON
+        )
+        logRequest(
+            method: "POST",
+            path: path,
+            userAgent: userAgent,
+            requestBody: requestBody,
+            responseBody: refusal.bodyJSON,
+            responseStatus: Int(refusal.status.code),
+            startTime: startTime,
+            errorMessage: refusal.message
+        )
+    }
+
     // MARK: - Dispatch & Task Endpoints
 
     nonisolated static func shouldBindExternalSurfaceForDispatch(isLoopback: Bool) -> Bool {
@@ -10122,7 +10905,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             var bodyCopy = body
             let bytes = bodyCopy.readBytes(length: bodyCopy.readableBytes) ?? []
             data = Data(bytes)
-            requestBodyString = String(decoding: data, as: UTF8.self)
+            requestBodyString = RequestAttachments.loggedBody(data)
         } else {
             data = Data()
             requestBodyString = nil
@@ -10156,6 +10939,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let authedAudience = stateRef.value.authedAudience
         let authedScopeIsMaster = stateRef.value.authedScopeIsMaster
         let authedKeyNonce: String? = isLoopback ? nil : inboundConnectionInfo()?.accessKeyId
+        // The gate `/agents/{id}/run` applies to `osaurus_session_id`.
+        let ownerCaller = callerOwnsThisMac(context)
+        let mayAttach = callerMayReadChatContent(context)
 
         runRequestTask(priority: .userInitiated) {
             // Workspace-minted keys are refused here: a detached dispatch has
@@ -10294,9 +11080,34 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 return
             }
 
+            // The owner's pictures and documents. One that can't be taken
+            // refuses the dispatch with its reason; nothing is sent.
+            let attachments: [Attachment]
+            do {
+                let raw = json[RequestAttachments.field]
+                if let raw, !(raw is NSNull), !mayAttach { throw RequestAttachments.Refusal.ownerOnly }
+                attachments = try await RequestAttachments.attachments(from: RequestAttachments.check(raw))
+            } catch {
+                let refusal = error as? RequestAttachments.Refusal ?? .invalid("The attachments can't be read.")
+                hop {
+                    self.sendAttachmentRefusal(
+                        refusal,
+                        requestBody: requestBodyString,
+                        cors: cors,
+                        head: head,
+                        context: ctx.value,
+                        path: path,
+                        startTime: logStartTime,
+                        userAgent: logUserAgent
+                    )
+                }
+                return
+            }
+
             // Empty/whitespace prompts make `ChatSession.send` no-op, leaving
             // the dispatched task hanging in `.running` until the watchdog.
-            guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            // With files the message can be empty, as in the Mac's composer.
+            guard !attachments.isEmpty || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 hop {
                     var headers = [("Content-Type", "application/json; charset=utf-8")]
                     headers.append(contentsOf: cors)
@@ -10324,16 +11135,78 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 keyNonce: authedKeyNonce
             )
 
-            let request = DispatchRequest(
-                id: requestId,
-                prompt: prompt,
-                agentId: agentId,
-                title: title,
-                showToast: true,
-                source: .http,
-                externalSessionKey: externalSessionKey,
-                externalSurface: Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback)
-            )
+            // The owner continuing one of this Mac's chats: the prompt is
+            // that chat's next user turn. Refused with its reason when it
+            // can't be, never run as a new chat instead.
+            var continuedSessionId: UUID?
+            if let named = DispatchSessionContinuation.requestedSessionId(in: json) {
+                var refusal: DispatchSessionContinuation.Refusal?
+                switch named {
+                case .failure(let invalid):
+                    refusal = ownerCaller ? invalid : .ownerOnly
+                case .success(let id):
+                    refusal = await MainActor.run {
+                        DispatchSessionContinuation.refusal(
+                            sessionId: id,
+                            agentId: agentId,
+                            prompt: prompt,
+                            callerOwnsThisMac: ownerCaller
+                        )
+                    }
+                    if refusal == nil { continuedSessionId = id }
+                }
+                if let refusal {
+                    let bodyJSON = refusal.bodyJSON
+                    hop {
+                        var headers = [("Content-Type", "application/json; charset=utf-8")]
+                        headers.append(contentsOf: cors)
+                        self.sendResponse(
+                            context: ctx.value,
+                            version: head.version,
+                            status: refusal.status,
+                            headers: headers,
+                            body: bodyJSON
+                        )
+                    }
+                    logSelf.logRequest(
+                        method: "POST",
+                        path: path,
+                        userAgent: logUserAgent,
+                        requestBody: requestBodyString,
+                        responseBody: bodyJSON,
+                        responseStatus: Int(refusal.status.code),
+                        startTime: logStartTime,
+                        errorMessage: refusal.message
+                    )
+                    return
+                }
+            }
+
+            let request: DispatchRequest
+            if let continuedSessionId {
+                request = await MainActor.run {
+                    DispatchSessionContinuation.request(
+                        prompt: prompt,
+                        agentId: agentId,
+                        sessionId: continuedSessionId,
+                        externalSurface: Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback),
+                        attachments: attachments
+                    )
+                }
+            } else {
+                var fresh = DispatchRequest(
+                    id: requestId,
+                    prompt: prompt,
+                    agentId: agentId,
+                    title: title,
+                    showToast: true,
+                    source: .http,
+                    externalSessionKey: externalSessionKey,
+                    externalSurface: Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback)
+                )
+                fresh.attachments = attachments
+                request = fresh
+            }
 
             let handle: DispatchHandle?
             if Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback) {
@@ -10359,12 +11232,28 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     )
                 }
                 let pollUrl = "/v1/tasks/\(resolvedId)"
-                let resp: [String: Any] = ["id": resolvedId, "status": "running", "poll_url": pollUrl]
+                // The dispatch's chat is the task's own id: named once more
+                // as the chat, so a client need not poll to learn it.
+                let resp: [String: Any] = [
+                    "id": resolvedId, "status": "running", "poll_url": pollUrl, "osaurus_session_id": resolvedId,
+                ]
                 responseBody =
                     (try? JSONSerialization.data(withJSONObject: resp, options: .osaurusCanonical))
                     .flatMap { String(decoding: $0, as: UTF8.self) }
                     ?? "{}"
                 status = .accepted
+            } else if let continuedSessionId {
+                // Checked above, so the chat changed meanwhile, or the
+                // dispatcher refused for its own reason.
+                let refusal = await MainActor.run {
+                    DispatchSessionContinuation.refusalAfterDispatchFailed(
+                        sessionId: continuedSessionId,
+                        agentId: agentId,
+                        prompt: prompt
+                    )
+                }
+                responseBody = refusal.bodyJSON
+                status = refusal.status
             } else {
                 responseBody =
                     #"{"error":"task_limit_reached","message":"Maximum concurrent background tasks reached"}"#
@@ -15247,11 +16136,19 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             // chat agent bound, which only a live harness token provides.
             let entries = await MainActor.run {
                 ToolRegistry.shared.listTools().filter { entry in
-                    guard entry.enabled, !ToolRegistry.externallyDeniedToolNames.contains(entry.name) else {
+                    // The chat tools reach only a live harness token's chat.
+                    let denied =
+                        ToolRegistry.externallyDeniedToolNames.contains(entry.name)
+                        && !(harnessGrant?.chatId != nil && ChatRelayPolicy.toolNames.contains(entry.name))
+                    guard entry.enabled, !denied else {
                         return false
                     }
                     guard let harnessGrant else {
                         return !ToolRegistry.shared.requiresAgentContext(entry.name)
+                    }
+                    guard entry.name != HarnessClarifyBridge.toolName else {
+                        return HarnessGrantStore.agentPolicyAllows(harnessGrant, toolName: entry.name)
+                            && HarnessClarifyBridge.canList(grant: harnessGrant)
                     }
                     return HarnessGrantStore.agentPolicyAllows(harnessGrant, toolName: entry.name)
                 }
@@ -15266,7 +16163,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     "name": e.name,
                     "description": narrowed
                         ? OsaurusInspectTool.architectDescription
-                        : bridgedClarify ? HarnessClarifyBridge.description : e.description,
+                        : bridgedClarify
+                            ? (architectInspect
+                                ? HarnessClarifyBridge.description : HarnessClarifyBridge.agentToolDescription)
+                            : e.description,
                 ]
                 if let params = narrowed ? OsaurusInspectTool.architectParameters : e.parameters {
                     obj["inputSchema"] = params.anyValue
@@ -15399,7 +16299,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         // External deny list: app-only tool classes are never invocable
         // through the MCP bridge (they're also hidden from `/mcp/tools`).
         // Refuse before any schema validation or gating.
-        if ToolRegistry.externallyDeniedToolNames.contains(req.name) {
+        // The chat relay tools are the one exception, and only for a live
+        // harness token: the bridge then binds that token's chat as sender.
+        let relayHarnessCall =
+            ChatRelayPolicy.toolNames.contains(req.name) && resolvedHarnessGrant(head: head)?.chatId != nil
+        if ToolRegistry.externallyDeniedToolNames.contains(req.name), !relayHarnessCall {
             let message =
                 "'\(req.name)' is not available to external callers. App-only tools can only run from the Osaurus app."
             let bodyJSON = #"{"error":"tool_not_exposable","message":"\#(message)"}"#
@@ -15570,14 +16474,16 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                         tool: toolName,
                         retryable: false
                     )
-                } else if let bridgeGrant, HarnessGrantStore.builtInLoopToolNames.contains(toolName) {
-                    let refusal = await MainActor.run {
-                        AgentManager.shared.harnessUnsupportedError(for: bridgeGrant.agentId)
-                    }
+                } else if let bridgeGrant,
+                    let refusal = await MainActor.run(body: {
+                        HarnessGrantStore.loopToolRefusal(bridgeGrant, toolName: toolName)
+                    })
+                {
+                    // Browser Use never runs for a harness agent; Computer
+                    // Use runs on its own model, from a chat open here.
                     result = ToolEnvelope.failure(
                         kind: .unavailable,
-                        message: refusal?.localizedDescription
-                            ?? "Tool '\(toolName)' runs Osaurus's own agent loop and can't be called with an agent token.",
+                        message: refusal,
                         tool: toolName,
                         retryable: false
                     )
@@ -15718,6 +16624,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let chatId = grant?.chatId
         if toolName == HarnessClarifyBridge.toolName, let chatId, grant?.agentId == Agent.architectId {
             return await HarnessClarifyBridge.execute(chatId: chatId, argumentsJSON: argumentsJSON)
+        }
+        if toolName == HarnessClarifyBridge.toolName, let grant, grant.agentId != Agent.architectId {
+            return await HarnessClarifyBridge.executeForAgent(grant: grant, argumentsJSON: argumentsJSON)
         }
         let sessionId = chatId?.uuidString ?? ChatExecutionContext.currentSessionId
         let execute: @Sendable () async throws -> String = {

@@ -47,9 +47,18 @@ public enum AttachmentBlobStore {
         OsaurusPaths.chatHistory().appendingPathComponent("blobs", isDirectory: true)
     }
 
+    /// Whether `hash` is a content hash as `contentHash` makes them: exactly
+    /// 64 lowercase hex characters. A reference that came from elsewhere (a
+    /// synced chat) could otherwise carry `../` and name a file outside
+    /// `blobsDir()`, so `read`, `exists` and `delete` refuse anything else.
+    public static func isValidHash(_ hash: String) -> Bool {
+        hash.utf8.count == 64 && hash.utf8.allSatisfy { (0x30 ... 0x39).contains($0) || (0x61 ... 0x66).contains($0) }
+    }
+
     /// Logical (plaintext) blob path `~/.osaurus/chat-history/blobs/<sha256>`.
     /// In plaintext mode the bytes live here; in encrypted mode the `.osec`
-    /// twin (`blobURL(for:)`) holds the AES-GCM envelope instead.
+    /// twin (`blobURL(for:)`) holds the AES-GCM envelope instead. Callers
+    /// with a hash they did not make check `isValidHash` first.
     public static func logicalBlobURL(for sha256: String) -> URL {
         blobsDir().appendingPathComponent(sha256)
     }
@@ -96,6 +105,7 @@ public enum AttachmentBlobStore {
     /// Read the blob with the given content hash (detection-first: plaintext
     /// twin preferred, `.osec` decrypted otherwise).
     public static func read(_ hash: String) throws -> Data {
+        guard isValidHash(hash) else { throw AttachmentBlobError.readFailed("not a content hash") }
         do {
             return try EncryptedFileStore.readPolicyAware(plaintextURL: logicalBlobURL(for: hash))
         } catch {
@@ -103,14 +113,17 @@ public enum AttachmentBlobStore {
         }
     }
 
-    /// Returns true when a blob with this hash exists on disk (either twin).
+    /// Returns true when a blob with this hash exists on disk (either twin);
+    /// false for a malformed hash.
     public static func exists(_ hash: String) -> Bool {
-        EncryptedFileStore.existingTwin(forPlaintextURL: logicalBlobURL(for: hash)) != nil
+        guard isValidHash(hash) else { return false }
+        return EncryptedFileStore.existingTwin(forPlaintextURL: logicalBlobURL(for: hash)) != nil
     }
 
-    /// Delete a blob. Caller is responsible for ensuring no other turn
-    /// references it.
+    /// Delete a blob; a malformed hash deletes nothing. Caller is
+    /// responsible for ensuring no other turn references it.
     public static func delete(_ hash: String) {
+        guard isValidHash(hash) else { return }
         EncryptedFileStore.removeTwins(forPlaintextURL: logicalBlobURL(for: hash))
     }
 

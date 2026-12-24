@@ -244,7 +244,9 @@ final class ChatSession: ObservableObject {
     /// True while a hibernated tab's transcript is being read from disk
     /// (`ChatWindowState.wake`). The chat surface shows a loading state
     /// instead of the empty-chat greeting for the gap.
-    @Published var isHydratingTranscript: Bool = false
+    @Published var isHydratingTranscript: Bool = false {
+        didSet { if oldValue, !isHydratingTranscript { HostTurnDelivery.nudge() } }
+    }
 
     @Published var isStreaming: Bool = false {
         didSet {
@@ -299,6 +301,12 @@ final class ChatSession: ObservableObject {
     }
 
     @Published var lastStreamError: String?
+    /// What kind of failure `lastStreamError` is, when not a model error
+    /// (the default). Read when the run ends to flag the chat failed.
+    var lastStreamFailureKind: ChatTurnFailure.Kind?
+    /// The run ended on a tool the user declined: an error for the loop,
+    /// but the user's own choice, so the chat is not flagged failed.
+    var lastStreamEndedOnUserDecline = false
     var delegatedToolFailure = DelegatedToolFailureState()
     /// The classified terminal tool failure of the active run, read when the
     /// loop closes the turn on it.
@@ -349,8 +357,15 @@ final class ChatSession: ObservableObject {
     /// COMPLETED that would otherwise fire when `isStreaming` goes false
     /// on the intercept.
     @Published var awaitingClarify: ClarifyPayload? {
-        didSet { syncClarifyAttention() }
+        didSet {
+            clarifyDismissed = false
+            syncClarifyAttention()
+            if oldValue != nil, awaitingClarify == nil { HostTurnDelivery.nudge() }
+        }
     }
+    /// The person closed the question's card without answering. The question
+    /// stays in the transcript, and messages from other chats go ahead.
+    private var clarifyDismissed = false
     /// The attention item mirroring `awaitingClarify` on notifications and
     /// the phone.
     var clarifyAttentionId: UUID?
@@ -433,6 +448,14 @@ final class ChatSession: ObservableObject {
     @Published var modelControls: [String: ChatModelControls] = [:]
     @Published var nextTurnOverrides = ChatTurnOverrides()
     @Published var turnParametersError: String?
+    /// Why a UserPromptSubmit hook blocked the last message (ChatSession+Hooks.swift).
+    @Published var promptHookNotice: String?
+    var hookState = ChatHookState()
+
+    /// No run, handshake or queued work, so a hook may start the next turn.
+    var isIdleForHookContinuation: Bool {
+        activeRunId == nil && !isStreaming && preSendHandshakeTask == nil
+    }
 
     func captureGenerationControls(overrides: ChatTurnOverrides? = nil) -> ChatTurnGenerationControls {
         let saved = AgentManager.shared.effectiveGenerationSettings(for: agentId ?? Agent.defaultId)
@@ -641,6 +664,12 @@ final class ChatSession: ObservableObject {
     /// Whether this run appended a new user turn. Regeneration sends reuse
     /// historical user turns and must not pop one during privacy-cancel rollback.
     private var appendedUserTurnForCurrentRun = false
+    /// The host-authored turn this run answers, if it is one. Its text is
+    /// never the person's draft.
+    private var hostTurnForCurrentRun: UUID?
+    /// When the last run ended, so a queued message left behind by a stopped
+    /// or failed run is not sent the moment it ends (`takeHostTurn`).
+    private var lastRunEndedAt: Date?
     /// True while a send is parked on the pre-send warm-up handshake (the
     /// in-flight warm-up generation may still be loading the model). Drives a
     /// placeholder typing-indicator row so the wait shows "Loading Model..."
@@ -779,7 +808,9 @@ final class ChatSession: ObservableObject {
 
     /// Live compaction progress, rendered by the Context Budget popover
     /// (inline) and the compaction dialog.
-    @Published var compactionState: ContextCompactionUIState = .idle
+    @Published var compactionState: ContextCompactionUIState = .idle {
+        didSet { if oldValue.isRunning, !compactionState.isRunning { HostTurnDelivery.nudge() } }
+    }
 
     /// Presents `CompactionDialogView`: the first-run model picker, or the
     /// live-progress sheet for auto-triggered runs.
@@ -2352,11 +2383,19 @@ final class ChatSession: ObservableObject {
     /// (`SubagentAdmission` + `SubagentResidency` coexistence/handoff), so
     /// this user-facing refusal must not apply.
     var refusesLocalBusySend: Bool {
-        Self.refusesLocalBusySend(
+        #if DEBUG
+            if refusesLocalBusySendForTesting { return true }
+        #endif
+        return Self.refusesLocalBusySend(
             source: source,
             localModelBusyInOtherWindow: localModelBusyInOtherWindow
         )
     }
+
+    #if DEBUG
+        /// Stands in for another window streaming a local model.
+        var refusesLocalBusySendForTesting = false
+    #endif
 
     /// Pure contract for `refusesLocalBusySend` (unit-testable without live
     /// window/registry state).
@@ -2895,7 +2934,7 @@ final class ChatSession: ObservableObject {
     /// XML-entity-escaped so that a hostile document cannot forge a closing
     /// `</attached_document>` tag or inject bracketed pseudo-tool markers that
     /// would otherwise reach the model as control text.
-    static func buildUserMessageText(content: String, attachments: [Attachment]) -> String {
+    nonisolated static func buildUserMessageText(content: String, attachments: [Attachment]) -> String {
         let docs = attachments.filter(\.isDocument)
         guard !docs.isEmpty else { return content }
 
@@ -3089,13 +3128,13 @@ final class ChatSession: ObservableObject {
         xmlEscape(normalizedAttachmentName(raw))
     }
 
-    private static func normalizedAttachmentName(_ raw: String) -> String {
+    private nonisolated static func normalizedAttachmentName(_ raw: String) -> String {
         let basename = (raw as NSString).lastPathComponent
         let trimmed = basename.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "attachment" : trimmed
     }
 
-    private static func attachedDocumentAttributes(for attachment: Attachment, rawName: String) -> String {
+    private nonisolated static func attachedDocumentAttributes(for attachment: Attachment, rawName: String) -> String {
         var attributes: [(name: String, value: String)] = [
             ("name", normalizedAttachmentName(rawName))
         ]
@@ -3110,7 +3149,7 @@ final class ChatSession: ObservableObject {
             .joined(separator: " ")
     }
 
-    private static func xmlEscape(_ s: String) -> String {
+    private nonisolated static func xmlEscape(_ s: String) -> String {
         s
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
@@ -3132,6 +3171,10 @@ final class ChatSession: ObservableObject {
     }
 
     func sendCurrent(directUserSend: Bool = false) {
+        if handleClaudeCodeFastModeCommand(input, attachments: pendingAttachments) {
+            input = ""
+            return
+        }
         do { try nextTurnOverrides.validate(); turnParametersError = nil }
         catch { turnParametersError = error.localizedDescription; return }
         // A normal UI send can arrive before SwiftUI has redrawn the composer
@@ -3143,6 +3186,12 @@ final class ChatSession: ObservableObject {
             return
         }
         guard !isStreaming else { return }
+        // A run (often a message from another chat) has begun but doesn't
+        // stream yet: `send` would refuse the draft after it was cleared.
+        if activeRunId != nil {
+            enqueueSend(input, attachments: pendingAttachments)
+            return
+        }
         // The phone is replying in this chat: held until its turns are in
         // (`sendHeldForPhone`), so the two never interleave.
         if let sessionId, RemoteSessionContinuation.isPhoneReplying(sessionId) {
@@ -3317,6 +3366,11 @@ final class ChatSession: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasContent = !trimmed.isEmpty || !attachments.isEmpty
         guard hasContent else { return }
+        // `/fast` applies now, even mid-reply; it is never queued as a turn.
+        if handleClaudeCodeFastModeCommand(trimmed, attachments: attachments) {
+            input = ""
+            return
+        }
         do { try nextTurnOverrides.validate(); turnParametersError = nil }
         catch { turnParametersError = error.localizedDescription; return }
         if let replaced = queuedSend {
@@ -3555,6 +3609,8 @@ final class ChatSession: ObservableObject {
         turns.append(turn)
         isDirty = true
         rebuildVisibleBlocks()
+        clarifyDismissed = true
+        HostTurnDelivery.nudge()
     }
 
     /// Capture a screenshot from the local `/screenshot` slash command and
@@ -5439,6 +5495,7 @@ final class ChatSession: ObservableObject {
     ) {
         // `stop()` also lands here when idle (every session switch / reset).
         let hadLiveRun = isStreaming || currentTask != nil
+        if hadLiveRun { lastRunEndedAt = Date() }
         currentTask = nil
         if waitingForFolder { waitingForFolder = false }
         isStreaming = false
@@ -5467,6 +5524,14 @@ final class ChatSession: ObservableObject {
             speculativeDecoding: settledInference?.speculativeDecoding)
         rebuildVisibleBlocks()
         save()
+        // Chat messages this turn received and left unanswered are
+        // acknowledged to their senders; notes waiting for it are written.
+        if hadLiveRun, let sid = sessionId {
+            let ended = turns
+            ChatRelayService.shared.turnEnded(chatId: sid) { text in
+                ended.contains { $0.role == .user && $0.content.contains(text) }
+            }
+        }
         OnboardingFirstRun.shared.runEnded(in: self)
         if let sid = sessionId, let sessionState {
             // A new chat gets its id in `save()`; the next turn's
@@ -5494,7 +5559,12 @@ final class ChatSession: ObservableObject {
             flushQueuedSendIfEligible()
         }
         suppressQueuedSendFlushForCurrentRun = false
+        runStopHooksIfEligible(turnRan: hadLiveRun, folderContinuationPending: pendingWorkingFolderContinuation)
         continueAfterWorkingFolderAttachIfEligible()
+        hostTurnForCurrentRun = activeRunId == nil ? nil : hostTurnForCurrentRun
+        // After the person's queued message, which goes first. Not for a
+        // cleanup without a run: loading a chat to offer it a turn does one.
+        if hadLiveRun { HostTurnDelivery.nudge() }
     }
 
     /// The user stopped this turn; extraction never runs on it.
@@ -6115,6 +6185,34 @@ final class ChatSession: ObservableObject {
         return formatter
     }()
 
+    /// Flags this chat "failed, needs your attention" when the run that is
+    /// ending hit an error the user must see. Not after a Stop, a clean
+    /// run, or a tool the user declined.
+    private func reportTurnFailureIfNeeded() {
+        guard let sessionId,
+            let failure = ChatTurnFailure.forFinishedRun(
+                stopRequested: stopRequested,
+                errorMessage: lastStreamError,
+                kind: lastStreamFailureKind,
+                userDeclinedTool: lastStreamEndedOnUserDecline
+            )
+        else { return }
+        SessionActivityMonitor.shared.recordFailure(sessionId, failure)
+    }
+
+    /// Whether the newest tool result in `turns` is the user declining the
+    /// call (an approval answered Deny).
+    static func lastToolResultWasUserDeclined(in turns: [ChatTurn]) -> Bool {
+        for turn in turns.reversed() where turn.role == .assistant {
+            guard let calls = turn.toolCalls, !calls.isEmpty else { continue }
+            for call in calls.reversed() {
+                guard let result = turn.toolResults[call.id] else { continue }
+                return ChatTurnFailure.isUserDeclinedToolResult(result)
+            }
+        }
+        return false
+    }
+
     private func finalizeRun(
         runId: UUID?,
         persistConversationArtifacts: Bool,
@@ -6132,6 +6230,7 @@ final class ChatSession: ObservableObject {
         inFlightMarkerId = nil
         let context = activeRunContext
         let runCompletedCleanly = !stopRequested && lastStreamError == nil
+        reportTurnFailureIfNeeded()
 
         // A user Stop leaves the engine reporting its own natural `stop`, so the
         // persisted turn was indistinguishable from one that finished on its own
@@ -7597,7 +7696,8 @@ final class ChatSession: ObservableObject {
         directUserSend: Bool = false,
         taskIntent: ChatTaskIntent? = nil,
         generationControls: ChatTurnGenerationControls? = nil,
-        turnOverrides: ChatTurnOverrides? = nil
+        turnOverrides: ChatTurnOverrides? = nil,
+        hostTurnId: UUID? = nil
     ) {
         let alignmentRepairModel = directUserSend && source == .chat && !isRemoteAgentTarget
             ? selectedModel.flatMap { ModelManager.findInstalledModel(named: $0)?.id } : nil
@@ -7622,16 +7722,25 @@ final class ChatSession: ObservableObject {
             restoreTurnsRollbackAfterAbortedRegeneration()
             return
         }
+        // `/fast` in a Claude Code chat is a local setting, never a turn.
+        // Host continuations (relay and inbox deliveries) never toggle it.
+        if hasContent, taskIntent != .hostContinuation,
+            handleClaudeCodeFastModeCommand(trimmed, attachments: attachments)
+        {
+            return
+        }
         // A turn from anyone but the host: results kept for this chat may
         // continue it again (`HostContinuationInbox.maxChain`).
         if taskIntent != .hostContinuation, let sessionId {
             HostContinuationInbox.shared.noteTurn(sessionId: sessionId)
+            // Chats messaging each other may do so again (`ChatRelayEngine.maxAutomaticExchanges`).
+            ChatRelayService.shared.noteHumanTurn(chatId: sessionId)
         }
         // Another Mac runs this chat's agent: the turn goes to it. It can't
         // regenerate a turn it already answered.
         if let host = hostDeviceElsewhere {
             if hasContent {
-                sendToHost(trimmed, attachments: attachments, host: host)
+                sendToHost(trimmed, attachments: attachments, host: host, turnId: hostTurnId)
             } else {
                 restoreTurnsRollbackAfterAbortedRegeneration()
             }
@@ -7651,7 +7760,9 @@ final class ChatSession: ObservableObject {
         // Every other send path (queued flush, regeneration, voice) waits for
         // the phone's run in this chat too; a message is held, not lost.
         if let sessionId, RemoteSessionContinuation.isPhoneReplying(sessionId) {
-            if hasContent {
+            // A host turn stays with its sender, which offers it again: the
+            // slot is the person's.
+            if hasContent, hostTurnId == nil {
                 queuedSend = QueuedSend(text: trimmed, attachments: attachments, oneOffSkillId: pendingOneOffSkillId)
             }
             restoreTurnsRollbackAfterAbortedRegeneration()
@@ -7667,7 +7778,9 @@ final class ChatSession: ObservableObject {
             restoreTurnsRollbackAfterAbortedRegeneration()
             return
         }
-        if hasContent, !bypassesOnboarding, source == .chat, OnboardingFirstRun.shared.routesTypedMessage(in: self) {
+        if hasContent, hostTurnId == nil, !bypassesOnboarding, source == .chat,
+            OnboardingFirstRun.shared.routesTypedMessage(in: self)
+        {
             OnboardingFirstRun.shared.routeTyped(trimmed, attachments: attachments, in: self)
             return
         }
@@ -7685,6 +7798,13 @@ final class ChatSession: ObservableObject {
         if hasContent, generationControls == nil, turnOverrides == nil {
             nextTurnOverrides = ChatTurnOverrides()
         }
+        promptHookNotice = nil
+        // SessionStart / UserPromptSubmit hooks that must pass first. nil
+        // (always, with hooks off) keeps the synchronous send below.
+        let promptHooks = preparePromptHooks(
+            hasContent: hasContent,
+            isHostContinuation: resolvedTaskIntent == .hostContinuation
+        )
 
         // A new send supersedes the previous turn's follow-up suggestions:
         // clear them so stale rows never linger beneath an older message while
@@ -7745,7 +7865,7 @@ final class ChatSession: ObservableObject {
         // turn is appended inside send() (callers and tests rely on this).
         // Only a model switch still settling or an in-flight warm-up
         // generation requires the async handshake first.
-        guard warmupController.needsPreSendHandshake else {
+        guard warmupController.needsPreSendHandshake || promptHooks != nil else {
             dispatchSend(
                 trimmed: trimmed,
                 taskIntent: resolvedTaskIntent,
@@ -7755,7 +7875,8 @@ final class ChatSession: ObservableObject {
                 alignmentRepairModel: alignmentRepairModel,
                 author: author,
                 generationControls: controls,
-                storedTurnOptions: storedTurnOptions
+                storedTurnOptions: storedTurnOptions,
+                hostTurnId: hostTurnId
             )
             return
         }
@@ -7769,7 +7890,7 @@ final class ChatSession: ObservableObject {
         var preAppendIntroducedFirstTurn = false
         if hasContent {
             preAppendIntroducedFirstTurn = turns.isEmpty
-            let turn = ChatTurn(role: .user, content: trimmed, attachments: attachments)
+            let turn = ChatTurn(role: .user, content: trimmed, attachments: attachments, id: hostTurnId ?? UUID())
             turn.author = author
             turn.generationControls = controls
             turns.append(turn)
@@ -7794,12 +7915,31 @@ final class ChatSession: ObservableObject {
                 self.preSendHandshakeEpoch == handshakeEpoch
             else { return }
 
+            var sendAttachments = attachments
+            if let promptHooks {
+                let hookResult = await self.runPromptHooks(promptHooks, prompt: trimmed)
+                guard !Task.isCancelled, self.preSendHandshakeEpoch == handshakeEpoch else { return }
+                if hookResult.blocked {
+                    self.preSendHandshakeTask = nil
+                    self.awaitingPreSendHandshake = false
+                    self.rollbackPreAppendedUserTurn(preAppendedUserTurn, restoringDraft: (trimmed, attachments))
+                    self.restoreTurnsRollbackAfterAbortedRegeneration()
+                    self.promptHookNotice = Self.promptBlockedNotice(reason: hookResult.blockReason)
+                    self.rebuildVisibleBlocks()
+                    return
+                }
+                if let context = Self.hookContextAttachment(hookResult.additionalContext) {
+                    sendAttachments.append(context)
+                    preAppendedUserTurn?.attachments = sendAttachments
+                }
+            }
+
             self.preSendHandshakeTask = nil
             self.awaitingPreSendHandshake = false
             self.dispatchSend(
                 trimmed: trimmed,
                 taskIntent: resolvedTaskIntent,
-                attachments: attachments,
+                attachments: sendAttachments,
                 hasContent: hasContent,
                 preAppendedUserTurn: preAppendedUserTurn,
                 preAppendIntroducedFirstTurn: preAppendIntroducedFirstTurn,
@@ -7808,9 +7948,67 @@ final class ChatSession: ObservableObject {
                 awaitedPreSendHandshake: true,
                 alignmentRepairModel: alignmentRepairModel,
                 generationControls: controls,
-                storedTurnOptions: storedTurnOptions
+                storedTurnOptions: storedTurnOptions,
+                hostTurnId: hostTurnId
             )
         }
+    }
+
+    // MARK: - Host turns
+
+    enum HostTurnAnswer {
+        /// The turn is in the transcript and its run began.
+        case taken
+        /// The turn waits on the pre-send handshake: `hostTurnSettled` tells.
+        case settling
+        /// Nothing changed; the chat can take it later.
+        case refused
+    }
+
+    /// How long a message the person queued may sit after a stopped or
+    /// failed run before a waiting host turn sends it: until then it is
+    /// theirs to change, after that nothing else would move the chat on.
+    static let parkedQueuedSendGrace: TimeInterval = 120
+
+    /// Sends host-authored text (a chat relay message, a finished process) as
+    /// a turn with the id `turnId`, when the chat is free for one. Every case
+    /// in which `send` would return without a turn answers `refused`. The
+    /// person's queued message, one-turn settings and draft are left alone.
+    func takeHostTurn(_ text: String, turnId: UUID, now: Date = Date()) -> HostTurnAnswer {
+        if turns.contains(where: { $0.id == turnId }) { return .taken }
+        guard isFreeForHostTurn else { return .refused }
+        if queuedSend != nil {
+            // The person's message goes first; the host turn follows its run.
+            if now.timeIntervalSince(lastRunEndedAt ?? .distantPast) >= Self.parkedQueuedSendGrace {
+                sendNowInterrupting()
+            }
+            return .refused
+        }
+        send(text, taskIntent: .hostContinuation, turnOverrides: ChatTurnOverrides(), hostTurnId: turnId)
+        guard turns.contains(where: { $0.id == turnId }) else { return .refused }
+        return preSendHandshakeTask == nil ? .taken : .settling
+    }
+
+    /// Whether the turn stayed once the pre-send handshake ended.
+    func hostTurnSettled(_ turnId: UUID) async -> Bool {
+        await preSendHandshakeTask?.value
+        return turns.contains { $0.id == turnId }
+    }
+
+    /// Whether a run, or the handshake before one, is under way.
+    var hasRunUnderWay: Bool { activeRunId != nil || preSendHandshakeTask != nil }
+
+    /// Nothing is running here, being read from disk, or waiting for an answer.
+    private var isFreeForHostTurn: Bool {
+        isFreeForHostNote && promptQueue.current == nil && awaitingWorkflowRuns.isEmpty
+            && !compactionState.isRunning && !isWaitingOnHost && !refusesLocalBusySend
+            && !(sessionId.map(RemoteSessionContinuation.isPhoneReplying) ?? false)
+    }
+
+    /// The transcript can take a line now without a run or a load losing it.
+    var isFreeForHostNote: Bool {
+        !isHydratingTranscript && !isSendActiveForComposer && !hasRunUnderWay && remoteReply == nil
+            && (awaitingClarify == nil || clarifyDismissed)
     }
 
     /// Continuation of `send(_:attachments:)` after the pre-send warm-up
@@ -7829,7 +8027,8 @@ final class ChatSession: ObservableObject {
         alignmentRepairModel: String? = nil,
         author: ParticipantRef? = nil,
         generationControls: ChatTurnGenerationControls,
-        storedTurnOptions: [String: ModelOptionValue]?
+        storedTurnOptions: [String: ModelOptionValue]?,
+        hostTurnId: UUID? = nil
     ) {
         // The pre-send task already checks this after its await. Keep the same
         // guard at the dispatch boundary so future refactors cannot restore
@@ -7843,7 +8042,7 @@ final class ChatSession: ObservableObject {
         guard activeRunId == nil, !isStreaming else {
             rollbackPreAppendedUserTurn(
                 preAppendedUserTurn,
-                restoringDraft: (trimmed, attachments)
+                restoringDraft: hostTurnId == nil ? (trimmed, attachments) : nil
             )
             restoreTurnsRollbackAfterAbortedRegeneration()
             return
@@ -7854,7 +8053,7 @@ final class ChatSession: ObservableObject {
             // await above widened the window in which another window can
             // grab the runtime. Put the draft back instead of dropping it.
             rollbackPreAppendedUserTurn(preAppendedUserTurn, restoringDraft: nil)
-            if hasContent {
+            if hasContent, hostTurnId == nil {
                 restoreAbortedSendDraft(text: trimmed, attachments: attachments, controls: generationControls)
             }
             restoreTurnsRollbackAfterAbortedRegeneration()
@@ -7870,6 +8069,7 @@ final class ChatSession: ObservableObject {
         stopRequested = false
         transientSessionIdForCurrentRun = nil
         appendedUserTurnForCurrentRun = false
+        hostTurnForCurrentRun = hostTurnId
         suppressQueuedSendFlushForCurrentRun = false
         pendingWorkingFolderContinuation = false
 
@@ -7911,7 +8111,8 @@ final class ChatSession: ObservableObject {
             if let pre = preAppendedUserTurn {
                 if preAppendedTurnPresent == false { turns.append(pre) }
             } else {
-                let userTurn = ChatTurn(role: .user, content: trimmed, attachments: attachments)
+                let userTurn = ChatTurn(
+                    role: .user, content: trimmed, attachments: attachments, id: hostTurnId ?? UUID())
                 userTurn.author = author
                 userTurn.generationControls = generationControls
                 turns.append(userTurn)
@@ -7922,8 +8123,8 @@ final class ChatSession: ObservableObject {
             // arrive cleared (the input bar wipes them as part of its
             // own send animation) so we have to capture them here at
             // the only point where we still know what they were.
-            savedDraftOnCancel = (text: trimmed, attachments: attachments)
-            savedTurnOverridesOnCancel = generationControls.overrides
+            savedDraftOnCancel = hostTurnId == nil ? (text: trimmed, attachments: attachments) : nil
+            savedTurnOverridesOnCancel = hostTurnId == nil ? generationControls.overrides : nil
             isDirty = true
             rebuildVisibleBlocks()
 
@@ -8065,6 +8266,8 @@ final class ChatSession: ObservableObject {
                     return
                 }
                 lastStreamError = nil
+                lastStreamFailureKind = nil
+                lastStreamEndedOnUserDecline = false
                 isStreaming = true
                 ServerController.signalGenerationStart()
                 var shouldPersistConversationArtifacts = true
@@ -8290,7 +8493,8 @@ final class ChatSession: ObservableObject {
                     var oneOffSkill: Skill?
                     var oneOffSkillSandboxName: String?
                     var skillReferencedTools: LoadedTools = []
-                    if let skillId = pendingOneOffSkillId {
+                    // A skill picked in the composer is for the person's next message.
+                    if hostTurnForCurrentRun == nil, let skillId = pendingOneOffSkillId {
                         pendingOneOffSkillId = nil
                                             if !isRemoteAgentTarget, let skill = SkillManager.shared.skill(for: skillId)
                                             {
@@ -10212,6 +10416,8 @@ final class ChatSession: ObservableObject {
                         // fingerprint immediately after a tool failure,
                         // making the next send look like a cold prefill.
                         lastStreamError = "Tool call failed."
+                        lastStreamFailureKind = .toolLoopError
+                        lastStreamEndedOnUserDecline = Self.lastToolResultWasUserDeclined(in: turns)
                         // The turn that closed on the rejection is terminal:
                         // stamp it so the persisted row can be told apart
                         // from an in-flight step (an Ornith research run
@@ -10612,7 +10818,8 @@ final class ChatSession: ObservableObject {
         // current trailing turn. Don't blindly drop the last turn —
         // queued sends or auxiliary turns might have landed between
         // the append and the cancel.
-        if appendedUserTurnForCurrentRun, let last = turns.last, last.role == .user {
+        // A host turn stays: its sender was told it arrived.
+        if appendedUserTurnForCurrentRun, hostTurnForCurrentRun == nil, let last = turns.last, last.role == .user {
             turns.removeLast()
         }
         appendedUserTurnForCurrentRun = false
@@ -12298,7 +12505,7 @@ struct ChatView: View {
                             // from the paired iPhone): nothing can be sent there, and the
                             // notice above says where it continues.
                             if !isReadOnlyConversation {
-                                if let error = observedSession.turnParametersError {
+                                if let error = observedSession.composerNotice {
                                     Text(error).textStyle(.caption).foregroundStyle(theme.status.error.foreground)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .readableColumnRow()
@@ -12416,7 +12623,7 @@ struct ChatView: View {
                                 // Passed through the environment rather than as
                                 // an init argument: the initializer above is at
                                 // the type-checker's limit already.
-                                .environment(\.composerGeneration, observedSession.composerGeneration)
+                                .composerSessionEnvironment(observedSession)
                                 .environment(\.composerAllowsWorkflowSelection, windowState.mainSurface != .workflows)
                                 .environment(\.privacyComposerContext, observedSession.privacyComposerContext)
                                 .modifier(WorkflowCreationComposerFrame(isActive: isCreationLayout))

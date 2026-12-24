@@ -123,7 +123,7 @@ final class AttentionCenter: ObservableObject {
     static func accepts(_ resolution: AttentionResolution, for item: AttentionItem) -> Bool {
         switch resolution.surface {
         case .inline, .system: return true
-        case .desktop, .phone, .push: break
+        case .desktop, .phone, .push, .api: break
         }
         let action: AttentionAction
         switch resolution.outcome {

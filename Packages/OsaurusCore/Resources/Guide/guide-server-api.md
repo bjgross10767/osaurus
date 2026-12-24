@@ -65,6 +65,24 @@ OpenAI's Codex CLI can run against your local models. Settings → Server → Co
 - Tools set to Ask are declined on an HTTP run, since nobody can click the card, except for your iPhone and the approved `osaurus agent run` in a terminal, which answer it.
 - Dangerous tools (`file_write`, `file_edit`, `shell_run`, `git_commit`, …) are denied to external HTTP callers by default. An authenticated remote run (Secure Channel, agent-scoped key) of an agent with a working folder gets `file_read`, `file_write` and `file_edit` confined to that folder.
 
+## Model picker, Claude Code model and shared files
+
+Owner routes for your own clients (a phone, a script), answered from the same source the Mac's controls read. Each needs a key or the command's approval like any other locked route; an agent-scoped key gets `403 owner_only` except where noted. Errors are `{"error": "<code>", "message": "…"}`.
+
+- `GET /models/picker`: the picker's rows in its tab order, and the favourites: `{"favorites": ["…"], "models": [{"id", "name", "provider", "source", "tab", "tab_title", "favorite_key", "kind", "available", "vision", "thinking", "encrypted", …}]}`.
+- `POST /models/options` with `{"model": "<id>"}`: that model's Model Options rows, `{"model", "thinking", "options": [{"id", "label", "kind", "selected", "segments", …}]}`. `PUT` with `{"model", "option", "value"}` stores one (`null` resets it). `404 model_not_found`, `404 unknown_option`, `400 invalid_value`.
+- `PUT /models/favorites` with `{"key": "<favorite_key>", "favorite": true}`: adds or removes a favourite; answers `{"favorites": [...]}`. A key no picker row shows is `400 unknown_favorite_key` (a stored one may still be removed).
+- `GET /agents/{id}/coder-model`: a Claude Code agent's Claude model and choices, `{"agent_id", "runtime": {"id", "name"}, "model", "label", "effort", "choices": [{"id", "label"}]}`. `PUT` with `{"model": "<choice id>"}` stores it (owner only). An agent that doesn't run on Claude Code gets `404 not_claude_code_agent`. An agent-scoped key may read its own agent's.
+- `GET /agents/{id}/coder-skills`: the skills that agent's Claude Code runtime loads, `{"agent_id", "runtime", "skills": [{"name", "description"}]}`.
+- `GET /artifacts/{context id}/{filename}`: a file an agent shared, only from that chat's folder in `~/.osaurus/artifacts/`, always sent as a download.
+- `GET /agents/{id}/tools`: the tool catalog with this agent's switches, `{"tools": [{"name", "description", "enabled", "policy", "remote_safe", "blocked_by", "built_in", "agent_enabled"}]}`, the rows Sync sends your iPhone.
+- `GET /agents/{id}/avatar`: the agent's own avatar image, as Sync sends it; `404 no_custom_avatar` for an agent on a mascot.
+- `GET /approvals`: every approval card waiting on this Mac (a chat's, a terminal run's or a phone run's), `{"approvals": [{"id", "tool", "description", "arguments", "surface", "offers_run_lease", "presented", "truncated", "session_id"}]}`; `arguments` is cut to 16 KB (`truncated: true`). `POST /approvals/{id}` with `{"decision": "deny" | "allow_once" | "allow_for_run" | "always_allow"}` answers it as the card's buttons do and returns the answer applied, `{"decision", "ok": true}`. `always_allow` lets the tool run for every agent without asking, so it also needs `"confirm": true` (else `400 confirmation_required`). The activity log records the answer as from the API, with the key's short id and whether it came from this Mac or the Secure Channel. Only an all-agents key may, with no browser `Origin`; the command's token, the app's token and an agent-scoped key get `403`.
+- `osaurus_session_id` on `POST /agents/{id}/dispatch` and `POST /agents/{id}/run` continues one of your chats (owner only); a chat that can't take the message is refused with its reason (`session_not_found`, `session_agent_mismatch`, `session_busy`, …). Dispatch answers with the chat's id as `osaurus_session_id`.
+- `osaurus_attachments` on the same two routes sends pictures and documents with the message, read as the chat composer reads them: `[{"type": "image", "mime": "image/jpeg", "data": "<base64>"}, {"type": "document", "filename": "notes.pdf", "mime": "application/pdf", "data": "<base64>"}]`. At most 8 files, 4 of them pictures, 3 MB a picture, 5 MB a document, 7 MB together. One bad file refuses the whole request: `400 invalid_attachment`, `413 attachment_too_large`, `415 unsupported_attachment`, `415 vision_not_supported` (`/run` on a model that can't read pictures). Only an all-agents key may, with no browser `Origin` (`403 owner_only` otherwise).
+
+From another machine, writes (`PUT`) and the `/agents`, `/approvals` and `/artifacts` routes need the Secure Channel (`426 secure_channel_required` over plain HTTP); a reverse proxy on this Mac counts as local while network exposure is off. Full shapes: docs/OpenAI_API_GUIDE.md.
+
 ## Sessions and caching
 
 Pass an optional `session_id` to group turns; KV-cache reuse is automatic. Prefix caching, paged KV, and the on-disk cache are configured in Settings → Server → Performance → Cache (cache changes unload loaded models to take effect); they are not part of the declarative configuration document.
@@ -104,3 +122,58 @@ Unlike other admin routes, these are strictly restricted to local (loopback) cal
   ```
 - `GET /admin/downloads?model=<repo id>` — that one model's entry in any state (for example `completed` once it finishes); an empty list if the model is unknown.
 - `POST /admin/downloads/cancel` — body `{"model": "<repo id>"}`; cancels an in-progress or paused download. Returns `409` if the model isn't downloading and `404` if it's unknown.
+
+## Chat endpoints
+
+Read and manage your chats from your own devices and from local tools. Every route below takes your **all-agents** access key (`Authorization: Bearer osk-v1…`), sent:
+
+- from this Mac, which includes a reverse proxy running on this Mac that forwards to Osaurus over `127.0.0.1`;
+- from another machine, inside the Secure Channel only. In plain HTTP from another machine, or through the relay, it gets `426` (`secure_channel_required`), reads included: chats are as private as agents and runs.
+
+`GET /chats` (the list, titles and metadata only) also takes, on this Mac, the `osaurus` command's approval or Osaurus's own token; for them `q` matches titles only. Every route that reads or changes one chat (`/chats/{id}` and everything under it) refuses those two with `403` (`owner_key_required`): any program running as you, an agent's shell included, can read the `osaurus` command's token, so it must not open your chats. The key from a browser page is refused the same way, even from an origin listed in **Allowed Origins**.
+
+An agent-scoped key is refused (`403`, `agent_scope_denied`), its own agent's chats included, and so is a browser origin not listed in **Allowed Origins** (`403`, `browser_origin_refused`). No credential returns `401`. With **Expose to Network** on, loopback is not trusted, so a keyed caller on this Mac also needs the Secure Channel.
+
+None of them return thinking, tool arguments or output or document text unless you ask for `detail=full` on `GET /chats/{id}`, and none return folder or attachment paths.
+
+**A chat row**, as `GET /chats` lists it and the other routes return it:
+
+```json
+{"id": "9BBCC2DE-0F7A-4C1B-9E55-2D0C8B1A7E10", "title": "Trip plan",
+ "agent_id": "00000000-0000-0000-0000-000000000001", "agent_name": "Osaurus",
+ "model": "gemma-4-12b-it-4bit", "coder_model": null, "effort": null,
+ "created_at": "2026-12-22T23:12:48.920Z", "updated_at": "2026-12-22T23:20:58.921Z",
+ "archived": false, "pinned": false, "source": "chat", "project_id": null}
+```
+
+`model` is the model picked in the chat (`null` when none). For an agent that runs on Claude Code, `coder_model` is the model Claude Code launches with (`sonnet` unless the agent sets one) and `effort` its effort setting (`null` when it uses Claude Code's default); both are `null` for every other agent. They come from the agent's current settings, not from when the chat ran.
+
+- `GET /chats` lists chats, newest first. Query: `updated_since` (ISO 8601, chats updated at or after it), `include_archived` (default `false`), `limit` (default 200, at most 1000), `q` (up to 200 characters: chats whose title contains it, ignoring case, or, with the all-agents key, whose messages match it in the same full-text search as the sidebar's **Search titles and messages**); a bad value returns `400`. `truncated` is `true` when more chats matched than `limit`:
+  ```json
+  {"chats": [<chat row>], "truncated": false}
+  ```
+- `GET /chats/{id}` returns the row and its turns, **newest first**. Query: `limit` (default 50, at most 200) and `before` (a turn id: the page of turns older than it). `next_before` is the `before` for the next, older page, `null` when there is none. Tool results are folded into the turn that called the tool. `tool_calls[].status` is `ok`, `error` or `pending` (no result recorded). `images[].url` is the image route below. `detail=full` adds, per turn, `thinking` (the reasoning text, `null` when none) with `thinking_truncated`, each tool call's `arguments` and `output` (`null` with no result yet) with `truncated`, and `documents` (`filename`, `size` in bytes, `text`, `truncated`) for attached documents. Each of those texts stops at 64 KB and its flag is then `true`. Secrets your agent can use when running code are masked in thinking and tool arguments and output (`[REDACTED:NAME]`). With `detail=full` a page holds at most 20 turns (a larger `limit` is lowered to 20) and a turn at most 50 tool calls and 50 documents; the turn's `truncated` is `true` when either list was cut. Any page also stops at about 8 MB: fewer turns than `limit` come back, and `next_before` continues from the first turn left out:
+  ```json
+  {"chat": <chat row>,
+   "turns": [
+     {"id": "5C0E2F4A-...", "role": "assistant", "created_at": "2026-12-22T23:20:58.900Z", "text": "Here is the plan.",
+      "tool_calls": [{"id": "call_1", "name": "web_search", "status": "ok"}], "images": []},
+     {"id": "1A2B3C4D-...", "role": "user", "created_at": "2026-12-22T23:20:40.100Z", "text": "Plan a trip",
+      "tool_calls": [], "images": [{"index": 0, "mime": "image/png", "size": 48213,
+      "url": "/chats/9BBCC2DE-.../turns/1A2B3C4D-.../images/0"}]}],
+   "next_before": null}
+  ```
+- `GET /chats/{id}/turns/{turn}/images/{n}` returns the image bytes with their `Content-Type` (`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/heic`); `404` when the chat, turn or image is not there.
+- `PATCH /chats/{id}` with any of `{"title": "...", "archived": true, "pinned": false}` renames, archives or pins it the way the sidebar does, open windows included, and returns the updated chat row. An empty title, a non-boolean flag or a body with none of them returns `400`.
+- `DELETE /chats/{id}` deletes the chat the way the sidebar's Delete does and returns `204`; `409` while the chat is replying.
+- `POST /chats/{id}/truncate` with `{"from_turn_id": "<turn id>"}` removes that turn and every turn after it, for editing and resending from a turn. Returns `{"chat": <chat row>, "removed": 3}` (`removed` counts the turns `GET /chats/{id}` lists); `409` while the chat is replying or when it changed while being read.
+- `GET /chats/{id}/context` returns how full the chat's context is for its agent and model: the same `ai.osaurus.context-usage/1` record Sync sends the iPhone:
+  ```json
+  {"v": 1, "agentId": "00000000-0000-0000-0000-000000000001", "model": "gemma-4-12b-it-4bit", "updatedMs": 1766445961004,
+   "usage": {"tokens": 3022, "usable_tokens": 111411, "max_tokens": 131072, "ratio": 0.027, "near_limit": false,
+     "hard_overflow": false, "window_source": "model_config", "context": [{"id": "system", "label": "System prompt",
+     "tokens": 812, "tint": "purple"}], "messages": [{"id": "conversation", "label": "Conversation", "tokens": 2210,
+     "tint": "blue"}], "auto_disabled": null}}
+  ```
+
+An unknown chat or turn returns `404`, and so does a chat `GET /chats` does not list. A malformed id returns `400`. Turn text is the chat's text, with paths into Osaurus's data folder made relative; system turns and tool results are not listed. Every path also answers under `/v1`.

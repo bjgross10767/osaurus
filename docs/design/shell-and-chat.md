@@ -49,9 +49,13 @@ Rules that follow from this:
   count of chats that are not archived) and is highlighted while the page
   is on screen. Chats of hidden built-ins (the Configurator's New Agent
   chats) are neither listed nor counted (`AllChatsModel.isListed`). An
-  open agent lists five chats (`chatsPerAgent`); when it has more,
-  `All N chats` opens the page filtered to it, and the list
-  never grows in place. While the sidebar search has a query, a last row
+  open agent lists five chats (`chatsPerAgent`); when it has more, a
+  `Show all N` row opens its full list in the rail and `Show less` folds
+  it back, and `All N chats` opens the page filtered to it. Each agent's
+  open or folded state and its show-all state are its own, several can be
+  open at once, and both are remembered across launches
+  (`chatSidebar.agentExpansion`, `chatSidebar.agentsShowingAll`); an agent
+  never toggled keeps the default (the active agent open). While the sidebar search has a query, a last row
   `Search messages for "<query>"` opens the page with that query. The
   sidebar search stays titles and names; message text is searched on the
   page. Deep link: `osaurus://chats/all`, with an optional `?agent=<id>`.
@@ -69,7 +73,13 @@ Rules that follow from this:
   of the list with "N selected", Select all M, Pin/Unpin,
   Archive/Unarchive, Delete and a clear button; the sidebar's own bar
   hides while the page is on screen.
-- Sidebar groups (Pinned, Agents, each agent) fold from anywhere on their
+- Sidebar order: the Orchestrator, Pinned, the Projects block (a Projects
+  header with +, or a compact `New Project…` row while there are none;
+  one group per project), then Agents and the shared and workspace
+  sections. + and `New Project…` open an inline name row (Return
+  creates, Esc cancels); a chat's Move to Project menu ends with
+  `New Project…`, which creates the project and moves that chat into it.
+- Sidebar groups (Pinned, Projects, Agents, each agent) fold from anywhere on their
   row; a trailing action such as Agents' + keeps its own click. The
   Orchestrator is always the first row, in no group: it is the core agent
   and is always there. A pinned chat leaves its agent's list for the

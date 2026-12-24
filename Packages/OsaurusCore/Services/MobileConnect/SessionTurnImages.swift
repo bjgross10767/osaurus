@@ -17,27 +17,37 @@ import Foundation
 enum SessionTurnImages {
 
     /// One image of a turn: its size for the listing, its bytes on demand.
+    /// `mimeType` is known without reading the image when its bytes are
+    /// inline or its file has an image extension; nil for a spilled blob.
     struct Entry {
         let byteCount: Int
+        let mimeType: String?
         let load: () -> Data?
     }
 
     static func entries(for turn: ChatTurnData) -> [Entry] {
         let attached = turn.attachments.filter(\.isImage).map { image -> Entry in
             let size: Int
+            var mimeType: String?
             switch image.kind {
-            case .image(let data): size = data.count
+            case .image(let data):
+                size = data.count
+                mimeType = Self.mimeType(forData: data)
             case .imageRef(_, let byteCount): size = byteCount
             default: size = 0
             }
-            return Entry(byteCount: size, load: { image.loadImageData() })
+            return Entry(byteCount: size, mimeType: mimeType, load: { image.loadImageData() })
         }
         var seen = Set<String>()
         let files = (generatedImageFiles(in: turn.content) + sharedImageFiles(in: turn))
             .filter { seen.insert($0.path).inserted }
             .map { url -> Entry in
                 let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                return Entry(byteCount: size, load: { try? Data(contentsOf: url) })
+                return Entry(
+                    byteCount: size,
+                    mimeType: Self.mimeType(forPathExtension: url.pathExtension),
+                    load: { try? Data(contentsOf: url) }
+                )
             }
         return attached + files
     }
@@ -101,8 +111,8 @@ enum SessionTurnImages {
         guard SharedArtifact.sanitizeArtifactFilename(contextId) == contextId,
             SharedArtifact.sanitizeArtifactFilename(filename) == filename
         else { return nil }
-        let url = OsaurusPaths.contextArtifactsDir(contextId: contextId).appendingPathComponent(filename)
-        return existingFile(url, under: OsaurusPaths.artifactsDir())
+        let folder = OsaurusPaths.contextArtifactsDir(contextId: contextId)
+        return existingFile(folder.appendingPathComponent(filename), under: folder)
     }
 
     /// `url` with symlinks resolved, when it is an existing regular file
@@ -114,6 +124,33 @@ enum SessionTurnImages {
             FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory), !isDirectory.boolValue
         else { return nil }
         return file
+    }
+
+    /// The image type its first bytes declare: PNG, JPEG, GIF, WebP or
+    /// HEIC, else `application/octet-stream`.
+    static func mimeType(forData data: Data) -> String {
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
+        if bytes.starts(with: [0x47, 0x49, 0x46]) { return "image/gif" }
+        if bytes.count >= 12, bytes[0 ..< 4] == [0x52, 0x49, 0x46, 0x46], bytes[8 ..< 12] == [0x57, 0x45, 0x42, 0x50] {
+            return "image/webp"
+        }
+        if bytes.count >= 12, bytes[4 ..< 8] == [0x66, 0x74, 0x79, 0x70] { return "image/heic" }
+        return "application/octet-stream"
+    }
+
+    /// The image type a file extension names, nil for anything else.
+    static func mimeType(forPathExtension ext: String) -> String? {
+        switch ext.lowercased() {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "heic": return "image/heic"
+        case "tif", "tiff": return "image/tiff"
+        default: return nil
+        }
     }
 
     // swiftlint:disable:next force_try

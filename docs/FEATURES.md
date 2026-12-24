@@ -33,6 +33,7 @@ Canonical reference for all Osaurus features, their status, and documentation.
 | Onboarding (starter team, first-run chat) | Stable | Guide: guide-getting-started.md | Views/Onboarding/, Services/Onboarding/ (TeamSeeder.swift, OnboardingFirstRun.swift) |
 | Subagents & built-in helpers (Research, Files, Browser, Code) | Stable | SUBAGENT_TEAM_SPEC.md | Subagent/, Services/AgentDelegation/, Models/AgentDelegation/, Models/Agent/BuiltInWorker.swift |
 | Agent Runtimes (harness runtimes) | Stable   | HARNESS_RUNTIMES.md           | Services/Harness/, Views/Settings/AgentRuntimesView.swift                             |
+| Chat relay (chat-to-chat messaging) | Experimental | CHAT_RELAY.md          | Tools/ChatListTool.swift, Tools/ChatSendTool.swift, Tools/ChatHoldTool.swift, Tools/ChatArchiveTool.swift, Tools/ChatUnarchiveTool.swift, Tools/ChatCreateTool.swift, Services/ChatRelay/, Models/ChatRelay/ |
 | Inbox & agent attention (approvals, notifications) | Stable | AGENT_ATTENTION.md | Services/Attention/, Views/Approvals/ApprovalsView.swift                         |
 | Workspaces & shared agents       | Stable    | OSAURUS_WORKSPACES.md         | Views/Workspaces/, Services/Spaces/                                                   |
 | Apple Apps (built-in, per-agent) | Stable    | APPLE_APPS.md                 | AppleApps/, Tools/ToolRegistry.swift, Services/Chat/SystemPromptComposer.swift, Views/Agent/AgentCapabilityManagerView.swift |
@@ -44,6 +45,7 @@ Canonical reference for all Osaurus features, their status, and documentation.
 | Vault (unified credentials: secrets, variables, agent overrides) | Beta | CREDENTIALS.md | Models/Credentials/, Services/Credentials/, Views/Credentials/ |
 | Devices & Sync (Mac and iPhone)  | Beta      | SYNC.md, MOBILE_PROTOCOL.md   | Services/Sync/, Views/Settings/DevicesView.swift                                      |
 | Automations (schedules, folders, webhooks, channel messages) | Stable | AUTOMATIONS.md | Services/Event/EventManager.swift, Services/Event/AutomationHistoryFeed.swift, Models/Event/OsaurusEvent.swift, Views/Event/EventsView.swift, Views/Event/AutomationHistoryView.swift |
+| Hooks (Claude Code style lifecycle commands) | Beta | HOOKS.md | Models/Hooks/, Services/Hooks/, Tools/ToolRegistry+Hooks.swift, Views/Chat/ChatSession+Hooks.swift, Views/Tool/HooksSettingsSection.swift |
 | Workflows                        | Stable    | WORKFLOWS.md                  | Models/Workflow/, Services/Workflow/WorkflowRunner.swift, Services/Workflow/WorkflowRunService.swift, Services/Workflow/HTTPNodeExecutor.swift, Services/Workflow/WorkflowConnections.swift, Services/Template/SetupChecker.swift, Storage/WorkflowRunDatabase.swift, Views/Workflow/ |
 | Architect (workflow designer)    | Stable    | WORKFLOWS.md                  | Services/Chat/ArchitectSystemPromptBuilder.swift, Services/Workflow/WorkflowDraftStore.swift, Services/Workflow/WorkflowSelfHealMonitor.swift, Tools/Workflow/ |
 | Agent Loop & Folder Context      | Stable    | AGENT_LOOP.md                 | Services/Chat/AgentToolLoop.swift, Services/Chat/AgentTaskState.swift, Folder/, Tools/AgentLoopTools.swift, Tools/FolderToolManager.swift, Models/Chat/AgentTodo.swift, Models/Chat/AgentTodoStore.swift, Models/Chat/SharedArtifact.swift |
@@ -53,6 +55,8 @@ Canonical reference for all Osaurus features, their status, and documentation.
 | Apple Foundation Models          | macOS 26+ | Guide: guide-local-models.md  | Services/Inference/FoundationModelService.swift                                                 |
 | Chat window & menu bar panel     | Stable    | Guide: guide-chat.md          | Views/Chat/ChatView.swift, Managers/Chat/ChatWindowManager.swift, Views/Settings/StatusPanelView.swift |
 | Chat Session Management          | Stable    | Guide: guide-chat.md          | Managers/Chat/ChatSessionsManager.swift, Models/Chat/ChatSessionData.swift                      |
+| Chat status marks (running, needs your input, failed) | Stable | AGENT_ATTENTION.md (Chat status marks) | Managers/Chat/SessionActivityMonitor.swift, Models/Chat/ChatTurnFailure.swift, Services/Chat/ChatTurnFailureStore.swift, Views/Chat/ChatSessionSidebar.swift, Views/Chat/ChatTabStripView.swift |
+| Chat status notifications (failed or needs input, chat not in view) | Stable | AGENT_ATTENTION.md (Chat status marks) | Managers/Chat/ChatStatusNotifier.swift, Models/Chat/ChatStatusNotificationPolicy.swift, Services/Attention/NotificationPreferences.swift |
 | Appearance and themes            | Stable    | Guide: guide-settings.md, docs/THEMES.md | Views/Settings/ConfigurationView.swift, Views/Settings/ThemesView.swift, Models/Theme/Theme.swift |
 | Model Manager                    | Stable    | Guide: guide-local-models.md  | Views/Model/LocalModelsView.swift, Services/ModelDownloadService.swift, Services/HuggingFaceService.swift |
 | Chat model picker                | Beta      | Guide: guide-chat.md          | Views/Model/ChatModelPickerCard.swift, Views/Model/CloudModelBrowserDialog.swift |
@@ -574,6 +578,21 @@ This command bridge is for external clients connecting to Osaurus. If Server > N
 | `maxTokens` | Optional max tokens override |
 | `workingFolderBookmark` | Machine-local security-scoped bookmark for the agent's sticky working folder. Set by the chat composer's Folder chip or **Agent → Abilities → Overview → Working Folder**; applied to every fresh chat for the agent (a project's own folder wins inside that project), to background dispatches that name no folder (schedule and folder events without one, self-schedules, delegation, channels, `/agents/{id}/dispatch`), and to authenticated remote agent runs as their confined file-tool root (never sent to a paired peer). Legacy JSON key `hostWorkspaceBookmark` is still read. |
 | `workingFolderPath` | Advisory display path for the working folder (source of truth is the bookmark; used as the plain-path fallback when the bookmark is stale). Legacy JSON key `hostWorkspacePath` is still read. |
+
+---
+
+### Hooks
+
+**Purpose:** Your own shell commands that run at agent lifecycle points, in the Claude Code hooks format: PreToolUse (block, allow, ask, rewrite input, add context), PostToolUse (feedback, context, replace output), UserPromptSubmit (block or add context), SessionStart (context on a chat's first message) and Stop (keep the agent working). Read from `~/.osaurus/config/hooks.json`; off by default behind **Run Hooks** (Tools & MCP → All Tools). Fires for in-app chats and for Osaurus tools called by a harness chat; outside surfaces need a per-hook `surfaces` opt-in. Fails open except on exit code 2 or an explicit decision. Details: [HOOKS.md](HOOKS.md).
+
+**Components:**
+
+- `Models/Hooks/HookConfiguration.swift` — Events, origins, lenient `hooks.json` parse with warnings, Claude Code matcher rules
+- `Models/Hooks/HookOutcome.swift` — Exit-code and JSON-output reading, per-event combining
+- `Services/Hooks/HookCommandRunner.swift`, `HookService.swift` — Process runner (stdin JSON, timeout), switch, file cache, surface filter, event entry points
+- `Tools/ToolRegistry+Hooks.swift` — PreToolUse / PostToolUse at the shared tool check (`ToolRegistry.execute`, `resolvePermissionGate`)
+- `Views/Chat/ChatSession+Hooks.swift` — SessionStart, UserPromptSubmit and Stop for chats
+- `Views/Tool/HooksSettingsSection.swift` — Run Hooks switch, Hooks File status and warnings
 
 ---
 
@@ -1477,6 +1496,7 @@ The post-scrub invariant only re-scans categories whose built-in regex toggle is
 | [ORCHESTRATOR.md](ORCHESTRATOR.md)                             | The default agent and how it routes work          |
 | [SUBAGENT_TEAM_SPEC.md](SUBAGENT_TEAM_SPEC.md)                 | Subagents, built-in helpers, and delegation       |
 | [HARNESS_RUNTIMES.md](HARNESS_RUNTIMES.md)                     | Agent Runtimes: external agent harnesses          |
+| [CHAT_RELAY.md](CHAT_RELAY.md)                                 | Chat relay: `chat_list` / `chat_send` / `chat_hold` messaging between chats; `chat_archive` / `chat_unarchive`; `chat_create`; `chat_set_project` |
 | [AGENT_ATTENTION.md](AGENT_ATTENTION.md)                       | Inbox, owner approvals, and multi-party conversations |
 | [WORKFLOWS.md](WORKFLOWS.md)                                   | Workflows and the Architect                       |
 | [OSAURUS_WORKSPACES.md](OSAURUS_WORKSPACES.md)                 | Workspaces and shared agents                      |
@@ -1493,6 +1513,7 @@ The post-scrub invariant only re-scans categories whose built-in regex toggle is
 | [TEXT_TO_SPEECH.md](TEXT_TO_SPEECH.md)                         | Text-to-speech                                    |
 | [MODEL_COMPATIBILITY_RESEARCH.md](MODEL_COMPATIBILITY_RESEARCH.md) | Local model compatibility research and rollout plan |
 | [AUTOMATIONS.md](AUTOMATIONS.md)                               | Automations: schedules, folders, webhooks, channel messages, History |
+| [HOOKS.md](HOOKS.md)                                           | Hooks: shell commands at tool, prompt and turn-end events |
 | [AGENT_LOOP.md](AGENT_LOOP.md)                                 | Agent loop, folder context, and `todo`/`complete`/`clarify` |
 | [AGENT_CHANNELS.md](AGENT_CHANNELS.md)                         | Native Slack/Discord/Telegram channels and proactive posting |
 | [AGENT_CHANNEL_SECURITY.md](AGENT_CHANNEL_SECURITY.md)         | Agent channel security model and outbound write gates    |

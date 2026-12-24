@@ -213,6 +213,8 @@ extension WorkflowEvalHarness {
                     noteOutput()
                 case .notice(let text, let isError):
                     result.notices.append((isError ? "error notice: " : "notice: ") + text)
+                case .fastModeUnavailable:
+                    result.notices.append("notice: fast mode unavailable (out of usage credits)")
                 case .dialog(let request):
                     await session.respondToDialog(id: request.id, response: .cancelled)
                 case .stats(let outputTokens, let tokensPerSecond, _, let promptTokens):
@@ -221,7 +223,7 @@ extension WorkflowEvalHarness {
                     if let promptTokens { result.promptTokens = (result.promptTokens ?? 0) + promptTokens }
                 case .turnFailed(let error):
                     result.failure = error.localizedDescription
-                case .turnCompleted:
+                case .turnCompleted, .contextUsage:
                     break
                 }
             }

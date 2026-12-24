@@ -2,7 +2,7 @@
 //  ChatSessionSidebar.swift
 //  osaurus
 //
-//  The chat window's left rail: agents and their chats, then projects.
+//  The chat window's left rail: project groups, then agents and their chats.
 //
 
 import AppKit
@@ -48,16 +48,36 @@ struct ChatSessionSidebar: View {
     @State private var visibleChatOrder: [UUID] = []
     @State private var navigatorRenameId: UUID?
     @ObservedObject private var conversations = ChatSessionsManager.shared
-    @State private var agentExpansion: [UUID: Bool] = [:]
+    /// Each agent's open or folded choice ("<id>:1,<id>:0"), remembered
+    /// across launches. An agent absent here keeps the default (the active
+    /// agent open).
+    @AppStorage("chatSidebar.agentExpansion") private var agentExpansionStorage = ""
+    /// Agents whose full chat list is open in the rail (comma-separated ids),
+    /// remembered across launches.
+    @AppStorage("chatSidebar.agentsShowingAll") private var agentsShowingAllStorage = ""
     @State private var visibleChatCounts: [UUID: Int] = [:]
     /// The local Agents section folded to its header. Remembered across
     /// launches; a search ignores it so matches are never hidden.
     @AppStorage("chatSidebar.agentsCollapsed") private var agentsCollapsed = false
     /// The Pinned group folded to its header, remembered the same way.
     @AppStorage("chatSidebar.pinnedCollapsed") private var pinnedCollapsed = false
+    /// The Pinned group's own order (comma-separated chat ids), remembered
+    /// across launches. Chats pinned since are not in it and list on top.
+    @AppStorage("chatSidebar.pinnedOrder") private var pinnedOrderStorage = ""
+    /// The pinned row being dragged and the row it hovers, for the
+    /// insertion line.
+    @State private var pinnedDragSourceId: UUID?
+    @State private var pinnedDropTargetId: UUID?
     /// Projects folded to their headers (comma-separated ids), remembered
     /// the same way.
     @AppStorage("chatSidebar.collapsedProjects") private var collapsedProjectsStorage = ""
+    /// The whole Projects section folded to its header, remembered the same way.
+    @AppStorage("chatSidebar.projectsCollapsed") private var projectsCollapsed = false
+    /// The inline "new project" name row is open. `moveChatIntoNewProject`
+    /// is set when it was opened from a chat's Move to Project menu: the
+    /// chat joins the project once it exists.
+    @State private var isNamingProject = false
+    @State private var moveChatIntoNewProject: ((UUID) -> Void)?
     /// Workspaces folded to their headers (comma-separated ids).
     @AppStorage("chatSidebar.collapsedWorkspaces") private var collapsedWorkspacesStorage = ""
     /// "On <Mac>", "Shared with you" and the Workspaces explainer folded
@@ -171,7 +191,10 @@ struct ChatSessionSidebar: View {
                         localAgentSection(orchestrator)
                     }
                     pinnedSection
-                    if isFilteringNavigator && !hasAgentMatches && filteredPinnedItems.isEmpty {
+                    projectsSection
+                    if isFilteringNavigator && !hasAgentMatches && filteredPinnedItems.isEmpty
+                        && filteredProjects.isEmpty
+                    {
                         SidebarEmptyState(icon: "magnifyingglass", title: "No agents or chats match")
                     }
                     if !isFilteringNavigator || !filteredLocalAgents.isEmpty {
@@ -183,9 +206,6 @@ struct ChatSessionSidebar: View {
                                 VStack(spacing: theme.space.s2) { localAgentSection(agent) }
                             }
                         }
-                    }
-                    ForEach(filteredProjects) { project in
-                        VStack(spacing: theme.space.s2) { projectSection(project) }
                     }
                     ForEach(visibleHostedAgents) { host in
                         hostedAgentsSection(host)
@@ -270,7 +290,7 @@ struct ChatSessionSidebar: View {
                         agent: agent,
                         isExpanded: isAgentExpanded(agent),
                         activityStatus: activity,
-                        activityStep: activity == nil ? nil : activityStep(for: agent),
+                        activityStep: activity?.isLive == true ? activityStep(for: agent) : nil,
                         sharedWorkspaceNames: sharedWorkspaceNames(for: agent),
                         shareableWorkspaces: shareableWorkspaces(for: agent),
                         sharedWorkspaces: sharedWorkspaces(for: agent),
@@ -282,14 +302,14 @@ struct ChatSessionSidebar: View {
                             unshare(SharedAgentIdentity.resolve(address: address, workspaceId: workspace.id), from: workspace)
                         },
                         isNew: newAgentHighlight.isNew(localAgentId: agent.id),
-                        onToggleExpansion: { agentExpansion[agent.id] = !isAgentExpanded(agent) },
+                        onToggleExpansion: { setAgentExpanded(agent.id, !isAgentExpanded(agent)) },
                         onSelect: {
                             newAgentHighlight.markSeen(localAgentId: agent.id)
                             switch Self.agentRowClick(isOpen: isAgentExpanded(agent)) {
                             case .close:
-                                agentExpansion[agent.id] = false
+                                setAgentExpanded(agent.id, false)
                             case .openToNewChat:
-                                agentExpansion[agent.id] = true
+                                setAgentExpanded(agent.id, true)
                                 showNewChat(with: agent)
                             }
                         },
@@ -299,7 +319,7 @@ struct ChatSessionSidebar: View {
                                 start(agent.id)
                             }
                         },
-                        onStop: activity == nil ? nil : { stopActivity(for: agent) },
+                        onStop: activity?.isLive == true ? { stopActivity(for: agent) } : nil,
                         onRename: agent.isBuiltIn ? nil : { AgentSidebarActions.rename(agent, to: $0) },
                         onDelete: agent.isBuiltIn ? nil : {
                             AgentSidebarActions.requestDelete(
@@ -341,13 +361,19 @@ struct ChatSessionSidebar: View {
                 .accessibilityLabel(Text(verbatim: L("New chat with \(agent.displayName)")))
             }
             let recent = navigatorChats(for: agent.id)
-            let visible = Self.navigatorVisibleChats(
-                recent, cap: Self.chatsPerAgent, activeIds: Set(activityMonitor.statuses.keys))
+            let showingAll = agentsShowingAll.contains(agent.id)
+            let marked = Set(activityMonitor.indicators.keys)
+            let visible = Self.agentVisibleChats(recent, showAll: showingAll, activeIds: marked)
             ForEach(visible) { chat in
                 navigatorConversationRow(chat, agent: agent)
             }
+            if showingAll || recent.count > visible.count {
+                agentShowAllToggleRow(agent, showingAll: showingAll, count: recent.count)
+            }
             let total = Self.allChatsCount(conversations.sessions, agentId: agent.id)
-            if let onShowAllChats, recent.count > visible.count || (!isFilteringNavigator && total > visible.count) {
+            if let onShowAllChats,
+                showingAll || recent.count > visible.count || (!isFilteringNavigator && total > visible.count)
+            {
                 Button {
                     onShowAllChats(AllChatsRequest(agentId: agent.id, query: trimmedNavigatorQuery))
                 } label: {
@@ -373,8 +399,94 @@ struct ChatSessionSidebar: View {
         onNewChatWithAgent?(agent.id)
     }
 
-    /// Chats listed under an open agent; the rest are on the All chats page.
+    /// Chats listed under an open agent before "Show all"; the rest are one
+    /// click away inline, or on the All chats page.
     static let chatsPerAgent = 5
+
+    /// Pure rule (testable): the chats an open agent lists. Show all lists
+    /// every chat; otherwise the first `chatsPerAgent` plus any live chat
+    /// past the cap.
+    nonisolated static func agentVisibleChats<Item: Identifiable>(
+        _ items: [Item],
+        showAll: Bool,
+        activeIds: Set<UUID>
+    ) -> [Item] where Item.ID == UUID {
+        showAll ? items : navigatorVisibleChats(items, cap: chatsPerAgent, activeIds: activeIds)
+    }
+
+    /// Pure codec (testable): "<id>:1,<id>:0" for the agents' open or folded
+    /// choices, sorted so the stored text is stable. Unreadable entries are
+    /// dropped on decode.
+    nonisolated static func encodeAgentExpansion(_ expansion: [UUID: Bool]) -> String {
+        expansion.map { "\($0.key.uuidString):\($0.value ? 1 : 0)" }.sorted().joined(separator: ",")
+    }
+
+    nonisolated static func decodeAgentExpansion(_ text: String) -> [UUID: Bool] {
+        var result: [UUID: Bool] = [:]
+        for entry in text.split(separator: ",") {
+            let parts = entry.split(separator: ":")
+            guard parts.count == 2, let id = UUID(uuidString: String(parts[0])),
+                parts[1] == "1" || parts[1] == "0"
+            else { continue }
+            result[id] = parts[1] == "1"
+        }
+        return result
+    }
+
+    /// Pure codec (testable): a set of ids as sorted comma-separated text,
+    /// in the style of `collapsedProjects`.
+    nonisolated static func encodeIdSet(_ ids: Set<UUID>) -> String {
+        ids.map(\.uuidString).sorted().joined(separator: ",")
+    }
+
+    nonisolated static func decodeIdSet(_ text: String) -> Set<UUID> {
+        Set(text.split(separator: ",").compactMap { UUID(uuidString: String($0)) })
+    }
+
+    private var agentExpansion: [UUID: Bool] { Self.decodeAgentExpansion(agentExpansionStorage) }
+
+    private var agentsShowingAll: Set<UUID> { Self.decodeIdSet(agentsShowingAllStorage) }
+
+    private func setAgentExpanded(_ id: UUID, _ expanded: Bool) {
+        var all = agentExpansion
+        all[id] = expanded
+        agentExpansionStorage = Self.encodeAgentExpansion(all)
+    }
+
+    private func setAgentShowingAll(_ id: UUID, _ showAll: Bool) {
+        var ids = agentsShowingAll
+        if showAll { ids.insert(id) } else { ids.remove(id) }
+        agentsShowingAllStorage = Self.encodeIdSet(ids)
+    }
+
+    /// The row under an open agent's chats that opens its whole list in the
+    /// rail, or folds it back to the first few.
+    private func agentShowAllToggleRow(_ agent: Agent, showingAll: Bool, count: Int) -> some View {
+        let toggleLabel =
+            showingAll
+            ? L("Show fewer chats for \(agent.displayName)")
+            : L("Show all \(count) chats for \(agent.displayName)")
+        return Button {
+            setAgentShowingAll(agent.id, !showingAll)
+        } label: {
+            HStack(spacing: theme.space.s4) {
+                Text(verbatim: showingAll ? L("Show less") : L("Show all \(count)"))
+                    .textStyle(.label)
+                    .monospacedDigit()
+                Image(systemName: "chevron.right")
+                    .glyphSize(.tiny, weight: .semibold)
+                    .rotationEffect(.degrees(showingAll ? -90 : 90))
+            }
+            .foregroundStyle(theme.text.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, NavigatorRowMetrics.textLeading)
+            .frame(height: NavigatorRowMetrics.rowHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: toggleLabel))
+        .accessibilityValue(Text(verbatim: showingAll ? L("Expanded") : L("Collapsed")))
+    }
 
     /// Every saved chat of the agent, archived included: what deleting the
     /// agent removes.
@@ -399,9 +511,11 @@ struct ChatSessionSidebar: View {
     /// default (the active agent open). Fixing the agents' current state
     /// first means a chat pick never folds or unfolds anything.
     private func keepAgentExpansion(for ids: [UUID]) {
-        for id in ids where agentExpansion[id] == nil {
-            agentExpansion[id] = id == agentId
+        var all = agentExpansion
+        for id in ids where all[id] == nil {
+            all[id] = id == agentId
         }
+        agentExpansionStorage = Self.encodeAgentExpansion(all)
     }
 
     /// While searching, an agent opens on its matching chats and stays
@@ -462,10 +576,15 @@ struct ChatSessionSidebar: View {
             pinned: live?.pinned ?? false, projectId: live?.projectId)
         let isWorkspaceChat = metadata.workspace != nil || live?.workspaceContext != nil
         let selection = rowSelection(for: chat)
+        let setProject: (UUID?) -> Void = { projectId in
+            _ = savedConversation(chat)
+            live?.projectId = projectId
+            conversations.setProject(id: chat.id, projectId: projectId)
+        }
         return SessionRow(session: metadata, agent: agent, isSelected: chat.isSelected,
             selection: selection,
             navigatorStyle: true, showsAgentAvatar: showsAgentAvatar, sharedAvatar: sharedAvatar,
-            activityStatus: activityMonitor.statuses[chat.id],
+            activityStatus: activityMonitor.indicators[chat.id],
             isEditing: navigatorRenameId == chat.id,
             onSelect: {
                 keepAgentExpansion(for: [agentId] + (agent.map { [$0.id] } ?? []))
@@ -500,11 +619,8 @@ struct ChatSessionSidebar: View {
                 conversations.setPinned(id: chat.id, pinned: !metadata.pinned)
             },
             projects: isWorkspaceChat ? [] : projectManager.projects,
-            onSetProject: { projectId in
-                _ = savedConversation(chat)
-                live?.projectId = projectId
-                conversations.setProject(id: chat.id, projectId: projectId)
-            },
+            onSetProject: setProject,
+            onNewProject: isWorkspaceChat ? nil : { beginNewProject(moving: { setProject($0) }) },
             onExport: { format in
                 ChatSessionExportCoordinator.run(metadataSession: savedConversation(chat), format: format, scope: alertScope)
             },
@@ -705,9 +821,11 @@ struct ChatSessionSidebar: View {
     /// with the agent its row shows: a local agent, or a teammate's.
     private var pinnedItems: [(item: HistoryItem, agent: Agent?, shared: SharedAgentIdentity?)] {
         let highlight = navigatorHighlight
-        return Self.pinnedSessions(
-            conversations.sessions, keepingArchived: Set(activityMonitor.statuses.keys))
-            .compactMap { data in
+        return Self.pinnedOrdered(
+            Self.pinnedSessions(conversations.sessions, keepingArchived: Set(activityMonitor.statuses.keys)),
+            saved: Self.decodeOrderedIds(pinnedOrderStorage)
+        )
+        .compactMap { data in
                 let tab = openChats.first { $0.kind == .chat && $0.session.sessionId == data.id }
                 let item = HistoryItem(
                     id: data.id, title: data.title, updatedAt: data.updatedAt,
@@ -787,21 +905,162 @@ struct ChatSessionSidebar: View {
                 isToggleEnabled: !isFilteringNavigator,
                 help: collapsed ? L("Show pinned chats") : L("Hide pinned chats"),
                 activityStatus: collapsed
-                    ? SessionActivityMonitor.rollUp(pinned.compactMap { activityMonitor.statuses[$0.item.id] })
+                    ? SessionActivityMonitor.rollUp(pinned.compactMap { activityMonitor.indicators[$0.item.id] })
                     : nil,
                 onToggle: { withAnimation(theme.motion.quick) { pinnedCollapsed.toggle() } }
             )
             .padding(.top, theme.space.s14)
             if !collapsed {
+                let ids = pinned.map(\.item.id)
                 ForEach(pinned, id: \.item.id) { entry in
-                    navigatorConversationRow(
-                        entry.item, agent: entry.agent, showsAgentAvatar: true, sharedAvatar: entry.shared)
+                    pinnedRow(entry, orderedIds: ids)
                 }
             }
         }
     }
 
+    /// A pinned row that reorders by drag (and by the Move up / Move down
+    /// actions). A search shows a filtered list, so reordering waits until
+    /// it clears.
+    @ViewBuilder
+    private func pinnedRow(
+        _ entry: (item: HistoryItem, agent: Agent?, shared: SharedAgentIdentity?),
+        orderedIds: [UUID]
+    ) -> some View {
+        let row = navigatorConversationRow(
+            entry.item, agent: entry.agent, showsAgentAvatar: true, sharedAvatar: entry.shared)
+        if isFilteringNavigator {
+            row
+        } else {
+            let id = entry.item.id
+            let dropsAbove = pinnedDragSourceId.flatMap { orderedIds.firstIndex(of: $0) }
+                .map { source in (orderedIds.firstIndex(of: id) ?? 0) < source } ?? true
+            row
+                .overlay(alignment: dropsAbove ? .top : .bottom) {
+                    if pinnedDropTargetId == id && pinnedDragSourceId != id {
+                        Capsule().fill(theme.text.link).frame(height: 2)
+                            .padding(.leading, NavigatorRowMetrics.leadingInset)
+                            .padding(.trailing, NavigatorRowMetrics.trailingInset)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onDrag {
+                    pinnedDragSourceId = id
+                    return NSItemProvider(object: (Self.pinnedDragPrefix + id.uuidString) as NSString)
+                }
+                .onDrop(
+                    of: [.plainText],
+                    delegate: PinnedRowDropDelegate(rowId: id, targetId: $pinnedDropTargetId) { dragged, target in
+                        pinnedDragSourceId = nil
+                        guard dragged != target, let index = orderedIds.firstIndex(of: target),
+                            orderedIds.contains(dragged)
+                        else { return }
+                        pinnedOrderStorage = Self.encodeOrderedIds(
+                            Self.pinnedMoving(orderedIds, id: dragged, to: index))
+                    }
+                )
+                .accessibilityAction(named: Text("Move up", bundle: .module)) {
+                    pinnedOrderStorage = Self.encodeOrderedIds(Self.pinnedMoving(orderedIds, id: id, by: -1))
+                }
+                .accessibilityAction(named: Text("Move down", bundle: .module)) {
+                    pinnedOrderStorage = Self.encodeOrderedIds(Self.pinnedMoving(orderedIds, id: id, by: 1))
+                }
+        }
+    }
+
     // MARK: - Projects
+
+    /// What the sidebar offers for making projects, above Agents.
+    enum ProjectsEntryPoint: Equatable {
+        /// Nothing: a search matched no project, or there are none to search.
+        case none
+        /// The Projects header, with + and the groups under it.
+        case header
+        /// No projects yet: a compact "New Project…" row.
+        case linkRow
+    }
+
+    /// Pure rule (testable): the Projects header while any project is listed
+    /// (a search narrows the list), the link row while there are no
+    /// projects at all, and nothing when a search hides every project.
+    nonisolated static func projectsEntryPoint(
+        totalProjects: Int,
+        visibleProjects: Int,
+        isFiltering: Bool
+    ) -> ProjectsEntryPoint {
+        if isFiltering { return visibleProjects > 0 ? .header : .none }
+        return totalProjects > 0 ? .header : .linkRow
+    }
+
+    /// Pure rule (testable): the trimmed project name, or nil when it is
+    /// empty or only whitespace.
+    nonisolated static func validatedProjectName(_ raw: String) -> String? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
+    /// The Projects block: header (or the link row when there are none),
+    /// the name row while one is being typed, then one group per project.
+    @ViewBuilder
+    private var projectsSection: some View {
+        let entry = Self.projectsEntryPoint(
+            totalProjects: projectManager.projects.count,
+            visibleProjects: filteredProjects.count,
+            isFiltering: isFilteringNavigator
+        )
+        let collapsed = projectsCollapsed && !isFilteringNavigator
+        if entry == .header {
+            NavigatorGroupHeader(
+                title: L("Projects"),
+                isCollapsed: collapsed,
+                isToggleEnabled: !isFilteringNavigator,
+                help: collapsed ? L("Show projects") : L("Hide projects"),
+                onToggle: { withAnimation(theme.motion.quick) { projectsCollapsed.toggle() } }
+            ) { _ in
+                SettingsIconButton("plus", help: "New project", size: .extraSmall, role: .tertiary) {
+                    beginNewProject(moving: nil)
+                }
+            }
+            .padding(.top, theme.space.s14)
+        }
+        if isNamingProject {
+            NewProjectNameRow(onCommit: createProject, onCancel: cancelNewProject)
+                .padding(.top, entry == .header ? 0 : theme.space.s14)
+        } else if entry == .linkRow {
+            NavigatorLinkRow(icon: "folder.badge.plus", title: L("New Project…")) {
+                beginNewProject(moving: nil)
+            }
+            .padding(.top, theme.space.s14)
+        }
+        if entry == .header && !collapsed {
+            ForEach(filteredProjects) { project in
+                VStack(spacing: theme.space.s2) { projectSection(project) }
+            }
+        }
+    }
+
+    /// Open the name row. `moving` runs with the new project's id once it
+    /// is created (the chat menu's New Project…).
+    private func beginNewProject(moving: ((UUID) -> Void)?) {
+        moveChatIntoNewProject = moving
+        withAnimation(theme.motion.quick) {
+            projectsCollapsed = false
+            isNamingProject = true
+        }
+    }
+
+    private func cancelNewProject() {
+        moveChatIntoNewProject = nil
+        isNamingProject = false
+    }
+
+    private func createProject(named raw: String) {
+        let move = moveChatIntoNewProject
+        cancelNewProject()
+        guard let name = Self.validatedProjectName(raw) else { return }
+        let project = projectManager.create(name: name)
+        move?(project.id)
+    }
 
     /// Projects, sorted by name as in Settings → Projects, after the search.
     private var filteredProjects: [Project] {
@@ -816,10 +1075,10 @@ struct ChatSessionSidebar: View {
             }
     }
 
-    /// One group per project below Agents, in the Agents header's anatomy:
+    /// One group per project above Agents, in the Agents header's anatomy:
     /// the name folds its chats open or closed, + starts a New Chat in it,
     /// and the hover gear opens its page in Settings → Projects, where
-    /// projects are created and edited.
+    /// projects are edited.
     @ViewBuilder
     private func projectSection(_ project: Project) -> some View {
         let collapsed = isProjectCollapsed(project)
@@ -852,11 +1111,12 @@ struct ChatSessionSidebar: View {
                 Label(LCached("Open Settings"), systemImage: "gearshape")
             }
         }
-        .padding(.top, theme.space.s14)
+        .padding(.top, theme.space.s2)
         if !collapsed {
             let recent = navigatorProjectChats(for: project)
             let count = visibleChatCounts[project.id] ?? 5
-            let visible = Self.navigatorVisibleChats(recent, cap: count, activeIds: Set(activityMonitor.statuses.keys))
+            let marked = Set(activityMonitor.indicators.keys)
+            let visible = Self.navigatorVisibleChats(recent, cap: count, activeIds: marked)
             ForEach(visible) { chat in
                 if let agent = agentManager.agent(for: chat.agentId) {
                     navigatorConversationRow(chat, agent: agent, showsAgentAvatar: true)
@@ -903,7 +1163,7 @@ struct ChatSessionSidebar: View {
     }
 
     private func projectActivityStatus(_ project: Project) -> SessionActivityMonitor.Status? {
-        SessionActivityMonitor.rollUp(projectHistoryItems(for: project.id).compactMap { activityMonitor.statuses[$0.id] })
+        SessionActivityMonitor.rollUp(projectHistoryItems(for: project.id).compactMap { activityMonitor.indicators[$0.id] })
     }
 
     // MARK: - Footer
@@ -1438,7 +1698,7 @@ struct ChatSessionSidebar: View {
         let key = Self.workspaceRowKey(workspaceId: workspace.id, address: address)
         let chats = workspaceMemberChats(identity, workspaceId: workspace.id)
         let expanded = isWorkspaceMemberExpanded(key, identity: identity, workspaceId: workspace.id, chats: chats)
-        let activity = SessionActivityMonitor.rollUp(chats.compactMap { activityMonitor.statuses[$0.id] })
+        let activity = SessionActivityMonitor.rollUp(chats.compactMap { activityMonitor.indicators[$0.id] })
         let toggle = {
             newAgentHighlight.markSeen(sharedAgentAddress: address)
             let wasExpanded = expanded
@@ -1630,7 +1890,7 @@ struct ChatSessionSidebar: View {
 
     /// A folded workspace's header rolls up every chat it hides.
     private func workspaceActivityStatus(_ roster: WorkspaceRosterStore.WorkspaceRoster) -> SessionActivityMonitor.Status? {
-        let statuses = activityMonitor.statuses
+        let statuses = activityMonitor.indicators
         guard !statuses.isEmpty else { return nil }
         return SessionActivityMonitor.rollUp(
             roster.agents.flatMap { member in
@@ -1883,7 +2143,7 @@ struct ChatSessionSidebar: View {
     /// Roll live activity up to a team agent: sessions this user has with
     /// that agent (by address) that are streaming / waiting.
     private func activityStatus(forRemoteAgentAddress address: String, workspaceId: String) -> SessionActivityMonitor.Status? {
-        let statuses = activityMonitor.statuses
+        let statuses = activityMonitor.indicators
         guard !statuses.isEmpty else { return nil }
         return SessionActivityMonitor.rollUp(
             ChatSessionsManager.shared.sessions(forRemoteAgentAddress: address).lazy
@@ -1965,19 +2225,51 @@ struct ChatSessionSidebar: View {
         agentDragOrder = nil
     }
 
-    /// Roll the per-session activity up to the agent: `.working` wins over
-    /// `.waitingForInput`; nil when none of the agent's sessions are live.
+    /// Chats with a status whose own row is on screen: under Pinned, an
+    /// open project or an open agent. Each shows its own mark. A chat with a
+    /// status is never cut by a group's cap, so an open group shows it.
+    private var markedChatsOnScreen: Set<UUID> {
+        let marked = Set(activityMonitor.indicators.keys)
+        guard !marked.isEmpty else { return [] }
+        var ids: Set<UUID> = []
+        if !pinnedCollapsed || isFilteringNavigator { ids.formUnion(filteredPinnedItems.map(\.item.id)) }
+        if !projectsCollapsed || isFilteringNavigator {
+            for project in filteredProjects where !isProjectCollapsed(project) {
+                ids.formUnion(navigatorProjectChats(for: project).map(\.id))
+            }
+        }
+        if !agentsCollapsed || isFilteringNavigator {
+            for agent in filteredLocalAgents where isAgentExpanded(agent) {
+                ids.formUnion(navigatorChats(for: agent.id).map(\.id))
+            }
+        }
+        return ids.intersection(marked)
+    }
+
+    /// Pure rule (testable): the status an agent's row shows. A chat whose
+    /// own row is on screen carries its own mark, so the agent only speaks
+    /// for the chats that are out of sight.
+    nonisolated static func agentRowStatus(
+        chatIds: some Sequence<UUID>,
+        onScreen: Set<UUID>,
+        indicators: [UUID: SessionActivityMonitor.Status]
+    ) -> SessionActivityMonitor.Status? {
+        SessionActivityMonitor.rollUp(chatIds.filter { !onScreen.contains($0) }.compactMap { indicators[$0] })
+    }
+
+    /// The agent row's status, from its chats that aren't on screen; nil
+    /// when none of those has one.
     private func activityStatus(for agent: Agent) -> SessionActivityMonitor.Status? {
         // Inbound shared-agent runs are ordinary session-backed tasks and
         // roll up through the per-session map below like any other run.
-        let statuses = activityMonitor.statuses
+        let statuses = activityMonitor.indicators
         guard !statuses.isEmpty else { return nil }
         // Chats with a teammate's shared agent roll up to that agent's row,
         // not to the local agent whose tab hosted them.
-        let sessions = ChatSessionsManager.shared.sessions.lazy
+        let chatIds = ChatSessionsManager.shared.sessions.lazy
             .filter { !$0.isWorkspaceAgentChat && ($0.agentId ?? Agent.defaultId) == agent.id }
-            .compactMap { statuses[$0.id] }
-        return SessionActivityMonitor.rollUp(sessions)
+            .map(\.id)
+        return Self.agentRowStatus(chatIds: chatIds, onScreen: markedChatsOnScreen, indicators: statuses)
     }
 
     /// Session ids of this agent's live (non-workspace-chat) sessions, in
@@ -2098,6 +2390,63 @@ struct NavigatorLinkRow<Trailing: View>: View {
         .onHover { isHovered = $0 }
         .help(Text(verbatim: title))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// The sidebar's inline "new project" row: a focused name field in the
+/// link row's anatomy. Return creates, Esc cancels, and leaving the field
+/// creates when a name was typed (as renaming an agent does).
+private struct NewProjectNameRow: View {
+    let onCommit: (String) -> Void
+    let onCancel: () -> Void
+
+    @Environment(\.theme) private var theme
+    @State private var text = ""
+    @State private var isFinished = false
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: theme.space.s0) {
+            Image(systemName: "folder.badge.plus")
+                .glyphSize(.footnote)
+                .foregroundStyle(theme.text.secondary)
+                .frame(width: NavigatorRowMetrics.iconColumn)
+                .padding(.leading, NavigatorRowMetrics.leadingInset)
+                .padding(.trailing, NavigatorRowMetrics.iconGap)
+            TextField(text: $text, prompt: Text("Project name", bundle: .module)) {
+                Text("Project name", bundle: .module)
+            }
+            .textFieldStyle(.plain)
+            .textStyle(.label, weight: 500)
+            .foregroundStyle(theme.text.primary)
+            .focused($isFocused)
+            .onSubmit(finish)
+            .onExitCommand(perform: cancel)
+            .onChange(of: isFocused) { _, focused in
+                if !focused { finish() }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, NavigatorRowMetrics.trailingInset)
+        }
+        .frame(height: NavigatorRowMetrics.rowHeight)
+        .onAppear {
+            // After the menu that opened the row has closed, or AppKit hands
+            // first responder back to the previous field.
+            DispatchQueue.main.async { isFocused = true }
+        }
+    }
+
+    /// An empty name cancels, so a stray click away leaves nothing behind.
+    private func finish() {
+        guard !isFinished else { return }
+        isFinished = true
+        if ChatSessionSidebar.validatedProjectName(text) != nil { onCommit(text) } else { onCancel() }
+    }
+
+    private func cancel() {
+        guard !isFinished else { return }
+        isFinished = true
+        onCancel()
     }
 }
 
@@ -2253,7 +2602,7 @@ private struct AgentSidebarRow: View {
     /// laid out and revealed on hover, so showing it never changes the
     /// row's layout.
     @ViewBuilder private var hoverControls: some View {
-        if activityStatus != nil, let onStop {
+        if activityStatus?.isLive == true, let onStop {
             SessionStopButton(action: onStop)
         } else {
             let size = environmentTheme.assignedMetric(
@@ -2485,11 +2834,14 @@ private struct AgentSidebarRow: View {
         }
     }
 
-    /// "Working · Reading files…" / "Working…" / "Needs your input".
+    /// "Working · Reading files…" / "Working…" / "Needs your input" /
+    /// "Failed: <reason>; needs your attention".
     private func liveStatusLine(_ status: SessionActivityMonitor.Status) -> String {
         switch status {
         case .waitingForInput:
             return LCached("Needs your input")
+        case .failed(let reason):
+            return ChatTurnFailure.attentionLabel(reason: reason)
         case .working:
             if let step = activityStep?.trimmingCharacters(in: .whitespacesAndNewlines), !step.isEmpty {
                 return "\(LCached("Working")) · \(step)"
@@ -3265,10 +3617,13 @@ private struct SessionRow: View {
     let onDelete: () -> Void
     let onToggleArchive: () -> Void
     let onTogglePin: () -> Void
-    /// Projects available as move targets. Empty hides the move menu.
+    /// Projects available as move targets. Empty hides the move menu unless `onNewProject` is set.
     var projects: [Project] = []
     /// Move this session into a project (nil = remove from its project).
     var onSetProject: ((UUID?) -> Void)? = nil
+    /// Ask for a name, create a project and move this session into it.
+    /// Lets the move menu show even when no project exists yet.
+    var onNewProject: (() -> Void)? = nil
     let onExport: (ChatSessionSidebar.ExportFormat) -> Void
     var prepareExport: (() -> Void)? = nil
     /// Stop this row's live run. Only rendered while `activityStatus` is set.
@@ -3286,6 +3641,7 @@ private struct SessionRow: View {
     @Environment(\.themedAlertScope) private var alertScope
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var fileChanges = FileChangeSummaryStore.shared
+    @ObservedObject private var relay = ChatRelayService.shared
     @State private var isHovered = false
     /// Local buffer for the rename TextField. Kept on the row (not the
     /// sidebar) so focus churn during popover dismissal cannot desync it
@@ -3312,6 +3668,7 @@ private struct SessionRow: View {
         switch activityStatus {
         case .working: return LCached("Running…")
         case .waitingForInput: return LCached("Needs your input")
+        case .failed(let reason): return ChatTurnFailure.attentionLabel(reason: reason)
         case nil: return nil
         }
     }
@@ -3370,10 +3727,12 @@ private struct SessionRow: View {
                             .help(Text("Pinned", bundle: .module))
                             .accessibilityLabel(Text("Pinned", bundle: .module))
                     }
+                    FastModeSidebarBadge(chatId: session.id)
                     if session.source != .chat || isFromPairedPhone { sourceBadge }
                     if let summary = fileChanges.summary(for: session.id), summary.setCount > 0 {
                         fileChangesBadge(summary)
                     }
+                    if waitingMessages > 0 { relayWaitingBadge(waitingMessages) }
                     Spacer(minLength: 0)
                 }
                 Group {
@@ -3382,6 +3741,9 @@ private struct SessionRow: View {
                         Text("Running…", bundle: .module).foregroundStyle(theme.status.info.foreground)
                     case .waitingForInput:
                         Text("Needs your input", bundle: .module).foregroundStyle(theme.status.warning.foreground)
+                    case .failed(let reason):
+                        Text(verbatim: ChatTurnFailure.attentionLabel(reason: reason))
+                            .foregroundStyle(theme.status.error.foreground)
                     case nil:
                         Text(verbatim: preview ?? metadataLine).foregroundStyle(theme.text.secondary)
                     }
@@ -3390,7 +3752,7 @@ private struct SessionRow: View {
                 .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if activityStatus != nil, let onStop {
+            if activityStatus?.isLive == true, let onStop {
                 SessionStopButton(action: onStop)
             }
             ZStack(alignment: .trailing) {
@@ -3559,12 +3921,14 @@ private struct SessionRow: View {
                     Text(session.title.isEmpty ? L("New chat") : session.title)
                         .textStyle(.label)
                         .foregroundStyle(
-                            isSelected || activityStatus == .waitingForInput
+                            isSelected || activityStatus == .waitingForInput || activityStatus?.isLive == false
                                 ? environmentTheme.text.primary
                                 : environmentTheme.text.secondary
                         )
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    FastModeSidebarBadge(chatId: session.id)
+                        .padding(.leading, environmentTheme.space.s4)
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -3573,6 +3937,10 @@ private struct SessionRow: View {
             .help(navigatorActivityLine ?? session.title)
             .accessibilityValue(Text(verbatim: [navigatorActivityLine, formatRelativeDate(session.updatedAt)]
                 .compactMap { $0 }.joined(separator: ", ")))
+            if waitingMessages > 0 {
+                relayWaitingBadge(waitingMessages)
+                    .padding(.leading, environmentTheme.space.s4)
+            }
             // The age and the ⋯ share one slot; the menu stays mounted so it
             // can present, and the age keeps its width while hidden so the
             // slot never resizes on hover. Selection mode hides the ⋯; the
@@ -3642,7 +4010,7 @@ private struct SessionRow: View {
     }
 
     @ViewBuilder private var singleContextMenu: some View {
-                if activityStatus != nil, let onStop {
+                if activityStatus?.isLive == true, let onStop {
                     Button {
                         onStop()
                     } label: {
@@ -3654,6 +4022,16 @@ private struct SessionRow: View {
                     }
                     Divider()
                 }
+        if waitingMessages > 0 {
+            Button(action: deliverWaitingMessages) {
+                Label {
+                    Text("Deliver Waiting Messages", bundle: .module)
+                } icon: {
+                    Image(systemName: "tray.and.arrow.down")
+                }
+            }
+            Divider()
+        }
                 if let openInNewWindow = onOpenInNewWindow {
                     Button {
                         openInNewWindow()
@@ -3680,7 +4058,7 @@ private struct SessionRow: View {
                         Image(systemName: session.pinned ? "pin.slash" : "pin")
                     }
                 }
-                if !projects.isEmpty, let onSetProject {
+                if let onSetProject, !projects.isEmpty || onNewProject != nil {
                     Menu {
                         moveToProjectItems(onMove: onSetProject)
                     } label: {
@@ -3742,7 +4120,8 @@ private struct SessionRow: View {
     // MARK: - Move to Project
 
     /// Menu rows for moving this session: one per project (checkmark on the
-    /// current one) plus "Remove from Project" when the session is in one.
+    /// current one), New Project…, and "Remove from Project" when the
+    /// session is in one.
     @ViewBuilder
     private func moveToProjectItems(onMove: @escaping (UUID?) -> Void) -> some View {
         ForEach(projects) { project in
@@ -3753,6 +4132,16 @@ private struct SessionRow: View {
                     Text(verbatim: project.name)
                 } icon: {
                     Image(systemName: project.id == session.projectId ? "checkmark" : "folder")
+                }
+            }
+        }
+        if let onNewProject {
+            if !projects.isEmpty { Divider() }
+            Button(action: onNewProject) {
+                Label {
+                    Text("New Project…", bundle: .module)
+                } icon: {
+                    Image(systemName: "folder.badge.plus")
                 }
             }
         }
@@ -3834,6 +4223,39 @@ private struct SessionRow: View {
             ),
             scope: alertScope
         )
+    }
+
+    /// Messages other chats sent here that wait for this chat to be free or
+    /// for the chat relay's pacing. They arrive by themselves.
+    private var waitingMessages: Int { relay.waitingCount(for: session.id) }
+
+    private func deliverWaitingMessages() {
+        ChatRelayService.shared.deliverWaitingMessages(to: session.id)
+    }
+
+    /// The waiting-messages count; a click delivers them now, in order.
+    private func relayWaitingBadge(_ count: Int) -> some View {
+        let color = theme.status.warning.foreground
+        return Button(action: deliverWaitingMessages) {
+            HStack(spacing: theme.space.s2) {
+                Image(systemName: "tray.and.arrow.down")
+                    .glyphSize(.tiny, weight: .bold)
+                Text(verbatim: "\(count)")
+                    .componentInspectionText(
+                        41, role: .caption, fallback: .micro, monospacedDigit: true, weight: 600, theme: theme)
+            }
+            .foregroundColor(color)
+            .padding(.horizontal, theme.space.s4)
+            .frame(height: 14)
+            .background(
+                RoundedRectangle(cornerRadius: theme.radius.small, style: .continuous)
+                    .fill(theme.wash(behind: color))
+            )
+        }
+        .buttonStyle(.plain)
+        .help(Text("\(count) messages from other chats are waiting. Click to deliver them now.", bundle: .module))
+        .accessibilityLabel(Text("Deliver Waiting Messages", bundle: .module))
+        .accessibilityValue(Text(verbatim: "\(count)"))
     }
 
     /// File history badge: outstanding changed files (or a dimmed icon when
@@ -4092,7 +4514,8 @@ private struct SessionRow: View {
 /// own outline (a rounded square stays a rounded square). `.working` sweeps
 /// an angular gradient around the ring (a steady ring under Reduce Motion);
 /// `.waitingForInput` renders a steady warning ring with a question-mark
-/// badge, matching `BackgroundTaskStatus.waitingForInput`'s iconography.
+/// badge, matching `BackgroundTaskStatus.waitingForInput`'s iconography;
+/// `.failed` a steady error ring with a red X badge.
 struct SessionActivityRing: View {
     let status: SessionActivityMonitor.Status
 
@@ -4138,21 +4561,31 @@ struct SessionActivityRing: View {
                 }
             }
         case .waitingForInput:
-            outline.stroke(theme.status.warning.foreground, lineWidth: Self.lineWidth)
-                .overlay(alignment: .bottomTrailing) {
-                    ZStack {
-                        // Mask the ring/backdrop behind the badge glyph so it
-                        // stays legible at this size.
-                        Circle()
-                            .fill(theme.surface.canvas)
-                            .frame(width: 11, height: 11)
-                        Image(systemName: "questionmark.circle.fill")
-                            .glyphSize(.micro, weight: .semibold)
-                            .foregroundColor(theme.status.warning.foreground)
-                    }
-                    .offset(x: 2, y: 2)
-                }
+            badgedRing(outline, color: theme.status.warning.foreground, glyph: "questionmark.circle.fill")
+        case .failed(let reason):
+            badgedRing(outline, color: theme.status.error.foreground, glyph: "xmark.circle.fill")
+                .help(ChatTurnFailure.attentionLabel(reason: reason))
+                .accessibilityElement()
+                .accessibilityLabel(Text(verbatim: ChatTurnFailure.attentionLabel(reason: reason)))
         }
+    }
+
+    /// Steady ring with a status glyph badge at the bottom-right corner.
+    private func badgedRing(_ outline: RoundedRectangle, color: Color, glyph: String) -> some View {
+        outline.stroke(color, lineWidth: Self.lineWidth)
+            .overlay(alignment: .bottomTrailing) {
+                ZStack {
+                    // Mask the ring/backdrop behind the badge glyph so it
+                    // stays legible at this size.
+                    Circle()
+                        .fill(theme.surface.canvas)
+                        .frame(width: 11, height: 11)
+                    Image(systemName: glyph)
+                        .glyphSize(.micro, weight: .semibold)
+                        .foregroundColor(color)
+                }
+                .offset(x: 2, y: 2)
+            }
     }
 }
 
@@ -4184,7 +4617,8 @@ private struct AvatarActivityOutline<Content: View>: View {
 
 /// Quiet live-run mark for compact navigator rows and collapsed group
 /// headers: a short comet arc circling a faint track while the run works,
-/// a warning dot when it waits on the user. `ringsAvatar` draws the same
+/// a question mark when it waits on the user, a red X when its last turn
+/// failed. `ringsAvatar` draws the same
 /// states as a ring around the avatar it overlays instead.
 struct NavigatorActivityIndicator: View {
     let status: SessionActivityMonitor.Status
@@ -4198,7 +4632,6 @@ struct NavigatorActivityIndicator: View {
     private static let diameter: CGFloat = 11
     private static let avatarGap: CGFloat = 2
     private static let lineWidth: CGFloat = 1.5
-    private static let dotDiameter: CGFloat = 6
 
     var body: some View {
         Group {
@@ -4230,15 +4663,27 @@ struct NavigatorActivityIndicator: View {
                 )
                 .transition(transition)
             case .waitingForInput:
-                if ringsAvatar {
-                    NavigatorAttentionMark(color: theme.status.warning.foreground, ring: outline, lineWidth: Self.lineWidth)
-                        .transition(transition)
-                } else {
-                    NavigatorAttentionMark(color: theme.status.warning.foreground)
-                        .frame(width: Self.dotDiameter, height: Self.dotDiameter)
-                        .transition(transition)
-                }
+                attention(outline, color: theme.status.warning.foreground, glyph: "questionmark.circle.fill")
+            case .failed:
+                attention(outline, color: theme.status.error.foreground, glyph: "xmark.circle.fill")
             }
+        }
+    }
+
+    /// A chat that needs the user: its glyph alone in a compact row, or as
+    /// the badge on the ring around the row's avatar.
+    @ViewBuilder
+    private func attention(_ outline: RoundedRectangle, color: Color, glyph: String) -> some View {
+        let badge = Image(systemName: glyph)
+            .glyphSize(ringsAvatar ? .micro : .caption, weight: .semibold)
+            .foregroundColor(color)
+            .background(Circle().fill(theme.surface.canvas))
+        if ringsAvatar {
+            NavigatorAttentionMark(color: color, ring: outline, lineWidth: Self.lineWidth)
+                .overlay(alignment: .bottomTrailing) { badge.offset(x: 3, y: 3) }
+                .transition(transition)
+        } else {
+            badge.transition(transition)
         }
     }
 
@@ -4298,34 +4743,28 @@ private struct NavigatorActivityComet: View {
     }
 }
 
-/// Warning dot (or ring, when `ring` is set) that settles in with one soft
+/// Attention ring around an avatar that settles in with one soft
 /// pulse on arrival and then holds still: no looping blink.
 private struct NavigatorAttentionMark: View {
     let color: Color
-    var ring: RoundedRectangle? = nil
+    let ring: RoundedRectangle
     var lineWidth: CGFloat = 1.5
 
     @Environment(\.theme) private var theme
     @State private var isPulsed = false
 
     var body: some View {
-        Group {
-            if let ring {
-                ring.stroke(color, lineWidth: lineWidth)
-            } else {
-                Circle().fill(color)
-            }
-        }
         // A ring around an avatar is already large; it only breathes.
-        .scaleEffect(isPulsed ? (ring == nil ? 1.35 : 1.1) : 1)
-        .onAppear {
-            guard let rise = theme.motion.timed(.easeOut, duration: 0.18),
-                let settle = theme.motion.timed(.easeOut, duration: 0.32)
-            else { return }
-            withAnimation(rise) { isPulsed = true } completion: {
-                withAnimation(settle) { isPulsed = false }
+        ring.stroke(color, lineWidth: lineWidth)
+            .scaleEffect(isPulsed ? 1.1 : 1)
+            .onAppear {
+                guard let rise = theme.motion.timed(.easeOut, duration: 0.18),
+                    let settle = theme.motion.timed(.easeOut, duration: 0.32)
+                else { return }
+                withAnimation(rise) { isPulsed = true } completion: {
+                    withAnimation(settle) { isPulsed = false }
+                }
             }
-        }
     }
 }
 
@@ -4471,7 +4910,7 @@ struct AllChatsList: View {
                 sessions: conversations.sessions, scope: alertScope),
             preview: previews[session.id],
             isImportHighlighted: importHighlight.sessionIds.contains(session.id),
-            activityStatus: activityMonitor.statuses[session.id],
+            activityStatus: activityMonitor.indicators[session.id],
             isEditing: editingSessionId == session.id,
             onSelect: { onSelect(session) },
             onStartRename: { editingSessionId = session.id },

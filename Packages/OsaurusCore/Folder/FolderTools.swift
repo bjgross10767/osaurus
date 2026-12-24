@@ -196,7 +196,10 @@ enum FolderToolHelpers {
             // checked as a root of its own, symlink containment included.
             if !isWithinRoot, let granted = workflowGrantedRoot(containing: absStandardized) {
                 let url = try resolvePath(relativePath, rootPath: granted)
-                if intent == .write { try checkWorkflowWritable(url, path: path) }
+                if intent == .write {
+                    try checkWorkflowWritable(url, path: path)
+                    try HookFileGuard.checkWrite(url)
+                }
                 return url
             }
             if !isWithinRoot, inWorkflowRun {
@@ -256,6 +259,9 @@ enum FolderToolHelpers {
         guard isWithinRealRoot else {
             throw FolderToolError.pathOutsideRoot(relativePath)
         }
+        // hooks.json runs commands as the person; no agent write may reach
+        // it, through a symlink or by replacing a folder above it.
+        if intent == .write { try HookFileGuard.checkWrite(resolvedURL) }
         return resolvedURL
     }
 
@@ -5929,6 +5935,9 @@ struct ShellRunTool: OsaurusTool, PermissionedTool {
         )
         guard case .value(let command) = cmdReq else {
             return cmdReq.failureEnvelope ?? ""
+        }
+        if let refusal = HookFileGuard.shellRefusal(command: command, workingDirectory: rootPath) {
+            return ToolEnvelope.failure(kind: .rejected, message: refusal, field: "command", tool: name, retryable: false)
         }
 
         // Optional idle ceiling; nil = run forever (user terminates).

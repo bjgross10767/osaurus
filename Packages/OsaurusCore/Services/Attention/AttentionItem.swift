@@ -105,6 +105,9 @@ public enum AttentionSurface: String, Codable, Sendable, CaseIterable {
     case push
     /// No person: the item timed out, the run ended, or policy settled it.
     case system
+    /// The owner's all-agents key over the HTTP API (`POST /approvals/{id}`),
+    /// from a script on this Mac or another device in the Secure Channel.
+    case api
 
     var displayName: String {
         switch self {
@@ -113,6 +116,7 @@ public enum AttentionSurface: String, Codable, Sendable, CaseIterable {
         case .phone: return L("iPhone")
         case .push: return L("Push")
         case .system: return L("Automatic")
+        case .api: return L("API")
         }
     }
 }

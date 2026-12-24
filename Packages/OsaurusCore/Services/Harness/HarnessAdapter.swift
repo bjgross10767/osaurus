@@ -20,10 +20,14 @@ public enum HarnessEvent: Sendable, Equatable {
     /// A status line worth showing inline (retry, compaction, rate limit,
     /// extension notification).
     case notice(String, isError: Bool)
+    /// Claude Code dropped fast mode because usage credits ran out.
+    case fastModeUnavailable
     /// The harness is blocked on a question for the user.
     case dialog(HarnessDialogRequest)
     /// `promptTokens` is nil when the harness doesn't report it.
     case stats(outputTokens: Int, tokensPerSecond: Double, stopReason: String?, promptTokens: Int? = nil)
+    /// How full the harness's own context is, as it reports it.
+    case contextUsage(HarnessContextUsage)
     case turnCompleted
     case turnFailed(HarnessError)
 }
@@ -110,6 +114,9 @@ struct HarnessLaunchContext: Sendable {
     /// The Default agent's teammate routing note, appended once its Osaurus
     /// tools attach.
     var teammateRoutingNote: String?
+    /// The chat's Claude Code fast mode (`/fast`). Part of the fingerprint:
+    /// a non-interactive session reads it only at launch.
+    var fastMode = false
 
     struct Fingerprint: Hashable {
         let runtime: HarnessRuntime
@@ -120,6 +127,7 @@ struct HarnessLaunchContext: Sendable {
         let serverReachable: Bool
         let osaurusToolNames: Set<String>
         let teammateRoutingNote: String?
+        let fastMode: Bool
     }
 
     /// The Architect keeps its fixed persona and tool surface on every
@@ -135,7 +143,8 @@ struct HarnessLaunchContext: Sendable {
             claudeCode: claudeCode,
             serverReachable: serverReachable,
             osaurusToolNames: osaurusToolNames,
-            teammateRoutingNote: teammateRoutingNote
+            teammateRoutingNote: teammateRoutingNote,
+            fastMode: fastMode
         )
     }
 }
@@ -209,6 +218,18 @@ protocol HarnessCodec: AnyObject {
     func dialogResponse(id: String, response: HarnessDialogResponse) -> Data?
     /// Dialogs the harness is still waiting on.
     var pendingDialogIds: [String] { get }
+    /// Work the harness reported still running in the background (by its
+    /// own task id), which can outlast the turn that started it. Empty for
+    /// a protocol that doesn't report it.
+    var liveBackgroundTaskIds: Set<String> { get }
+    /// A background task ended and the harness will answer it in a turn of
+    /// its own that hasn't finished yet.
+    var awaitsBackgroundFollowUp: Bool { get }
+}
+
+extension HarnessCodec {
+    var liveBackgroundTaskIds: Set<String> { [] }
+    var awaitsBackgroundFollowUp: Bool { false }
 }
 
 enum HarnessAdapters {

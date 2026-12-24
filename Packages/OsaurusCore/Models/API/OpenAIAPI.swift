@@ -337,6 +337,15 @@ struct ChatMessage: Codable, Sendable {
     /// In-process provider-tagged signed/opaque thinking blocks. Never encoded
     /// on the OpenAI Chat Completions wire or replayed as Responses Items.
     var anthropic_thinking_blocks: [JSONValue]? = nil
+    /// The user turn as the person sent it, when `content` was expanded for
+    /// the model (`RequestAttachments.adding`): what a chat saves. In-process
+    /// only, never encoded.
+    var sentTurn: SentTurn? = nil
+
+    struct SentTurn: Sendable {
+        let text: String
+        let attachments: [Attachment]
+    }
 
     /// Extract image URLs from content parts (supports both data URLs and http URLs)
     var imageUrls: [String] {
@@ -780,6 +789,9 @@ struct ChatCompletionRequest: Codable, Sendable {
     /// Shared-agent runs: a colleague's agent identifying itself, signed by
     /// its agent key (docs/MOBILE_PROTOCOL.md §21.5).
     var osaurus_caller: OsaurusCallerDeclaration? = nil
+    /// `/agents/{id}/run`: pictures and documents for the last user message,
+    /// as `RequestAttachments` reads them. Owner callers only.
+    var osaurus_attachments: JSONValue? = nil
     /// Deterministic-sampling seed (OpenAI v1.x). When set, identical
     /// requests should yield identical completions on the same backend.
     var seed: Int? = nil
@@ -974,7 +986,7 @@ struct ChatCompletionRequest: Codable, Sendable {
     /// never encoded into a request forwarded to a provider.
     private enum OsaurusCodingKeys: String, CodingKey {
         case osaurus_session_id, osaurus_create_session, osaurus_run_id, osaurus_voice_call, osaurus_privacy
-        case osaurus_history, osaurus_caller
+        case osaurus_history, osaurus_caller, osaurus_attachments
     }
 
     /// vLLM / SGLang / vmlx-py carry template switches in `chat_template_kwargs`.
@@ -1178,6 +1190,7 @@ extension ChatCompletionRequest {
         osaurus_privacy = try osaurus.decodeIfPresent(String.self, forKey: .osaurus_privacy)
         osaurus_history = try osaurus.decodeIfPresent(String.self, forKey: .osaurus_history)
         osaurus_caller = try? osaurus.decodeIfPresent(OsaurusCallerDeclaration.self, forKey: .osaurus_caller)
+        osaurus_attachments = try osaurus.decodeIfPresent(JSONValue.self, forKey: .osaurus_attachments)
     }
 }
 

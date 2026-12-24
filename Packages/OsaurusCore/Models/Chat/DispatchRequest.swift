@@ -75,6 +75,10 @@ public struct DispatchRequest: Sendable {
     /// Host-only execution provenance; never persisted or supplied by a model
     /// or an HTTP payload. Delegation explicitly carries it across queued work.
     var inferenceSourceOverride: RequestSource? = nil
+    /// Set by `HostTurnDelivery`: the run puts a host turn into (or goes on
+    /// in) one of the user's own chats, and answers here whether the chat
+    /// took it.
+    var hostTurn: HostTurnTicket? = nil
     /// Who runs this: an agent hosted here, or a teammate's shared workspace
     /// agent (run on their Mac over the relay). nil = anonymous, which every
     /// non-Chat surface refuses (`Agent.rejectBuiltInForExternalSurface`).
@@ -196,6 +200,14 @@ public struct DispatchRequest: Sendable {
     /// new prompt. The dispatch is refused when the session can't be loaded
     /// or another run already drives it.
     public let continueSessionId: UUID?
+    /// With `continueSessionId`: `prompt` is the person's next message in
+    /// that chat, sent as an ordinary user turn, so the stored chat need not
+    /// end on a user turn. Set by `/agents/{id}/dispatch` with
+    /// `osaurus_session_id` only (docs/MOBILE_PROTOCOL.md, dispatch).
+    var continuesWithUserTurn = false
+    /// Files sent with `prompt`, on the same user turn. Set by
+    /// `/agents/{id}/dispatch` with `osaurus_attachments` only.
+    var attachments: [Attachment] = []
     /// Set by `SyncHostRunner`: the run's tool approvals go to this sync
     /// conversation. Bound as `ChatExecutionContext.syncReviewerScope`.
     let syncReviewerScope: String?
