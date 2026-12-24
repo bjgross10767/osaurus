@@ -61,12 +61,89 @@ struct ChatSessionQueuedSendTests {
     }
 
     @Test
-    func enqueueSend_replacesExistingQueue() async throws {
+    func enqueueSend_neverReplacesAQueuedMessage() async throws {
         try await ChatHistoryTestStorage.run {
             let session = ChatSession()
-            session.enqueueSend("first queued", attachments: [])
-            session.enqueueSend("second queued", attachments: [])
-            #expect(session.queuedSend?.text == "second queued")
+            for text in ["first", "second", "third"] { session.enqueueSend(text, attachments: []) }
+            #expect(session.queuedSends.map(\.text) == ["first", "second", "third"])
+            #expect(session.queuedSend?.text == "first")
+
+            session.cancelQueuedSend(session.queuedSends[1].id)
+            #expect(session.queuedSends.map(\.text) == ["first", "third"])
+        }
+    }
+
+    @Test
+    func injectQueuedSteer_takesEveryTextInOrderUpToOneThatCannotJoin() async throws {
+        try await ChatHistoryTestStorage.run {
+            let session = ChatSession()
+            session.turns = [ChatTurn(role: .user, content: "go")]
+            session.enqueueSend("one", attachments: [])
+            session.enqueueSend("two", attachments: [])
+            session.pendingOneOffSkillId = UUID()
+            session.enqueueSend("with a skill", attachments: [])
+            session.enqueueSend("last", attachments: [])
+            #expect(session.injectQueuedSteerIfEligible())
+            let steer = try #require(session.turns.last { $0.role == .user }?.content)
+            let one = try #require(steer.range(of: "one"))
+            let two = try #require(steer.range(of: "two"))
+            #expect(one.lowerBound < two.lowerBound)
+            #expect(session.queuedSends.map(\.text) == ["with a skill", "last"])
+        }
+    }
+
+    @Test
+    func aQueuedMessageTheChatCannotSendStaysFirst() async throws {
+        try await ChatHistoryTestStorage.run {
+            let session = ChatSession()
+            session.enqueueSend("one", attachments: [])
+            session.enqueueSend("two", attachments: [])
+            session.refusesLocalBusySendForTesting = true
+            session.sendNowInterrupting()
+            #expect(session.queuedSends.map(\.text) == ["one", "two"])
+            #expect(session.turns.isEmpty)
+        }
+    }
+
+    @Test
+    func queuedMessagesComeBackWhenTheirChatIsOpenedAgain() async throws {
+        try await ChatHistoryTestStorage.run {
+            ChatDraftStore.shared.removeAll()
+            let first = ChatSessionData(id: UUID(), title: "First")
+            let second = ChatSessionData(id: UUID(), title: "Second")
+            let session = ChatSession()
+            session.load(from: first)
+            session.enqueueSend("one", attachments: [])
+            session.enqueueSend("two", attachments: [])
+            session.input = "half-typed"
+            session.load(from: second)
+            #expect(session.input == "" && session.queuedSends.isEmpty)
+            session.load(from: first)
+            #expect(session.input == "one\n\ntwo\n\nhalf-typed")
+            #expect(!FileManager.default.fileExists(atPath: ChatDraftStore.queueURL().path))
+        }
+    }
+
+    @Test
+    func queuedMessagesSurviveTheAppEnding() async throws {
+        try await ChatHistoryTestStorage.run {
+            ChatDraftStore.shared.removeAll()
+            let data = ChatSessionData(id: UUID(), title: "Chat")
+            let session = ChatSession()
+            session.load(from: data)
+            session.enqueueSend("one", attachments: [])
+            session.enqueueSend("two", attachments: [])
+
+            // A new launch reads what the old one had written.
+            ChatDraftStore.shared.removeAll()
+            ChatDraftStore.shared.restoreQueues()
+            let background = ChatSession()
+            background.hasComposer = false
+            background.load(from: data)
+            #expect(background.input.isEmpty)
+            let opened = ChatSession()
+            opened.load(from: data)
+            #expect(opened.input == "one\n\ntwo")
         }
     }
 

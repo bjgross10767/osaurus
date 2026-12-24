@@ -140,6 +140,7 @@ enum HostTurnDelivery {
             // Another Mac answers this chat: the turn is written as a
             // request to it, and nothing runs here.
             let copy = ChatSession()
+            copy.hasComposer = false
             copy.load(from: session)
             return answer(copy.takeHostTurn(text, turnId: turnId) == .taken, from: sessionId)
         }

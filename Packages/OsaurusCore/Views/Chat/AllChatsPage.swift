@@ -20,13 +20,7 @@ struct ChatHistoryWindowActions {
 
     @MainActor
     func delete(_ id: UUID) {
-        // Cancel a registry-owned run, detach this window, then delete.
-        if let liveTask = BackgroundTaskManager.shared.liveTask(forSessionId: id) {
-            BackgroundTaskManager.shared.cancelTask(liveTask.id)
-        }
-        windowState.prepareForSessionDeletion(id: id)
-        ChatSessionsManager.shared.delete(id: id)
-        windowState.refreshSessions()
+        ChatWindowManager.shared.deleteSession(id: id)
     }
 
     @MainActor

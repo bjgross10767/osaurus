@@ -277,7 +277,7 @@ actor HarnessSession {
     func close(grace: TimeInterval = 5) async {
         closed = true
         let runtimeName = launchedFingerprint?.runtime.displayName ?? L("The harness")
-        let untaken = confirmsMessages && turn.map { !$0.isOwn && !$0.taken && !$0.interruptRequested } == true
+        let untaken = turn.map { !$0.isOwn && !$0.taken && !$0.interruptRequested } == true
         finishTurn(error: untaken ? HarnessError.messageNotTaken(runtime: runtimeName) : nil)
         await shutdownProcess(grace: grace)
     }

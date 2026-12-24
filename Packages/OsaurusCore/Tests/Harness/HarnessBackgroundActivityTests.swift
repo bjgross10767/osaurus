@@ -746,9 +746,11 @@ struct HarnessOwnTurnSessionTests {
 
     /// Another copy of the chat closed the session: neither the unconfirmed
     /// message nor the one waiting behind it may end as if it was answered.
-    @Test func closingTheSessionGivesUnansweredMessagesBack() async throws {
+    @Test(arguments: [true, false])
+    func closingTheSessionGivesUnansweredMessagesBack(started: Bool) async throws {
         let bench = try Bench()
-        try await bench.start()
+        // Not started: the CLI has not said it confirms messages.
+        if started { try await bench.start() }
         let session = bench.session
         let context = bench.claude.context(chatId: session.chatId, systemPrompt: nil)
         let first = try await bench.open("one")
