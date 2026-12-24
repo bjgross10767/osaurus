@@ -254,6 +254,26 @@ enum RemoteSessionContinuation {
     /// own composer holds a send for that chat, so turns never interleave.
     private static var phoneRuns: [UUID: Int] = [:]
 
+    /// The reply those runs give, for `ChatReplies`.
+    struct PhoneReply {
+        let id = UUID()
+        /// How each run is stopped.
+        fileprivate var controls: [DetachedPhoneRun] = []
+        fileprivate var stopped = false
+    }
+    private static var phoneReplies: [UUID: PhoneReply] = [:]
+
+    static func phoneReply(in chat: UUID) -> PhoneReply? { phoneReplies[chat] }
+    static var phoneReplyingChats: [UUID] { Array(phoneReplies.keys) }
+
+    /// Stops the phone's runs in the chat as their own Stop does: what they
+    /// wrote so far is saved.
+    static func stopPhoneReply(in chat: UUID, id: UUID) {
+        guard phoneReplies[chat]?.id == id else { return }
+        phoneReplies[chat]?.stopped = true
+        for control in phoneReplies[chat]?.controls ?? [] { control.stop() }
+    }
+
     static func isPhoneReplying(_ sessionId: UUID) -> Bool { phoneRuns[sessionId] != nil }
 
     /// A dispatch is answering in this chat (the phone's message sent
@@ -265,8 +285,10 @@ enum RemoteSessionContinuation {
         manager.backgroundTasks[sessionId]?.status.isActive == true
     }
 
-    static func beginPhoneRun(_ sessionId: UUID) {
+    static func beginPhoneRun(_ sessionId: UUID, control: DetachedPhoneRun? = nil) {
         phoneRuns[sessionId, default: 0] += 1
+        phoneReplies[sessionId, default: PhoneReply()].controls += control.map { [$0] } ?? []
+        ChatEventWatcher.shared.replyBegan(in: sessionId)
         // "Running…" on the chat in History, as for a reply the Mac makes.
         SessionActivityMonitor.shared.reportSession(sessionId, status: .working)
     }
@@ -279,6 +301,10 @@ enum RemoteSessionContinuation {
             return
         }
         phoneRuns.removeValue(forKey: sessionId)
+        if let reply = phoneReplies.removeValue(forKey: sessionId) {
+            let end = ChatReplyEnd(outcome: reply.stopped ? .stopped : .done)
+            ChatEventWatcher.shared.replyEnded(reply.id, answering: nil, in: sessionId, end)
+        }
         SessionActivityMonitor.shared.reportSession(sessionId, status: nil)
         ChatWindowManager.shared.session(forSessionId: sessionId)?.sendHeldForPhone()
         HostTurnDelivery.nudge()

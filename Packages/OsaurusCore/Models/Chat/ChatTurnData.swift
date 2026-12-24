@@ -91,6 +91,9 @@ public struct ChatTurnData: Codable, Identifiable, Sendable, Equatable {
     /// The host's id for a message its owner posted into this shared-agent
     /// conversation, so it is shown once.
     public var remoteParticipantMessageId: String?
+    /// On a user turn made of several messages from the owner's phone: their
+    /// ids (`ChatMessageRecord.id`), so each is known to have been sent.
+    var phoneMessageIds: [UUID]? = nil
     /// On a user turn: the request for another device to run the agent.
     /// Nil for turns this device answers itself.
     public var hostRun: HostRunRequest?
@@ -213,6 +216,7 @@ public struct ChatTurnData: Codable, Identifiable, Sendable, Equatable {
         injectedContextPrefix = try container.decodeIfPresent(String.self, forKey: .injectedContextPrefix)
         author = try? container.decodeIfPresent(ParticipantRef.self, forKey: .author)
         remoteParticipantMessageId = try container.decodeIfPresent(String.self, forKey: .remoteParticipantMessageId)
+        phoneMessageIds = try? container.decodeIfPresent([UUID].self, forKey: .phoneMessageIds)
         hostRun = try container.decodeIfPresent(HostRunRequest.self, forKey: .hostRun)
         origin = try? container.decodeIfPresent(ChatTurnOrigin.self, forKey: .origin)
         runLocation = try? container.decodeIfPresent(ChatRunLocation.self, forKey: .runLocation)
@@ -274,6 +278,7 @@ public struct ChatTurnData: Codable, Identifiable, Sendable, Equatable {
         try container.encodeIfPresent(injectedContextPrefix, forKey: .injectedContextPrefix)
         try container.encodeIfPresent(author, forKey: .author)
         try container.encodeIfPresent(remoteParticipantMessageId, forKey: .remoteParticipantMessageId)
+        try container.encodeIfPresent(phoneMessageIds, forKey: .phoneMessageIds)
         try container.encodeIfPresent(hostRun, forKey: .hostRun)
         try container.encodeIfPresent(origin, forKey: .origin)
         try container.encodeIfPresent(runLocation, forKey: .runLocation)
@@ -295,6 +300,7 @@ public struct ChatTurnData: Codable, Identifiable, Sendable, Equatable {
         case injectedContextPrefix
         case author
         case remoteParticipantMessageId
+        case phoneMessageIds
         case hostRun
         case generationControls
         case origin, runLocation
@@ -311,6 +317,13 @@ extension ChatTurnData {
     public func displayContent(sessionSource: SessionSource) -> String {
         guard role == .user, !content.isEmpty else { return content }
         return DispatchEnvelope.parse(content, sessionSource: sessionSource)?.displayText ?? content
+    }
+}
+
+extension ChatTurnData {
+    /// Whether the phone's message `id` became this turn, alone or with others.
+    func holds(phoneMessage id: UUID) -> Bool {
+        self.id == id || phoneMessageIds?.contains(id) == true
     }
 }
 
@@ -353,6 +366,7 @@ extension ChatTurnData {
         self.injectedContextPrefix = turn.injectedContextPrefix
         self.author = turn.author
         self.remoteParticipantMessageId = turn.remoteParticipantMessageId
+        self.phoneMessageIds = turn.phoneMessageIds
         self.hostRun = turn.hostRun
         self.generationControls = turn.generationControls
         self.origin = turn.origin
@@ -401,6 +415,7 @@ extension ChatTurn {
         self.injectedContextPrefix = data.injectedContextPrefix
         self.author = data.author
         self.remoteParticipantMessageId = data.remoteParticipantMessageId
+        self.phoneMessageIds = data.phoneMessageIds
         self.hostRun = data.hostRun
         self.generationControls = data.generationControls
         self.origin = data.origin

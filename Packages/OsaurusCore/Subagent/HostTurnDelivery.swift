@@ -11,10 +11,31 @@ final class HostTurnTicket {
     /// The id the user turn gets, so it can be found in the transcript. Nil
     /// for a run that continues the chat without a new turn.
     let turnId: UUID?
+    /// What an owner's message from the phone is sent with; nil for text the
+    /// host wrote (`ChatSession.take`).
+    var owner: OwnerTurn?
+    /// Why the chat can never take the message, when that is so.
+    var rejection: ChatMessageRecord.Reason?
+    /// The transcript, when some of the owner's messages turned out to be in
+    /// it already. Nothing was sent then.
+    var alreadySentIn: [ChatTurnData]?
+    /// The turn is in the transcript, or is being put there: too late to
+    /// withdraw it.
+    private(set) var isClaimed = false
+    private(set) var isWithdrawn = false
     private var taken: Bool?
     private var waiters: [CheckedContinuation<Bool, Never>] = []
 
     init(turnId: UUID?) { self.turnId = turnId }
+
+    func claim() { isClaimed = true }
+
+    /// The sender takes the text back; a run being prepared for it ends.
+    func withdraw() {
+        guard !isClaimed else { return }
+        isWithdrawn = true
+        settle(false)
+    }
 
     /// The first answer stands.
     func settle(_ taken: Bool) {
@@ -69,16 +90,28 @@ enum HostTurnDelivery {
         to sessionId: UUID,
         done: @escaping @MainActor (HostTurnOutcome) -> Void
     ) {
-        guard !offering.contains(sessionId) else { return done(.busy) }
-        if let live = openSession(sessionId) {
-            switch live.takeHostTurn(text, turnId: turnId) {
+        // The owner's own messages from the phone go ahead of host text.
+        guard !ChatMessageQueue.shared.goesFirst(in: sessionId) else { return done(.busy) }
+        offer(HostTurnTicket(turnId: turnId), text: text, to: sessionId, done: done)
+    }
+
+    /// The same for a turn with a ticket of its caller's.
+    static func offer(
+        _ ticket: HostTurnTicket,
+        text: String,
+        to sessionId: UUID,
+        done: @escaping @MainActor (HostTurnOutcome) -> Void
+    ) {
+        guard !offering.contains(sessionId), let turnId = ticket.turnId else { return done(.busy) }
+        if let live = openSession(sessionId) ?? askingSession(sessionId, for: ticket) {
+            switch live.take(ticket, text: text) {
             case .taken: return done(.accepted)
             case .refused: return done(.busy)
             case .settling: break
             }
             offering.insert(sessionId)
             Task { @MainActor in
-                let taken = await live.hostTurnSettled(turnId)
+                let taken = await live.settled(ticket)
                 offering.remove(sessionId)
                 done(taken ? .accepted : .busy)
             }
@@ -90,16 +123,38 @@ enum HostTurnDelivery {
         else { return done(.busy) }
         offering.insert(sessionId)
         Task { @MainActor in
-            let outcome = await offerToStored(text, turnId: turnId, sessionId: sessionId)
+            let outcome = await offerToStored(text, turnId: turnId, ticket: ticket, sessionId: sessionId)
             offering.remove(sessionId)
             done(outcome)
         }
     }
 
-    private static func offerToStored(_ text: String, turnId: UUID, sessionId: UUID) async -> HostTurnOutcome {
+    /// The session of a chat run in the background that ended its turn with a
+    /// question. The owner's next message answers it, as if typed there.
+    private static func askingSession(_ id: UUID, for ticket: HostTurnTicket) -> ChatSession? {
+        guard ticket.owner != nil, let task = BackgroundTaskManager.shared.backgroundTasks[id],
+            task.status == .waitingForInput, !task.isInboundRun, let session = task.chatSession,
+            session.awaitingClarify != nil
+        else { return nil }
+        return session
+    }
+
+    private static func offerToStored(
+        _ text: String,
+        turnId: UUID,
+        ticket: HostTurnTicket,
+        sessionId: UUID
+    ) async -> HostTurnOutcome {
         let session: ChatSessionData
         switch await stored(sessionId) {
-        case .found(let data): session = data
+        case .found(let data):
+            session = data
+            if let ids = ticket.owner?.messageIds,
+                data.turns.contains(where: { turn in ids.contains { turn.holds(phoneMessage: $0) } })
+            {
+                ticket.alreadySentIn = data.turns
+                return .busy
+            }
         case .unreadable: return .busy
         case .missing: return .gone
         }
@@ -110,12 +165,17 @@ enum HostTurnDelivery {
             return .busy
         }
         if let host = session.hostDevice, !host.isEmpty, host != SyncService.shared.core?.deviceKey() {
+            guard ticket.owner == nil else {
+                ticket.rejection = .hostedElsewhere
+                return .busy
+            }
             // Another Mac answers this chat: the turn is written as a
             // request to it, and nothing runs here.
             let copy = ChatSession()
             copy.load(from: session)
             return answer(copy.takeHostTurn(text, turnId: turnId) == .taken, from: sessionId)
         }
+        if ticket.owner != nil { return await continueStored(session, text: text, as: ticket) }
         return await continueStored(session, text: text, turnId: turnId)
     }
 
@@ -143,6 +203,32 @@ enum HostTurnDelivery {
         request.hostTurn = ticket
         guard await BackgroundTaskManager.shared.dispatchChat(request) != nil else { return .busy }
         return answer(await ticket.wasTaken(), from: session.id)
+    }
+
+    /// Continues a closed chat with the owner's next message, the way a
+    /// dispatch naming the chat does.
+    private static func continueStored(
+        _ session: ChatSessionData,
+        text: String,
+        as ticket: HostTurnTicket
+    ) async -> HostTurnOutcome {
+        guard !ticket.isWithdrawn else { return .busy }
+        let external = ticket.owner?.external ?? false
+        var request = DispatchSessionContinuation.request(
+            prompt: text,
+            agentId: session.agentId ?? Agent.defaultId,
+            sessionId: session.id,
+            externalSurface: external,
+            attachments: ticket.owner?.attachments ?? []
+        )
+        request.hostTurn = ticket
+        let handle = await ChatExecutionContext.$isExternalSurface.withValue(external) {
+            await BackgroundTaskManager.shared.dispatchChat(request)
+        }
+        guard handle != nil else { return .busy }
+        let taken = await ticket.wasTaken()
+        guard !ticket.isWithdrawn, ticket.rejection == nil else { return .busy }
+        return answer(taken, from: session.id)
     }
 
     private static func answer(_ taken: Bool, from sessionId: UUID) -> HostTurnOutcome {
@@ -195,6 +281,8 @@ enum HostTurnDelivery {
         nudged = true
         Task { @MainActor in
             nudged = false
+            // In a task of its own: this one may carry the ended run's context.
+            await Task.detached { @MainActor in ChatMessageQueue.shared.retry() }.value
             HostContinuationInbox.shared.retry()
             ChatRelayService.shared.retry()
         }

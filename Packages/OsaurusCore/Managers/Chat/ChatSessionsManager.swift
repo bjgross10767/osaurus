@@ -107,6 +107,7 @@ final class ChatSessionsManager: ObservableObject {
             SyncRouterLink.shared.start()
             SyncAgentDirectory.shared.start()
             SyncHostRunner.shared.start()
+            ChatMessageQueue.shared.start()
             HostContinuationInbox.shared.start()
             ChatRelayService.shared.start()
             // Chats flagged "failed, needs your attention" before the relaunch.
@@ -267,6 +268,7 @@ final class ChatSessionsManager: ObservableObject {
         }
         sessions.removeAll { $0.id == id }
         AttentionProducers.conversationDeleted(id)
+        ChatMessageQueue.shared.chatDeleted(id)
         // Drop the session's file history and collect its now-unreferenced
         // snapshot blobs.
         Task { await FileChangeJournal.shared.purgeSession(id.uuidString) }
@@ -307,6 +309,7 @@ final class ChatSessionsManager: ObservableObject {
         sessions.removeAll { idSet.contains($0.id) }
         for id in ids {
             AttentionProducers.conversationDeleted(id)
+            ChatMessageQueue.shared.chatDeleted(id)
             Task { await FileChangeJournal.shared.purgeSession(id.uuidString) }
             Task { await HarnessSessionManager.shared.close(chatId: id) }
         }

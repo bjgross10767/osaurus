@@ -53,6 +53,11 @@ public final class LiveChatSessionRegistry {
         entries[id]?.session
     }
 
+    /// The chats that have a live instance here.
+    var sessionIds: [UUID] {
+        entries.compactMap { $0.value.session == nil ? nil : $0.key }
+    }
+
     /// Whether `session` is a registered shared instance. Windows use this
     /// to decide teardown behavior: a shared session is co-owned by another
     /// surface, so leaving it must unlink — never `reset()`, `load(from:)`
