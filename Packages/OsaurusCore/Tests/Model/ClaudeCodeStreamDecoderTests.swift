@@ -280,4 +280,69 @@ struct ClaudeCodeStreamDecoderTests {
         ])
         #expect(events == [.text("line1\nline2")])
     }
+
+    // MARK: - Whose turn a result ends
+
+    /// Recorded from CLI 2.1.356, cut to the fields read here.
+    @Test func resultSaysWhichMessagesItAnsweredAndWhatStartedTheTurn() {
+        typealias End = ClaudeCodeStreamDecoder.TurnEnd
+        let cases: [(String, End, selfStarted: Bool)] = [
+            // A reply to a sent message.
+            (
+                #"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"STARTED","user_message_uuid":"m1","user_message_uuids":["m1"]}"#,
+                End(origin: nil, messageIds: ["m1"], isEmpty: false), false
+            ),
+            // A finished shell task's turn that took a sent message in.
+            (
+                #"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"FOLLOWUP\n\nPINEAPPLE","origin":{"kind":"task-notification","producer":"session-task","runId":"0my1pvkza-d6d13349"},"user_message_uuid":"m2","user_message_uuids":["m2"]}"#,
+                End(origin: "task-notification", messageIds: ["m2"], isEmpty: false), true
+            ),
+            // The first of two completions answered together.
+            (
+                #"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","origin":{"kind":"task-notification","producer":"session-task","runId":"0my1pvkv8-3c7c6db5"}}"#,
+                End(origin: "task-notification", messageIds: [], isEmpty: true), true
+            ),
+            // A finished subagent's report.
+            (
+                #"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"DONE","origin":{"kind":"peer","from":"a7f57e7bd2854bf43","senderTaskId":"a7f57e7bd2854bf43","handback":true}}"#,
+                End(origin: "peer", messageIds: [], isEmpty: false), true
+            ),
+            // Before 2.1.259 only the single field.
+            (
+                #"{"type":"result","subtype":"success","is_error":false,"user_message_uuid":"m1"}"#,
+                End(origin: nil, messageIds: ["m1"], isEmpty: false), false
+            ),
+        ]
+        for (line, expected, selfStarted) in cases {
+            var decoder = ClaudeCodeStreamDecoder()
+            _ = decoder.decode(line: Data(line.utf8))
+            #expect(decoder.lastTurnEnd == expected)
+            #expect(decoder.lastTurnEnd?.isSelfStarted == selfStarted)
+        }
+    }
+
+    @Test func aTurnRunsFromInitToResultAndSubagentFramesDontCount() {
+        var decoder = ClaudeCodeStreamDecoder()
+        func decode(_ line: String) { _ = decoder.decode(line: Data(line.utf8)) }
+        decode(#"{"type":"system","subtype":"init","session_id":"s"}"#)
+        #expect(decoder.isTurnRunning)
+        decode(#"{"type":"result","subtype":"success","is_error":false}"#)
+        #expect(!decoder.isTurnRunning)
+        decode(
+            #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]},"parent_tool_use_id":"toolu_1"}"#)
+        decode(#"{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":"toolu_1"}"#)
+        #expect(!decoder.isTurnRunning)
+        decode(#"{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null}"#)
+        #expect(decoder.isTurnRunning)
+    }
+
+    @Test func anInterruptReceiptListsWhatWillStillRun() {
+        var decoder = ClaudeCodeStreamDecoder()
+        let receipt =
+            #"{"type":"control_response","response":{"subtype":"success","request_id":"i1","response":{"still_queued":["m2"],"cancelled":["m1"]}}}"#
+        #expect(decoder.decode(line: Data(receipt.utf8)) == [.interruptReceipt(stillQueued: ["m2"])])
+        // Before 2.1.205 the answer is empty.
+        let old = #"{"type":"control_response","response":{"subtype":"success","request_id":"i1"}}"#
+        #expect(decoder.decode(line: Data(old.utf8)).isEmpty)
+    }
 }

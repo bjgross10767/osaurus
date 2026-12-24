@@ -1496,7 +1496,8 @@ public final class BackgroundTaskManager: ObservableObject {
                 agentId: request.agentId,
                 workspace: request.workspaceTarget,
                 hostContinuation: request.taskIntent == .hostContinuation,
-                bringsHostText: !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                bringsHostText: request.hostTurn?.ownTurn != nil
+                    || !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                 bringsUserTurn: request.continuesWithUserTurn && request.taskIntent != .hostContinuation
                     && (!request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || !request.attachments.isEmpty)

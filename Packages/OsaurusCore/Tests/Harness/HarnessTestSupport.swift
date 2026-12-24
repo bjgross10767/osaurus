@@ -160,12 +160,14 @@ extension Array where Element == HarnessEvent {
 /// for the n-th process started.
 struct ScriptedClaude {
     let directory: URL
+    private let agentId = UUID()
     let runtime: HarnessRuntime
 
     init() throws {
         directory = try HarnessFixtures.temporaryDirectory("scripted-claude")
         let script = #"""
             #!/bin/sh
+            case " $* " in *" --print "*) ;; *) exit 0 ;; esac
             n=1
             while [ -f "$FAKE_DIR/in.$n" ]; do n=$((n+1)); done
             touch "$FAKE_DIR/in.$n" "$FAKE_DIR/out.$n"
@@ -187,7 +189,7 @@ struct ScriptedClaude {
             name: "Fake Claude",
             kind: .claudeCode,
             executable: executable.path,
-            environment: ["FAKE_DIR": directory.path]
+            environment: ["FAKE_DIR": directory.path, "CLAUDE_CONFIG_DIR": directory.path]
         )
     }
 
@@ -195,8 +197,13 @@ struct ScriptedClaude {
 
     func context(chatId: UUID, systemPrompt: String? = nil) -> HarnessLaunchContext {
         HarnessFixtures.context(
-            runtime: runtime, chatId: chatId, workingDirectory: directory, systemPrompt: systemPrompt,
-            sessionMode: .forceNew)
+            runtime: runtime,
+            chatId: chatId,
+            agentId: agentId,
+            workingDirectory: directory,
+            systemPrompt: systemPrompt,
+            sessionMode: .forceNew
+        )
     }
 
     func emit(_ lines: String..., process: Int = 1) throws {
@@ -242,7 +249,10 @@ struct ScriptedClaude {
     }
 
     static func result(
-        _ ids: [String] = [], origin: String? = nil, turns: Int = 1, error: String? = nil
+        _ ids: [String] = [],
+        origin: String? = nil,
+        turns: Int = 1,
+        error: String? = nil
     ) -> String {
         var fields = [#""type":"result","num_turns":\#(turns),"usage":{"output_tokens":1}"#]
         if let error {

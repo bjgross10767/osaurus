@@ -8011,6 +8011,24 @@ final class ChatSession: ObservableObject {
             && (awaitingClarify == nil || clarifyDismissed)
     }
 
+    /// Runs a turn the chat's harness started itself (`HarnessOwnTurns`) as a
+    /// reply with no message before it. False when the chat isn't free.
+    func takeOwnTurn(_ ownTurn: HarnessOwnTurn) -> Bool {
+        guard isFreeForHostTurn, !turns.isEmpty else { return false }
+        clearFollowUpSuggestions()
+        dispatchSend(
+            trimmed: "",
+            taskIntent: .hostContinuation,
+            attachments: [],
+            hasContent: false,
+            generationControls: turns.last { $0.role == .user }?.generationControls
+                ?? captureGenerationControls(overrides: ChatTurnOverrides()),
+            storedTurnOptions: nil,
+            ownTurn: ownTurn
+        )
+        return activeRunId != nil
+    }
+
     /// Continuation of `send(_:attachments:)` after the pre-send warm-up
     /// handshake. Re-checks the run/busy guards because the handshake
     /// yielded the MainActor.
@@ -8028,7 +8046,8 @@ final class ChatSession: ObservableObject {
         author: ParticipantRef? = nil,
         generationControls: ChatTurnGenerationControls,
         storedTurnOptions: [String: ModelOptionValue]?,
-        hostTurnId: UUID? = nil
+        hostTurnId: UUID? = nil,
+        ownTurn: HarnessOwnTurn? = nil
     ) {
         // The pre-send task already checks this after its await. Keep the same
         // guard at the dispatch boundary so future refactors cannot restore
@@ -8303,7 +8322,7 @@ final class ChatSession: ObservableObject {
 
                 // A harness agent's turn runs in its own process with its own
                 // history; none of the built-in loop below applies.
-                if let turnHarness {
+                if turnHarness != nil || ownTurn != nil {
                     await self.runHarnessTurn(
                         turnHarness,
                         prompt: imageInput.prompt,
@@ -8311,7 +8330,8 @@ final class ChatSession: ObservableObject {
                         agentId: turnAgentId,
                         folderRoot: self.folderState.rootPath,
                         into: assistantTurn,
-                        runId: runId
+                        runId: runId,
+                        ownTurn: ownTurn
                     )
                     return
                 }

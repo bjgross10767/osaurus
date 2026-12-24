@@ -127,6 +127,11 @@ final class ChatRelayService: ObservableObject {
             started = false
             stateChanged()
         }
+
+        /// Whether the message is still open for its receiver's reply.
+        func isAwaitingReplyForTesting(_ id: UUID) -> Bool {
+            engine.state.pendingReplies.contains { $0.id == id }
+        }
     #endif
 
     // MARK: - API for the chat tools

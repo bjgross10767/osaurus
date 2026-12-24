@@ -29,6 +29,9 @@ final class HostTurnTicket {
         if let taken { return taken }
         return await withCheckedContinuation { waiters.append($0) }
     }
+
+    /// The run shows this turn of the chat's harness instead of sending text.
+    var ownTurn: HarnessOwnTurn?
 }
 
 /// What came of offering a host turn to a chat.
@@ -122,9 +125,15 @@ enum HostTurnDelivery {
     /// Continues a closed chat: as a hosted run when other devices see it,
     /// else as any local chat. `text` empty and `turnId` nil continues from
     /// a tool row. The run uses the chat's own agent as stored now.
-    static func continueStored(_ session: ChatSessionData, text: String, turnId: UUID?) async -> HostTurnOutcome {
+    static func continueStored(
+        _ session: ChatSessionData,
+        text: String,
+        turnId: UUID?,
+        ownTurn: HarnessOwnTurn? = nil
+    ) async -> HostTurnOutcome {
         guard !isResting(session.id) else { return .busy }
         let ticket = HostTurnTicket(turnId: turnId)
+        ticket.ownTurn = ownTurn
         switch await SyncHostRunner.shared.continueWithHostText(text, sessionId: session.id, hostTurn: ticket) {
         case .started: return answer(await ticket.wasTaken(), from: session.id)
         case .busy: return .busy
@@ -143,6 +152,26 @@ enum HostTurnDelivery {
         request.hostTurn = ticket
         guard await BackgroundTaskManager.shared.dispatchChat(request) != nil else { return .busy }
         return answer(await ticket.wasTaken(), from: session.id)
+    }
+
+    /// Shows a turn the chat's harness started itself as a reply in the
+    /// chat, open or closed.
+    static func offer(_ ownTurn: HarnessOwnTurn) async -> HostTurnOutcome {
+        let sessionId = ownTurn.chatId
+        guard !offering.contains(sessionId) else { return .busy }
+        if let live = openSession(sessionId) { return live.takeOwnTurn(ownTurn) ? .accepted : .busy }
+        guard BackgroundTaskManager.shared.backgroundTasks[sessionId]?.status.isActive != true,
+            !RemoteSessionContinuation.isPhoneReplying(sessionId), !isResting(sessionId)
+        else { return .busy }
+        offering.insert(sessionId)
+        defer { offering.remove(sessionId) }
+        switch await stored(sessionId) {
+        case .unreadable: return .busy
+        case .missing: return .gone
+        case .found(let session):
+            guard openSession(sessionId) == nil else { return .busy }
+            return await continueStored(session, text: "", turnId: nil, ownTurn: ownTurn)
+        }
     }
 
     private static func answer(_ taken: Bool, from sessionId: UUID) -> HostTurnOutcome {
@@ -197,6 +226,7 @@ enum HostTurnDelivery {
             nudged = false
             HostContinuationInbox.shared.retry()
             ChatRelayService.shared.retry()
+            HarnessOwnTurns.retry()
         }
     }
 }

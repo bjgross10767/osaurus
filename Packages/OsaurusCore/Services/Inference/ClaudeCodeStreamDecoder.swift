@@ -25,8 +25,11 @@
 //    {"type":"system","subtype":"compact_boundary", ...}
 //    {"type":"user","message":{"content":[{"type":"tool_result",...}]}}
 //    {"type":"result","subtype":"success", ...}       final usage + stop reason
+//                                                     (`TurnEnd`: which messages it
+//                                                     answered, what started it)
 //    {"type":"control_request","request_id":..., "request":{"subtype":...}}
 //                                                     host question; must be answered
+//    {"type":"control_response","response":{...}}     receipt for our interrupt
 //
 //  Two traps that cost visible correctness if missed:
 //
@@ -83,6 +86,9 @@ public enum ClaudeCodeStreamEvent: Sendable, Equatable {
     /// stopped (`task_notification`). Claude Code answers it in a turn of
     /// its own, which ends with a `result` frame.
     case backgroundTaskEnded
+    /// The CLI's receipt for an interrupt: which of the messages sent to it
+    /// will still run. The others it hadn't started get no `result`.
+    case interruptReceipt(stillQueued: [String])
 }
 
 /// Incremental NDJSON → `ClaudeCodeStreamEvent` decoder.
@@ -108,6 +114,35 @@ public struct ClaudeCodeStreamDecoder: Sendable {
     /// `result` of this process.
     private var reportedWindow: Int?
 
+    /// What a `result` frame says about the turn it ends.
+    public struct TurnEnd: Sendable, Equatable {
+        /// `origin.kind`: what started the turn. Absent for a message sent
+        /// without one.
+        public var origin: String?
+        /// The uuids of the sent messages the turn answered. Claude Code
+        /// 2.1.259 and later list them all, earlier versions only the last
+        /// (`user_message_uuid`), and the oldest none.
+        public var messageIds: [String]
+        /// The turn never ran, as for a task closed on resume, or one whose
+        /// completion the next turn answers together with others.
+        public var isEmpty: Bool
+
+        /// Claude Code began the turn itself: for a finished background task
+        /// (`task-notification`), a subagent's report (`peer`), or another
+        /// delivery nobody typed. `auto-continuation` is left out, since it
+        /// also carries on a command the person sent.
+        public var isSelfStarted: Bool {
+            ["task-notification", "peer", "coordinator", "channel"].contains(origin)
+        }
+    }
+
+    /// The newest `result` frame's.
+    private(set) public var lastTurnEnd: TurnEnd?
+    /// The main loop is in a turn: `init` opens every one, `result` ends it.
+    /// A background subagent's frames, which also arrive between turns,
+    /// don't count.
+    private(set) public var isTurnRunning = false
+
     public init() {}
 
     /// Decode one NDJSON line. Returns zero or more events.
@@ -124,6 +159,7 @@ public struct ClaudeCodeStreamDecoder: Sendable {
         switch type {
         case "stream_event":
             guard let event = root["event"] as? [String: Any] else { return [] }
+            if (root["parent_tool_use_id"] as? String ?? "").isEmpty { isTurnRunning = true }
             return decodeStreamEvent(event)
 
         case "user":
@@ -141,11 +177,18 @@ public struct ClaudeCodeStreamDecoder: Sendable {
             else { return [] }
             return [.controlRequest(requestId: requestId, subtype: subtype)]
 
+        case "control_response":
+            guard let payload = (root["response"] as? [String: Any])?["response"] as? [String: Any],
+                let stillQueued = payload["still_queued"] as? [String]
+            else { return [] }
+            return [.interruptReceipt(stillQueued: stillQueued)]
+
         case "system":
             switch root["subtype"] as? String {
             case "init":
                 if let id = root["session_id"] as? String { sessionId = id }
                 if let model = root["model"] as? String, !model.isEmpty { initModel = model }
+                isTurnRunning = true
             case "compact_boundary":
                 return decodeCompactBoundary(root)
             case "background_tasks_changed":
@@ -303,6 +346,13 @@ public struct ClaudeCodeStreamDecoder: Sendable {
 
     private mutating func decodeResult(_ root: [String: Any]) -> [ClaudeCodeStreamEvent] {
         var events: [ClaudeCodeStreamEvent] = []
+        isTurnRunning = false
+        lastTurnEnd = TurnEnd(
+            origin: (root["origin"] as? [String: Any])?["kind"] as? String,
+            messageIds: root["user_message_uuids"] as? [String]
+                ?? (root["user_message_uuid"] as? String).map { [$0] } ?? [],
+            isEmpty: root["num_turns"] as? Int == 0
+        )
 
         // Close out any tool activity the UI is still showing as running.
         events.append(
