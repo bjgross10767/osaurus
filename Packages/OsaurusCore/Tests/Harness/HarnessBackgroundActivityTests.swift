@@ -324,3 +324,36 @@ struct HarnessBackgroundActivitySessionTests {
         #expect(sink.values == [true, false])
     }
 }
+
+/// Turns Claude Code starts by itself, against a fake `claude` whose frames
+/// each test writes.
+@Suite("Harness own turns", .serialized)
+struct HarnessOwnTurnSessionTests {
+    private func open(_ text: String, on session: HarnessSession, _ claude: ScriptedClaude) async throws
+        -> Task<[HarnessEvent], Error>
+    {
+        let stream = try await session.send(
+            HarnessUserMessage(text: text), context: claude.context(chatId: session.chatId))
+        return Task { try await HarnessFixtures.collect(stream) }
+    }
+
+    /// Recorded on a resumed process: it closes an old task just before the
+    /// person's message, and that empty result came first.
+    @Test func aTaskResultBeforeTheAnswerDoesNotEndThePersonsTurn() async throws {
+        let claude = try ScriptedClaude()
+        defer { claude.remove() }
+        let session = HarnessSession(chatId: UUID()) { _, _ in }
+        let reply = try await open("Say PINEAPPLE.", on: session, claude)
+        let id = try await claude.message()
+        try claude.emit(
+            #"{"type":"system","subtype":"task_notification","task_id":"b0","status":"stopped","reason":"unfinished_at_resume","output_file":"","summary":"x"}"#,
+            ScriptedClaude.initFrame,
+            ScriptedClaude.result(origin: #"{"kind":"task-notification"}"#, turns: 0),
+            ScriptedClaude.initFrame,
+            ScriptedClaude.text("PINEAPPLE"),
+            ScriptedClaude.result([id])
+        )
+        #expect(try await reply.value.visibleText == "PINEAPPLE")
+        await session.close(grace: 1)
+    }
+}

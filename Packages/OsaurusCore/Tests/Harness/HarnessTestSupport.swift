@@ -154,3 +154,107 @@ extension Array where Element == HarnessEvent {
         compactMap { if case .text(let text) = $0 { return text } else { return nil } }.joined()
     }
 }
+
+/// A stand-in for `claude` whose output the test writes: every stdin line is
+/// kept in `in.<n>`, and whatever the test appends to `out.<n>` is printed,
+/// for the n-th process started.
+struct ScriptedClaude {
+    let directory: URL
+    let runtime: HarnessRuntime
+
+    init() throws {
+        directory = try HarnessFixtures.temporaryDirectory("scripted-claude")
+        let script = #"""
+            #!/bin/sh
+            n=1
+            while [ -f "$FAKE_DIR/in.$n" ]; do n=$((n+1)); done
+            touch "$FAKE_DIR/in.$n" "$FAKE_DIR/out.$n"
+            (
+              seen=0
+              while kill -0 $$ 2>/dev/null; do
+                total=$(wc -l < "$FAKE_DIR/out.$n")
+                if [ "$total" -gt "$seen" ]; then
+                  sed -n "$((seen+1)),${total}p" "$FAKE_DIR/out.$n"
+                  seen=$((total))
+                fi
+                sleep 0.02
+              done
+            ) &
+            while IFS= read -r line; do printf '%s\n' "$line" >> "$FAKE_DIR/in.$n"; done
+            """#
+        let executable = try HarnessFixtures.writeExecutable(script, named: "claude", in: directory)
+        runtime = HarnessRuntime(
+            name: "Fake Claude",
+            kind: .claudeCode,
+            executable: executable.path,
+            environment: ["FAKE_DIR": directory.path]
+        )
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: directory) }
+
+    func context(chatId: UUID, systemPrompt: String? = nil) -> HarnessLaunchContext {
+        HarnessFixtures.context(
+            runtime: runtime, chatId: chatId, workingDirectory: directory, systemPrompt: systemPrompt,
+            sessionMode: .forceNew)
+    }
+
+    func emit(_ lines: String..., process: Int = 1) throws {
+        let handle = try FileHandle(forWritingTo: directory.appendingPathComponent("out.\(process)"))
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((lines.joined(separator: "\n") + "\n").utf8))
+    }
+
+    /// What the process read on stdin so far.
+    func received(process: Int = 1) -> [[String: Any]] {
+        let url = directory.appendingPathComponent("in.\(process)")
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").map { HarnessFixtures.json(Data($0.utf8)) }
+    }
+
+    func messageIds(process: Int = 1) -> [String] {
+        received(process: process).filter { $0["type"] as? String == "user" }.map { $0["uuid"] as? String ?? "" }
+    }
+
+    /// Waits for the n-th user message and returns its uuid.
+    func message(_ n: Int = 1, process: Int = 1) async throws -> String {
+        for _ in 0 ..< 400 {
+            let ids = messageIds(process: process)
+            if ids.count >= n { return ids[n - 1] }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        throw HarnessError.launchFailed(runtime: "Fake Claude", detail: "message \(n) never arrived")
+    }
+
+    // MARK: Frames, as CLI 2.1.356 writes them
+
+    static let initFrame = #"{"type":"system","subtype":"init","session_id":"s","model":"claude-haiku-4-5"}"#
+    static let taskEnded =
+        #"{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed","output_file":"f","summary":"ok"}"#
+    /// A finished shell task's origin, and a finished subagent's.
+    static let taskOrigin = #"{"kind":"task-notification","producer":"session-task","runId":"r1"}"#
+    static let subagentOrigin = #"{"kind":"peer","from":"a1","senderTaskId":"a1","handback":true}"#
+
+    static func text(_ text: String) -> String {
+        #"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""#
+            + text + #""}},"parent_tool_use_id":null}"#
+    }
+
+    static func result(
+        _ ids: [String] = [], origin: String? = nil, turns: Int = 1, error: String? = nil
+    ) -> String {
+        var fields = [#""type":"result","num_turns":\#(turns),"usage":{"output_tokens":1}"#]
+        if let error {
+            fields.append(#""subtype":"error_during_execution","is_error":true,"result":"\#(error)""#)
+        } else {
+            fields.append(#""subtype":"success","is_error":false,"result":"""#)
+        }
+        if let origin { fields.append(#""origin":\#(origin)"#) }
+        if let last = ids.last {
+            let list = ids.map { "\"\($0)\"" }.joined(separator: ",")
+            fields.append(#""user_message_uuid":"\#(last)","user_message_uuids":[\#(list)]"#)
+        }
+        return "{" + fields.joined(separator: ",") + "}"
+    }
+}
