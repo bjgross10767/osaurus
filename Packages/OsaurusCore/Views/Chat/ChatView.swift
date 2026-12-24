@@ -679,6 +679,8 @@ final class ChatSession: ObservableObject {
     private var stoppedHostTurn: UUID?
     /// The last host turn a harness never took.
     private(set) var returnedHostTurn: UUID?
+    /// The same, unless the person stopped the run: that is no failure.
+    private(set) var failedHostTurn: UUID?
     /// The harness reply under way shows text, thinking or a tool.
     var harnessReplyHasOutput = false
     /// When the last run ended, so a queued message left behind by a stopped
@@ -8019,6 +8021,9 @@ final class ChatSession: ObservableObject {
         return turns.contains { $0.id == turnId }
     }
 
+    /// Whether it is not known yet if the harness took this host turn.
+    func isHostTurnOpen(_ turnId: UUID?) -> Bool { turnId != nil && untakenHostTurn == turnId }
+
     /// The harness has the host turn: it is part of the chat from here on.
     func noteHostTurnTaken() {
         if let sessionId { HostTurnDelivery.clearRest(sessionId) }
@@ -8035,6 +8040,7 @@ final class ChatSession: ObservableObject {
         guard let turnId = untakenHostTurn, stoppedHostTurn == nil else { return }
         let hadOutput = harnessReplyHasOutput
         guard stopRequested, let session = hostTurnSession else {
+            if !stopRequested { failedHostTurn = turnId }
             removeUntakenHostTurn(turnId, hadOutput: hadOutput)
             appendedUserTurnForCurrentRun = false
             return

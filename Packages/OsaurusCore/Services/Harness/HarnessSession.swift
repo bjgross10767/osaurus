@@ -59,6 +59,8 @@ actor HarnessSession {
     /// Whether the harness took the last sent message that settled.
     private var lastMessageTaken = false
     private var stale = false
+    /// Set for good by `close`: the chat's next message gets a new session.
+    private var closed = false
     /// Work the process is still doing outside a turn Osaurus sent.
     private var background = HarnessBackgroundActivity()
     /// The last `background.isActive` handed to `activitySink`.
@@ -148,6 +150,7 @@ actor HarnessSession {
         sendLine.append(place)
         defer { sendLine.removeAll { $0 == place } }
         while sendLine.first != place { try await Task.sleep(nanoseconds: Self.waitInterval) }
+        try checkOpen(context)
 
         var fresh = false
         repeat {
@@ -168,7 +171,10 @@ actor HarnessSession {
                 while turn?.id == current.id { try await Task.sleep(nanoseconds: Self.waitInterval) }
             }
             try Task.checkCancellation()
+            try checkOpen(context)
             if try await ensureProcess(context: context) { fresh = true }
+            if closed { await shutdownProcess(grace: 5) }
+            try checkOpen(context)
             // Stopped while the process started: the message must not run.
             try Task.checkCancellation()
             // The new process may have begun a turn of its own meanwhile.
@@ -198,6 +204,10 @@ actor HarnessSession {
             Task { await self?.consumerCancelled(turnId: turnId) }
         }
         return (turnId, stream)
+    }
+
+    private func checkOpen(_ context: HarnessLaunchContext) throws {
+        if closed { throw HarnessError.messageNotTaken(runtime: context.runtime.displayName) }
     }
 
     /// A relaunch for changed settings never cuts off a turn the harness
@@ -262,9 +272,13 @@ actor HarnessSession {
     }
 
     /// Shut the process down (close stdin, grace, then signals). A running
-    /// turn ends without error.
+    /// turn ends without error, unless its message was not taken: that one
+    /// has to be sent again.
     func close(grace: TimeInterval = 5) async {
-        finishTurn(error: nil)
+        closed = true
+        let runtimeName = launchedFingerprint?.runtime.displayName ?? L("The harness")
+        let untaken = confirmsMessages && turn.map { !$0.isOwn && !$0.taken && !$0.interruptRequested } == true
+        finishTurn(error: untaken ? HarnessError.messageNotTaken(runtime: runtimeName) : nil)
         await shutdownProcess(grace: grace)
     }
 

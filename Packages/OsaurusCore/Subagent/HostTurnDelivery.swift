@@ -90,7 +90,9 @@ enum HostTurnDelivery {
         if openResting.contains(sessionId), isResting(sessionId) { return done(.busy) }
         if let live = openSession(sessionId) {
             switch live.takeHostTurn(text, turnId: turnId) {
-            case .taken: return done(.accepted)
+            case .taken:
+                clearRest(sessionId)
+                return done(.accepted)
             case .refused: return done(.busy)
             case .settling: break
             }
@@ -98,8 +100,14 @@ enum HostTurnDelivery {
             Task { @MainActor in
                 let taken = await live.hostTurnSettled(turnId)
                 offering.remove(sessionId)
-                if !taken { openResting.insert(sessionId) }
-                done(taken ? .accepted : answer(false, failed: true, from: sessionId))
+                let failed = live.failedHostTurn == turnId
+                if taken {
+                    clearRest(sessionId)
+                } else if failed || live.returnedHostTurn == turnId {
+                    openResting.insert(sessionId)
+                    _ = answer(false, from: sessionId)
+                }
+                done(taken ? .accepted : failed ? .failed : .busy)
             }
             return
         }

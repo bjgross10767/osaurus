@@ -305,6 +305,52 @@ struct ChatSessionOwnTurnTests {
         }
     }
 
+    @Test("a relayed message goes back to its sender once its deliveries keep failing")
+    func relayedMessageIsReturned() async throws {
+        try await withBench { bench in
+            let relay = ChatRelayService.shared
+            let id = try self.relay("please check", to: bench)
+            for attempt in 1 ... ChatRelayEngine.maxFailedAttempts {
+                #expect(relay.waitingCount(for: bench.chatId) == 1)
+                if attempt == 1 {
+                    _ = try await bench.claude.message(2)
+                } else {
+                    relay.deliverWaitingMessages(to: bench.chatId)
+                    _ = try await bench.claude.message(process: attempt)
+                }
+                try bench.claude.emit(Frame.exit, process: attempt)
+                try await waitUntil { !bench.chat.hasRunUnderWay && bench.userTexts == ["go"] }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            #expect(relay.waitingCount(for: bench.chatId) == 0)
+            #expect(!relay.isAwaitingReplyForTesting(id))
+        }
+    }
+
+    @Test("stopping a closed chat's run before the CLI took the message keeps it in line")
+    func stoppedMessageInAClosedChat() async throws {
+        try await withBench { bench in
+            LiveChatSessionRegistry.shared.unregister(id: bench.chatId)
+            let relay = ChatRelayService.shared
+            _ = try self.relay("please check", to: bench)
+            let id = try await bench.claude.message(2)
+            BackgroundTaskManager.shared.cancelTask(bench.chatId)
+            try await waitUntil {
+                bench.claude.received().contains { $0["type"] as? String == "control_request" }
+            }
+            try bench.claude.emit(
+                #"{"type":"control_response","response":{"subtype":"success","request_id":"i","response":{"still_queued":[],"cancelled":[""#
+                    + id + #""]}}}"#
+            )
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(relay.waitingCount(for: bench.chatId) == 1)
+            relay.deliverWaitingMessages(to: bench.chatId)
+            let again = try await bench.claude.message(3)
+            try bench.claude.emit(Frame.initFrame, Frame.text("checked"), Frame.result([again]))
+            try await waitUntil { relay.waitingCount(for: bench.chatId) == 0 }
+        }
+    }
+
     @Test("a closed chat's ignored message stays in line too")
     func ignoredMessageInAClosedChat() async throws {
         try await withBench { bench in

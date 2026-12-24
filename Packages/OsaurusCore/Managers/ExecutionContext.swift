@@ -325,7 +325,7 @@ public final class ExecutionContext: ObservableObject {
             case .taken: taken = true
             case .settling:
                 taken = await chatSession.hostTurnSettled(turnId)
-                ticket.failed = !taken
+                ticket.failed = !taken && chatSession.failedHostTurn == turnId
             case .refused: taken = false
             }
         } else if let ownTurn = ticket.ownTurn {

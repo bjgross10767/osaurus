@@ -744,6 +744,27 @@ struct HarnessOwnTurnSessionTests {
 
     // MARK: - Relaunch
 
+    /// Another copy of the chat closed the session: neither the unconfirmed
+    /// message nor the one waiting behind it may end as if it was answered.
+    @Test func closingTheSessionGivesUnansweredMessagesBack() async throws {
+        let bench = try Bench()
+        try await bench.start()
+        let session = bench.session
+        let context = bench.claude.context(chatId: session.chatId, systemPrompt: nil)
+        let first = try await bench.open("one")
+        let second = Task {
+            try await HarnessFixtures.collect(session.send(HarnessUserMessage(text: "two"), context: context))
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        await session.close(grace: 1)
+        for sent in [first, second] {
+            await #expect {
+                _ = try await sent.value
+            } throws: { ($0 as? HarnessError)?.canResend == true }
+        }
+        #expect(await !session.hasLiveProcess)
+    }
+
     @Test func settingsChangesDoNotCutOffAnOwnTurn() async throws {
         let bench = try Bench()
         try await bench.start()
