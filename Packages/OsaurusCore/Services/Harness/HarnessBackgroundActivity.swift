@@ -47,9 +47,9 @@ struct HarnessBackgroundActivity: Equatable, Sendable {
         switch event {
         case .text, .reasoning, .toolStarted, .toolFinished:
             unpromptedTurn = true
-        case .turnCompleted, .turnFailed:
+        case .turnCompleted, .turnFailed, .ownTurnEnded:
             unpromptedTurn = false
-        case .notice, .dialog, .stats, .contextUsage, .fastModeUnavailable:
+        case .notice, .dialog, .stats, .contextUsage, .fastModeUnavailable, .messageTaken:
             break
         }
     }
