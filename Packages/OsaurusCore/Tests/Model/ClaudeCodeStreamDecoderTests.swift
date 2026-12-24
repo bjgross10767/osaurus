@@ -212,6 +212,29 @@ struct ClaudeCodeStreamDecoderTests {
         #expect(type == nil)
     }
 
+    /// The shape CLI 2.1.356 sends: usage per window, none at the top level.
+    @Test func rateLimitEventReadsEachUnifiedWindow() {
+        let events = decode([
+            #"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1798207200,"rateLimitType":"seven_day","unifiedWindows":{"seven_day":{"utilization":0.49,"resetsAt":1798207200,"status":"allowed"},"five_hour":{"utilization":0.9,"resetsAt":1798128000,"status":"allowed_warning"},"odd":7},"usageScopes":{"others":{"x":{"utilization":0.16}}}}}"#
+        ])
+        #expect(
+            events == [
+                .rateLimit(
+                    status: "allowed",
+                    utilization: 0.49,
+                    resetsAt: Date(timeIntervalSince1970: 1_798_207_200),
+                    rateLimitType: "seven_day"
+                ),
+                .rateLimitWindow(
+                    status: "allowed_warning",
+                    utilization: 0.9,
+                    resetsAt: Date(timeIntervalSince1970: 1_798_128_000),
+                    rateLimitType: "five_hour"
+                ),
+            ]
+        )
+    }
+
     @Test func rateLimitEventCarriesWindowType() {
         let events = decode([
             #"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1785355200,"rateLimitType":"five_hour"},"uuid":"u","session_id":"s"}"#,

@@ -276,6 +276,19 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
         ]
     }
 
+    private func record(status: String, utilization: Double?, resetsAt: Date?, rateLimitType: String?) {
+        guard let runtime else { return }
+        let entry = ClaudeCodeRateLimitEntry(
+            runtime: runtime,
+            rateLimitType: rateLimitType,
+            status: status,
+            utilization: utilization,
+            resetsAt: resetsAt
+        )
+        let store = rateLimitStore
+        Task { await store.record(entry) }
+    }
+
     func decode(line: Data) -> (events: [HarnessEvent], replies: [Data]) {
         let decoded = decoder.decode(line: line)
         var events: [HarnessEvent] = []
@@ -326,17 +339,7 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                         promptTokens: promptTokens))
                 turnEnded = true
             case .rateLimit(let status, let utilization, let resetsAt, let rateLimitType):
-                if let runtime {
-                    let entry = ClaudeCodeRateLimitEntry(
-                        runtime: runtime,
-                        rateLimitType: rateLimitType,
-                        status: status,
-                        utilization: utilization,
-                        resetsAt: resetsAt
-                    )
-                    let store = rateLimitStore
-                    Task { await store.record(entry) }
-                }
+                record(status: status, utilization: utilization, resetsAt: resetsAt, rateLimitType: rateLimitType)
                 guard status != "allowed" else { continue }
                 let percent = Int(((utilization ?? 0) * 100).rounded())
                 events.append(
@@ -345,6 +348,8 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                         isError: status != "allowed_warning"
                     )
                 )
+            case .rateLimitWindow(let status, let utilization, let resetsAt, let rateLimitType):
+                record(status: status, utilization: utilization, resetsAt: resetsAt, rateLimitType: rateLimitType)
             case .failure(let detail):
                 failure = detail
             }

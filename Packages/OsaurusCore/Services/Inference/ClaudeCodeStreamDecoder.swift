@@ -54,6 +54,9 @@ public enum ClaudeCodeStreamEvent: Sendable, Equatable {
     /// `utilization` and `resetsAt` are absent on many `allowed` frames;
     /// `rateLimitType` names the window (`five_hour`, `seven_day`, ...).
     case rateLimit(status: String, utilization: Double?, resetsAt: Date?, rateLimitType: String?)
+    /// Another usage window reported in the same frame, not the one the
+    /// frame is about. For the record only, never a notice.
+    case rateLimitWindow(status: String, utilization: Double?, resetsAt: Date?, rateLimitType: String)
     /// The CLI reported a failed turn.
     case failure(String)
 }
@@ -285,12 +288,33 @@ public struct ClaudeCodeStreamDecoder: Sendable {
 
     private func decodeRateLimit(_ root: [String: Any]) -> [ClaudeCodeStreamEvent] {
         guard let info = root["rate_limit_info"] as? [String: Any] else { return [] }
+        func date(_ value: Any?) -> Date? { (value as? Double).map { Date(timeIntervalSince1970: $0) } }
         let status = (info["status"] as? String) ?? "unknown"
-        let utilization = info["utilization"] as? Double
-        let resetsAt = (info["resetsAt"] as? Double).map { Date(timeIntervalSince1970: $0) }
         // The window name is not in the Agent SDK type; the CLI sends it as
         // `rateLimitType` alongside `resetsAt`.
         let type = (info["rateLimitType"] as? String) ?? (info["rate_limit_type"] as? String)
-        return [.rateLimit(status: status, utilization: utilization, resetsAt: resetsAt, rateLimitType: type)]
+        // Not in the Agent SDK type either: CLI 2.1.356 reports the usage of
+        // each window here and leaves it out at the top level.
+        let windows = (info["unifiedWindows"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String: Any] }
+        let own = type.flatMap { windows[$0] }
+        var events: [ClaudeCodeStreamEvent] = [
+            .rateLimit(
+                status: status,
+                utilization: info["utilization"] as? Double ?? own?["utilization"] as? Double,
+                resetsAt: date(info["resetsAt"]) ?? date(own?["resetsAt"]),
+                rateLimitType: type
+            )
+        ]
+        for (name, window) in windows.sorted(by: { $0.key < $1.key }) where name != type {
+            events.append(
+                .rateLimitWindow(
+                    status: window["status"] as? String ?? "unknown",
+                    utilization: window["utilization"] as? Double,
+                    resetsAt: date(window["resetsAt"]),
+                    rateLimitType: name
+                )
+            )
+        }
+        return events
     }
 }
