@@ -553,7 +553,17 @@ struct HarnessOwnTurnSessionTests {
         let bench = try Bench()
         let first = try await bench.open("one")
         let one = try await bench.claude.message()
-        let second = Task { try await bench.open("two").value }
+        // It may still be written to the process that is quitting. That has to
+        // come back as "never got it", which the chat answers by sending again.
+        let second = Task {
+            while true {
+                do {
+                    return try await bench.open("two").value.visibleText
+                } catch let error as HarnessError where error.canResend {
+                    continue
+                }
+            }
+        }
         try await Task.sleep(nanoseconds: 150_000_000)
         try bench.claude.emit(
             Frame.initFrame,
@@ -564,7 +574,7 @@ struct HarnessOwnTurnSessionTests {
         _ = try? await first.value
         let two = try await bench.claude.message(process: 2)
         try bench.claude.emit(Frame.initFrame, Frame.text("2"), Frame.result([two]), process: 2)
-        #expect(try await second.value.visibleText == "2")
+        #expect(try await second.value == "2")
         await bench.close()
     }
 
