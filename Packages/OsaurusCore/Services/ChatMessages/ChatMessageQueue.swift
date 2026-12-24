@@ -35,8 +35,10 @@ final class ChatMessageQueue {
     /// events that free a chat normally come first.
     static let retryInterval: TimeInterval = 30
     /// How soon a turn not yet found in the stored transcript is looked for
-    /// again, and after which its reply may have used tools.
-    static let confirmInterval: TimeInterval = 2
+    /// again.
+    static let confirmInterval: TimeInterval = 0.5
+    /// How long a reply runs before it counts as one that may have used tools.
+    static let actsAfter: TimeInterval = 2
 
     // MARK: - State
 
@@ -605,9 +607,9 @@ final class ChatMessageQueue {
             confirming.remove(turnId)
             let records = (chats[chat] ?? []).filter { $0.turnId == turnId && $0.text != nil }
             guard let first = records.first else { return }
-            // Not found the second time round: tools may have run by now.
+            // Still not found: tools may have run by now.
             let since = first.startedAt.map { now().timeIntervalSince($0) } ?? 0
-            guard saved || (since >= Self.confirmInterval && !first.mayHaveActed) else { return scheduleRetry() }
+            guard saved || (since >= Self.actsAfter && !first.mayHaveActed) else { return scheduleRetry() }
             for record in records {
                 update(record.id, in: chat) { record in
                     if saved { Self.dropPayload(&record) } else { record.mayHaveActed = true }

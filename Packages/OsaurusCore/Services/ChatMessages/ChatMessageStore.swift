@@ -97,7 +97,8 @@ final class ChatMessageStore: Sendable {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         var chats: [UUID: [ChatMessageRecord]] = [:]
         var unreadable = false
-        for name in Set(names.map { $0.hasSuffix(".osec") ? String($0.dropLast(5)) : $0 }) where name.hasSuffix(".json") {
+        for name in Set(names.map { $0.hasSuffix(".osec") ? String($0.dropLast(5)) : $0 }) where name.hasSuffix(".json")
+        {
             guard let chat = UUID(uuidString: String(name.dropLast(5))) else { continue }
             let url = folder.appendingPathComponent(name)
             do {

@@ -330,7 +330,10 @@ final class ChatEventHub: @unchecked Sendable {
             "id": tool.id,
             "name": tool.name,
             "label": ToolDisplayName.friendly(
-                for: tool.name, running: tool.status == .running, failed: tool.status == .error),
+                for: tool.name,
+                running: tool.status == .running,
+                failed: tool.status == .error
+            ),
             "status": tool.status.rawValue,
             "arguments": arguments.text.isEmpty ? NSNull() as Any : arguments.text,
             "output": ChatMessagesAPI.orNull(output?.text),

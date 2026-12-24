@@ -8050,8 +8050,12 @@ final class ChatSession: ObservableObject {
     /// does, a message from the owner's phone as one typed here would be.
     func take(_ ticket: HostTurnTicket, text: String) -> HostTurnAnswer {
         guard let turnId = ticket.turnId, !ticket.isWithdrawn else { return .refused }
-        let answer = ticket.owner.map { takeOwnerTurn($0, text: text, turnId: turnId, ticket: ticket) }
-            ?? takeHostTurn(text, turnId: turnId)
+        let answer =
+            if let owner = ticket.owner {
+                takeOwnerTurn(owner, text: text, turnId: turnId, ticket: ticket)
+            } else {
+                takeHostTurn(text, turnId: turnId)
+            }
         if answer != .refused { ticket.claim() }
         return answer
     }

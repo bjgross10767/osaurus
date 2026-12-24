@@ -422,7 +422,12 @@ enum ChatsAPI {
             }
             let secrets = page.full ? await secretValues(agentId: session.agentId ?? Agent.defaultId) : [:]
             switch detailObject(
-                session: session, page: page, agents: .current(), replies: .current(), secrets: secrets)
+                session: session,
+                page: page,
+                agents: .current(),
+                replies: .current(),
+                secrets: secrets
+            )
             {
             case .success(let object): return .json(object)
             case .failure(let reply): return reply

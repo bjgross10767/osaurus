@@ -34,6 +34,7 @@ Canonical reference for all Osaurus features, their status, and documentation.
 | Subagents & built-in helpers (Research, Files, Browser, Code) | Stable | SUBAGENT_TEAM_SPEC.md | Subagent/, Services/AgentDelegation/, Models/AgentDelegation/, Models/Agent/BuiltInWorker.swift |
 | Agent Runtimes (harness runtimes) | Stable   | HARNESS_RUNTIMES.md           | Services/Harness/, Views/Settings/AgentRuntimesView.swift                             |
 | Chat relay (chat-to-chat messaging) | Experimental | CHAT_RELAY.md          | Tools/ChatListTool.swift, Tools/ChatSendTool.swift, Tools/ChatHoldTool.swift, Tools/ChatArchiveTool.swift, Tools/ChatUnarchiveTool.swift, Tools/ChatCreateTool.swift, Services/ChatRelay/, Models/ChatRelay/ |
+| Phone messages (queue, live chat events, stop) | Experimental | CHAT_MESSAGES.md | Networking/ChatMessagesAPI.swift, Services/ChatMessages/ChatMessageQueue.swift, Services/ChatMessages/ChatEventHub.swift, Services/ChatMessages/ChatReplies.swift |
 | Inbox & agent attention (approvals, notifications) | Stable | AGENT_ATTENTION.md | Services/Attention/, Views/Approvals/ApprovalsView.swift                         |
 | Workspaces & shared agents       | Stable    | OSAURUS_WORKSPACES.md         | Views/Workspaces/, Services/Spaces/                                                   |
 | Apple Apps (built-in, per-agent) | Stable    | APPLE_APPS.md                 | AppleApps/, Tools/ToolRegistry.swift, Services/Chat/SystemPromptComposer.swift, Views/Agent/AgentCapabilityManagerView.swift |
@@ -1497,6 +1498,7 @@ The post-scrub invariant only re-scans categories whose built-in regex toggle is
 | [SUBAGENT_TEAM_SPEC.md](SUBAGENT_TEAM_SPEC.md)                 | Subagents, built-in helpers, and delegation       |
 | [HARNESS_RUNTIMES.md](HARNESS_RUNTIMES.md)                     | Agent Runtimes: external agent harnesses          |
 | [CHAT_RELAY.md](CHAT_RELAY.md)                                 | Chat relay: `chat_list` / `chat_send` / `chat_hold` messaging between chats; `chat_archive` / `chat_unarchive`; `chat_create`; `chat_set_project` |
+| [CHAT_MESSAGES.md](CHAT_MESSAGES.md) | Messages from the owner's phone: the queue, live chat events and stop |
 | [AGENT_ATTENTION.md](AGENT_ATTENTION.md)                       | Inbox, owner approvals, and multi-party conversations |
 | [WORKFLOWS.md](WORKFLOWS.md)                                   | Workflows and the Architect                       |
 | [OSAURUS_WORKSPACES.md](OSAURUS_WORKSPACES.md)                 | Workspaces and shared agents                      |

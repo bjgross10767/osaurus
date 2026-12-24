@@ -74,7 +74,7 @@ struct ChatsRouteQueryTests {
         #expect(
             Set(row.keys) == [
                 "id", "title", "agent_id", "agent_name", "model", "coder_model", "effort", "created_at",
-                "updated_at", "archived", "pinned", "source", "project_id",
+                "updated_at", "archived", "pinned", "source", "project_id", "replying", "reply_id",
             ]
         )
         #expect(row["model"] as? String == "some-model")

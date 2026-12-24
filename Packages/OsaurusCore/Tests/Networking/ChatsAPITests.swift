@@ -514,6 +514,11 @@ struct ChatsAPIRouteTests {
             ("DELETE", "/chats/\(chat)", nil),
             ("POST", "/chats/\(chat)/truncate", #"{"from_turn_id":"\#(UUID().uuidString)"}"#),
             ("GET", "/chats/\(chat)/context", nil),
+            ("POST", "/chats/\(chat)/messages", #"{"client_message_id":"\#(UUID().uuidString)","text":"x"}"#),
+            ("GET", "/chats/\(chat)/messages", nil),
+            ("DELETE", "/chats/\(chat)/messages/\(UUID().uuidString)", nil),
+            ("GET", "/chats/\(chat)/events", nil),
+            ("POST", "/chats/\(chat)/stop", nil),
         ]
     }
 

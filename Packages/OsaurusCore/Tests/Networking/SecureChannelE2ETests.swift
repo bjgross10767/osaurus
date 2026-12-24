@@ -643,12 +643,70 @@ struct SecureChannelE2ETests {
             ("PATCH", "/chats/\(id)", #"{"title":"x"}"#),
             ("DELETE", "/chats/\(id)", nil),
             ("POST", "/chats/\(id)/truncate", #"{"from_turn_id":"\#(id)"}"#),
+            ("POST", "/chats/\(id)/messages", #"{"client_message_id":"\#(id)","text":"x"}"#),
+            ("GET", "/chats/\(id)/messages", nil),
+            ("DELETE", "/chats/\(id)/messages/\(id)", nil),
+            ("GET", "/chats/\(id)/events", nil),
+            ("POST", "/chats/\(id)/stop", nil),
         ]
         for (method, path, body) in routes {
             let request = plaintextOwnerRequest(server: server, method: method, path: path, body: body)
             let (data, resp) = try await URLSession.shared.data(for: request)
             #expect((resp as? HTTPURLResponse)?.statusCode == 426, "\(method) \(path)")
             #expect(String(decoding: data, as: UTF8.self).contains("secure_channel_required"), "\(method) \(path)")
+        }
+    }
+
+    /// The live chat routes inside the Secure Channel: answers, the 403 for
+    /// the in-app token, and an encrypted event stream that ends with its chat.
+    @MainActor
+    @Test func secureCall_chatMessages_ownerKey_passesAndStreams() async throws {
+        try await ChatHistoryTestStorage.run {
+            let db = ConversationStores.current
+            try db.open()
+            let chat = ChatSessionData(title: "Secure chat", turns: [ChatTurnData(role: .user, content: "hi")])
+            try db.saveSession(chat)
+            let server = try await startSecureTestServer(trustLoopback: true)
+            defer { Task { await server.shutdown() } }
+            let session = try self.establishSession()
+            let path = "/chats/\(chat.id.uuidString)"
+
+            func sealed(_ method: String, _ path: String, appTokenOnly: Bool = false) throws -> (URLRequest, UInt64) {
+                let inner = SecureChannel.InnerRequest(
+                    method: method,
+                    path: path,
+                    authorization: appTokenOnly ? nil : "Bearer \(TestAuth.bearerToken)",
+                    accept: "application/json",
+                    contentType: nil,
+                    headers: appTokenOnly
+                        ? [LocalAPIKeyPolicy.appTokenHeaderName: LocalAPIKeyPolicy.appSessionToken] : nil,
+                    body: nil
+                )
+                let (call, seq) = try session.sealCall(innerRequest: JSONEncoder().encode(inner))
+                return (try self.secureCallRequest(server: server, call: call, accept: "text/event-stream"), seq)
+            }
+            for (method, route) in [("GET", "/messages"), ("POST", "/stop")] {
+                for appTokenOnly in [false, true] {
+                    let (request, seq) = try sealed(method, path + route, appTokenOnly: appTokenOnly)
+                    let (data, _) = try await URLSession.shared.data(for: request)
+                    let reply = try SecureChannelClient.openBufferedResponse(
+                        data,
+                        opener: session.makeResponseOpener(requestSeq: seq)
+                    )
+                    #expect(reply.status == (appTokenOnly ? 403 : 200), "\(method) \(route)")
+                }
+            }
+
+            let (request, seq) = try sealed("GET", path + "/events")
+            async let streamed = URLSession.shared.data(for: request)
+            try await waitUntil { ChatEventHub.shared.openStreams == 1 }
+            try await Task.sleep(for: .milliseconds(200))
+            ChatSessionsManager.shared.delete(id: chat.id)
+            let decoder = SecureFrameStreamDecoder(opener: session.makeResponseOpener(requestSeq: seq))
+            let events = String(decoding: try decoder.feed(try await streamed.0), as: UTF8.self)
+            try decoder.verifyCompleted()
+            #expect(events.contains("event: state") && events.contains("event: chat_deleted"))
+            try await waitUntil { ChatEventHub.shared.openStreams == 0 }
         }
     }
 

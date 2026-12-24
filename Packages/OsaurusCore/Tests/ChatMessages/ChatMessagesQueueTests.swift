@@ -1,0 +1,832 @@
+// Copyright © 2026 osaurus.
+
+import Foundation
+import Testing
+
+@testable import OsaurusCore
+
+/// Messages from the phone going into a real `ChatSession` through the API,
+/// the queue, its files and the chat store.
+@MainActor
+@Suite("ChatMessages queue", .serialized)
+struct ChatMessagesQueueTests {
+    // MARK: - Taking messages in
+
+    @Test("a free chat starts the message at once, as an ordinary turn")
+    func startsAtOnce() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            chat.session.input = "a draft"
+            let client = UUID()
+            let answer = try await chat.post(client, "  run the tests\n")
+            #expect(answer.status == 202)
+            #expect(answer.object["status"] as? String == "started")
+            #expect(answer.object["queue_position"] is NSNull && answer.object["queue_reason"] is NSNull)
+            #expect(answer.object["duplicate"] as? Bool == false)
+            #expect(chat.sent == ["run the tests"])
+            #expect(chat.session.input == "a draft")
+            chat.replies.endAll()
+            try await chat.settled()
+            let row = try #require(await chat.message(client))
+            #expect(row["status"] as? String == "done")
+            #expect(row["turn_id"] as? String == answer.messageId)
+            #expect(row["text"] is NSNull)
+            let stored = try #require(ChatSessionStore.load(id: chat.id))
+            #expect(stored.turns.filter { $0.role == .user }.last?.id.uuidString == answer.messageId)
+        }
+    }
+
+    @Test("ten messages sent during a reply go in together, once, in order")
+    func batchOfTen() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            let clients = (0 ..< 10).map { _ in UUID() }
+            var answers: [PhoneChat.Answer] = []
+            for (index, client) in clients.enumerated() { answers.append(try await chat.post(client, "part \(index)")) }
+            #expect(answers.allSatisfy { $0.status == 202 && $0.object["status"] as? String == "queued" })
+            #expect(answers.map { $0.object["queue_position"] as? Int } == Array(1 ... 10))
+            #expect(answers.allSatisfy { $0.object["queue_reason"] as? String == "busy" })
+            #expect(chat.sent == ["typed on the Mac"])
+
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent == ["typed on the Mac", (0 ..< 10).map { "part \($0)" }.joined(separator: "\n\n")])
+            #expect(chat.replies.count == 2)
+            for (client, answer) in zip(clients, answers) {
+                let row = try #require(await chat.message(client))
+                #expect(row["message_id"] as? String == answer.messageId)
+                #expect(row["turn_id"] as? String == answers[0].messageId)
+                #expect(row["status"] as? String == "done")
+            }
+        }
+    }
+
+    @Test("a message that comes after the others were handed over waits for the next turn")
+    func lateArrival() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let (first, second) = (UUID(), UUID())
+            try await chat.post(first, "first")
+            try await chat.post(second, "second")
+            #expect(chat.status(first) == .running && chat.status(second) == .queued)
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent == ["first", "second"])
+        }
+    }
+
+    @Test("a slower earlier request is not overtaken")
+    func orderOfArrival() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let slow = ChatMessageArrivals.shared.take(chat: chat.id)
+            try await chat.post(UUID(), "second")
+            #expect(chat.sent.isEmpty)
+            let body = Data(#"{"client_message_id":"\#(UUID().uuidString)","text":"first"}"#.utf8)
+            _ = await ChatMessagesAPI.post(body, to: chat.id, number: slow, external: false)
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent == ["first\n\nsecond"])
+        }
+    }
+
+    @Test("a refused earlier request lets the next one go")
+    func refusedRequestFreesTheLine() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let bad = ChatMessageArrivals.shared.take(chat: chat.id)
+            try await chat.post(UUID(), "good")
+            #expect(chat.sent.isEmpty)
+            let answer = PhoneChat.Answer(
+                await ChatMessagesAPI.post(Data("{}".utf8), to: chat.id, number: bad, external: false)
+            )
+            #expect(answer.status == 400 && answer.code == "invalid_request")
+            try await waitUntil { chat.sent == ["good"] }
+            chat.replies.endAll()
+            try await chat.settled()
+        }
+    }
+
+    // MARK: - Resending
+
+    @Test("the same id never adds a second turn: queued, running, finished, relaunched")
+    func resend() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let clients = [UUID(), UUID(), UUID()]
+            func resendAll(_ expected: String, _ stage: Comment) async throws {
+                for (index, client) in clients.enumerated() {
+                    let again = try await chat.post(client, "m\(index)")
+                    #expect(again.status == 202, stage)
+                    #expect(again.object["duplicate"] as? Bool == true, stage)
+                    #expect(again.object["status"] as? String == expected, stage)
+                    let id = ChatMessageRecord.messageId(chatId: chat.id, clientId: client)
+                    #expect(again.messageId == id.uuidString, stage)
+                }
+            }
+            try await chat.busy()
+            for (index, client) in clients.enumerated() { try await chat.post(client, "m\(index)") }
+            try await resendAll("queued", "queued")
+            chat.replies.end()
+            try await waitUntil { clients.allSatisfy { chat.status($0) == .running } }
+            try await resendAll("started", "running")
+            chat.replies.endAll()
+            try await chat.settled()
+            try await resendAll("started", "finished")
+            await chat.relaunch()
+            try await resendAll("started", "relaunched")
+            #expect(chat.sent == ["typed on the Mac", "m0\n\nm1\n\nm2"])
+        }
+    }
+
+    @Test("two requests with the same id at the same moment add one message")
+    func simultaneousResend() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let client = UUID()
+            async let one = chat.post(client, "once")
+            async let two = chat.post(client, "once")
+            let answers = try await [one, two]
+            #expect(answers.map { $0.object["duplicate"] as? Bool }.filter { $0 == true }.count == 1)
+            #expect(answers[0].messageId == answers[1].messageId)
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent == ["once"])
+        }
+    }
+
+    @Test("a resend that arrived first and is read last doesn't hold up the message")
+    func resendHoldsNobodyUp() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let client = UUID()
+            let early = ChatMessageArrivals.shared.take(chat: chat.id)
+            #expect(try await chat.post(client, "once").object["status"] as? String == "queued")
+            let body = Data(#"{"client_message_id":"\#(client.uuidString)","text":"once"}"#.utf8)
+            let again = PhoneChat.Answer(
+                await ChatMessagesAPI.post(body, to: chat.id, number: early, external: false)
+            )
+            #expect(again.object["duplicate"] as? Bool == true && again.object["status"] as? String == "started")
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent == ["once"])
+        }
+    }
+
+    @Test("a resend after the ids were forgotten finds its turn, for every message of a batch")
+    func resendAfterRetention() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            let clients = [UUID(), UUID(), UUID()]
+            for client in clients { try await chat.post(client, "old") }
+            chat.replies.endAll()
+            try await chat.settled()
+            let before = chat.sent
+            await chat.relaunch(at: Date().addingTimeInterval(ChatMessageQueue.retention + 60))
+            #expect(await ChatMessageQueue.shared.messages(in: chat.id).isEmpty)
+            // Together with a new one, which must still go.
+            try await chat.busy()
+            for client in clients {
+                #expect(try await chat.post(client, "old").object["duplicate"] as? Bool == false)
+            }
+            try await chat.post(UUID(), "new")
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent == before + ["typed on the Mac", "new"])
+            for client in clients {
+                let row = try #require(await chat.message(client))
+                #expect(row["status"] as? String == "done")
+                let first = ChatMessageRecord.messageId(chatId: chat.id, clientId: clients[0])
+                #expect(row["turn_id"] as? String == first.uuidString)
+            }
+        }
+    }
+
+    @Test("the same id with other content is refused; a deleted id stays deleted")
+    func conflictAndGone() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            let client = UUID()
+            try await chat.post(client, "one")
+            let conflict = try await chat.post(client, "two")
+            #expect(conflict.status == 409 && conflict.code == "message_id_conflict")
+            #expect(await chat.delete(client).status == 200)
+            let gone = try await chat.post(client, "one")
+            #expect(gone.status == 410 && gone.code == "message_deleted")
+            chat.replies.endAll()
+            try await chat.idle()
+        }
+    }
+
+    // MARK: - Order against others
+
+    @Test("the owner's messages go before relay messages, each in turns of their own")
+    func aheadOfRelay() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            _ = try ChatRelayService.shared.send(
+                fromChatId: UUID(),
+                fromTitle: "Other",
+                toChatId: chat.id,
+                body: "from a chat",
+                inReplyTo: nil,
+                replyNeeded: false
+            )
+            try await chat.post(UUID(), "mine 1")
+            try await chat.post(UUID(), "mine 2")
+            chat.replies.endAll()
+            try await waitUntil { chat.sent.count == 3 && !chat.session.isStreaming }
+            #expect(chat.sent[1] == "mine 1\n\nmine 2")
+            #expect(chat.sent[2].contains("from a chat"))
+            try await chat.settled()
+        }
+    }
+
+    @Test("a message typed on the Mac goes first and is neither lost nor joined", arguments: [false, true])
+    func typedOnTheMac(stopped: Bool) async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            try await chat.post(UUID(), "from the phone")
+            chat.session.enqueueSend("typed meanwhile", attachments: [])
+            if stopped { #expect(ChatReplies.stop(in: chat.id).stopped) }
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent == ["typed on the Mac", "typed meanwhile", "from the phone"])
+        }
+    }
+
+    // MARK: - Taking back
+
+    @Test("one message of several is taken back before the start, none after")
+    func deleteFromABatch() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            let clients = [UUID(), UUID(), UUID()]
+            for (index, client) in clients.enumerated() { try await chat.post(client, "m\(index)") }
+            for _ in 0 ..< 2 { #expect(await chat.delete(clients[1]).object["deleted"] as? Bool == true) }
+            #expect(await chat.message(clients[1]) == nil)
+            #expect(await chat.message(clients[2])?["queue_position"] as? Int == 2)
+            #expect(await chat.delete(UUID()).code == "message_not_found")
+            chat.replies.end()
+            try await waitUntil { chat.status(clients[2]) == .running }
+            for client in [clients[0], clients[2]] {
+                let late = await chat.delete(client)
+                #expect(late.status == 409 && late.code == "message_started")
+            }
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(await chat.delete(clients[0]).status == 409)
+            #expect(chat.sent.last == "m0\n\nm2")
+        }
+    }
+
+    // MARK: - Stop and interrupt
+
+    @Test("stop keeps the partial reply and the queue goes on")
+    func stopKeepsTheQueue() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let (running, waiting) = (UUID(), UUID())
+            try await chat.post(running, "long one")
+            try await waitUntil { chat.replies.count == 1 }
+            chat.replies.say("so far")
+            try await waitUntil { chat.session.turns.last?.content.contains("so far") == true }
+            try await chat.post(waiting, "next")
+            let reply = try #require(ChatReplies.current(in: chat.id)?.id)
+            #expect(ChatReplies.stop(in: chat.id, replyId: reply) == .init(stopped: true, replyId: reply))
+            try await waitUntil { chat.status(waiting) == .running }
+            // Late and repeated: the reply that runs now is another one.
+            let late = ChatReplies.stop(in: chat.id, replyId: reply)
+            #expect(!late.stopped && late.stale && late.replyId != reply && late.replyId != nil)
+            #expect(chat.status(waiting) == .running)
+            chat.replies.endAll()
+            try await chat.settled()
+            let row = try #require(await chat.message(running))
+            #expect(row["status"] as? String == "failed" && row["reason"] as? String == "stopped")
+            #expect(await chat.message(waiting)?["status"] as? String == "done")
+            #expect(chat.session.turns.contains { $0.role == .assistant && $0.content.contains("so far") })
+            #expect(ChatReplies.stop(in: chat.id) == .init())
+            #expect(ChatReplies.stop(in: chat.id, replyId: reply) == .init(stale: true))
+        }
+    }
+
+    @Test("an interrupt stops the named reply and everything waiting goes")
+    func interrupt() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            let (waiting, urgent) = (UUID(), UUID())
+            try await chat.post(waiting, "waiting")
+            let reply = try #require(ChatReplies.current(in: chat.id)?.id)
+            let interrupt = ["interrupt": ["reply_id": reply.uuidString]]
+            let answer = try await chat.post(urgent, "now", interrupt)
+            #expect(answer.status == 202 && answer.object["interrupted"] as? Bool == true)
+            try await waitUntil { chat.status(urgent) == .running }
+            #expect(chat.sent == ["typed on the Mac", "waiting\n\nnow"])
+
+            // The resend names a reply that is over; one that names the reply
+            // to this very message must not stop it either.
+            let current = try #require(ChatReplies.current(in: chat.id)?.id)
+            for named in [reply, current] {
+                let again = try await chat.post(urgent, "now", ["interrupt": ["reply_id": named.uuidString]])
+                #expect(again.object["duplicate"] as? Bool == true)
+                #expect(again.object["interrupted"] as? Bool == false)
+            }
+            #expect(ChatReplies.current(in: chat.id)?.id == current)
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(await chat.message(urgent)?["status"] as? String == "done")
+        }
+    }
+
+    @Test("a stale interrupt stops nothing, a refused message interrupts nothing")
+    func staleInterrupt() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            let reply = try #require(ChatReplies.current(in: chat.id)?.id)
+            let stale = try await chat.post(UUID(), "a", ["interrupt": ["reply_id": UUID().uuidString]])
+            #expect(stale.status == 202 && stale.object["interrupted"] as? Bool == false)
+            let refused = try await chat.post(UUID(), "", ["interrupt": ["reply_id": reply.uuidString]])
+            #expect(refused.status == 400)
+            #expect(try await chat.post(UUID(), "b", ["interrupt": "now"]).status == 400)
+            #expect(ChatReplies.current(in: chat.id)?.id == reply)
+            chat.replies.endAll()
+            try await chat.settled()
+        }
+    }
+
+    @Test("an interrupt racing the reply's own end never hits the next reply")
+    func interruptRacesTheEnd() async throws {
+        try await PhoneChat.run {
+            for round in 0 ..< 6 {
+                let chat = PhoneChat()
+                try await chat.busy()
+                let reply = try #require(ChatReplies.current(in: chat.id)?.id)
+                let client = UUID()
+                async let answer = chat.post(client, "after", ["interrupt": ["reply_id": reply.uuidString]])
+                if round % 2 == 0 { await Task.yield() }
+                chat.replies.end()
+                #expect(try await answer.status == 202)
+                try await waitUntil { chat.status(client) == .running }
+                #expect(ChatReplies.current(in: chat.id)?.id != reply)
+                chat.replies.endAll()
+                try await chat.settled()
+                #expect(chat.sent == ["typed on the Mac", "after"])
+                #expect(await chat.message(client)?["status"] as? String == "done")
+            }
+        }
+    }
+
+    @Test("a failed reply fails its messages and the next ones still go")
+    func failureGoesOn() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let (first, second) = (UUID(), UUID())
+            try await chat.post(first, "breaks")
+            try await waitUntil { chat.replies.count == 1 }
+            try await chat.post(second, "works")
+            chat.replies.end(NSError(domain: "x", code: 1, userInfo: [NSLocalizedDescriptionKey: "Provider said no."]))
+            try await waitUntil { chat.status(second) == .running }
+            chat.replies.endAll()
+            try await chat.settled()
+            let row = try #require(await chat.message(first))
+            #expect(row["status"] as? String == "failed" && row["reason"] as? String == "reply_failed")
+            #expect((row["detail"] as? String)?.isEmpty == false)
+            #expect(await chat.message(second)?["status"] as? String == "done")
+        }
+    }
+
+    // MARK: - Relaunch
+
+    private func record(
+        _ chat: PhoneChat,
+        _ client: UUID,
+        _ text: String?,
+        sequence: Int64,
+        status: ChatMessageRecord.Status = .queued
+    ) -> ChatMessageRecord {
+        ChatMessageRecord(
+            clientId: client,
+            id: ChatMessageRecord.messageId(chatId: chat.id, clientId: client),
+            sequence: sequence,
+            digest: "",
+            status: status,
+            text: text,
+            createdAt: Date()
+        )
+    }
+
+    enum Crash: CaseIterable, Sendable {
+        case waiting, handedOver, startedBeforeTheTurnWasSaved, turnSaved, turnSavedAndMarked, replySaved, mayHaveActed
+    }
+
+    @Test("a relaunch at any stage neither loses nor repeats a message of a batch", arguments: Crash.allCases)
+    func relaunch(crash: Crash) async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let clients = [UUID(), UUID(), UUID()]
+            var records = clients.enumerated().map { record(chat, $1, "m\($0)", sequence: Int64($0 + 1)) }
+            let late = UUID()
+            let turnId = records[0].id
+            if [.startedBeforeTheTurnWasSaved, .turnSavedAndMarked, .mayHaveActed].contains(crash) {
+                for index in records.indices {
+                    records[index].status = .running
+                    records[index].turnId = turnId
+                    records[index].startedAt = Date()
+                    records[index].mayHaveActed = crash == .mayHaveActed
+                }
+            }
+            if [.turnSaved, .turnSavedAndMarked, .replySaved].contains(crash) {
+                let turn = ChatTurn(role: .user, content: "m0\n\nm1\n\nm2", id: turnId)
+                turn.phoneMessageIds = records.map(\.id)
+                chat.session.turns.append(turn)
+                if crash == .replySaved {
+                    let reply = ChatTurn(role: .assistant, content: "answer")
+                    reply.completedAt = Date()
+                    chat.session.turns.append(reply)
+                }
+                chat.session.isDirty = true
+                chat.session.save()
+            }
+            // One that came while the batch was handed over.
+            if crash != .waiting { records.append(record(chat, late, "late", sequence: 9)) }
+            try await ChatMessageStore.shared.save(records, chat: chat.id)
+            chat.replies.endAll()
+
+            await chat.relaunch()
+            try await waitUntil { chat.status(clients[0]) != nil }
+            try await chat.settled()
+            let expected: [String]
+            var status = "done"
+            switch crash {
+            case .waiting: expected = ["m0\n\nm1\n\nm2"]
+            // The turn never got there: they go now, with the late one.
+            case .handedOver, .startedBeforeTheTurnWasSaved: expected = ["m0\n\nm1\n\nm2\n\nlate"]
+            case .turnSaved, .turnSavedAndMarked:
+                expected = ["m0\n\nm1\n\nm2", "late"]
+                status = "failed"
+            case .replySaved: expected = ["m0\n\nm1\n\nm2", "late"]
+            case .mayHaveActed:
+                expected = ["late"]
+                status = "failed"
+            }
+            #expect(chat.sent == expected)
+            for client in clients {
+                let row = try #require(await chat.message(client))
+                #expect(row["status"] as? String == status)
+                #expect(row["reason"] as? String == (status == "failed" ? "interrupted" : nil))
+                #expect(row["turn_id"] as? String == turnId.uuidString)
+            }
+            // The disk agrees, and a second relaunch changes nothing.
+            await chat.relaunch()
+            try await chat.settled()
+            #expect(chat.sent == expected)
+        }
+    }
+
+    // MARK: - What holds a message
+
+    enum Guard: String, CaseIterable, Sendable {
+        case loading, compacting, localModel = "local_model", phoneRun, remoteReply
+    }
+
+    @Test("a chat that can't take a turn keeps the message and gets it once it can", arguments: Guard.allCases)
+    func heldBack(kind: Guard) async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let session = chat.session
+            chat.replies.endAll()
+            switch kind {
+            case .loading: session.isHydratingTranscript = true
+            case .compacting: session.compactionState = .running(.preparing)
+            case .localModel: session.refusesLocalBusySendForTesting = true
+            case .phoneRun: RemoteSessionContinuation.beginPhoneRun(chat.id)
+            case .remoteReply: session.showRemoteReply(.init(messageId: "m", deviceName: "Mac", text: "x"))
+            }
+            let answer = try await chat.post(UUID(), "later")
+            #expect(answer.object["status"] as? String == "queued")
+            let busy = kind == .phoneRun || kind == .remoteReply
+            #expect(answer.object["queue_reason"] as? String == (busy ? "busy" : kind.rawValue))
+            #expect(chat.sent.isEmpty)
+            switch kind {
+            case .loading: session.isHydratingTranscript = false
+            case .compacting: session.compactionState = .idle
+            case .localModel: session.refusesLocalBusySendForTesting = false
+            case .phoneRun: RemoteSessionContinuation.endPhoneRun(chat.id)
+            case .remoteReply: session.endRemoteReply()
+            }
+            HostTurnDelivery.nudge()
+            try await chat.settled()
+            #expect(chat.sent == ["later"])
+        }
+    }
+
+    @Test("the model's own question is answered by the next message")
+    func answersAQuestion() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            chat.session.awaitingClarify = ClarifyPayload(question: "which?")
+            #expect(ChatReplies.current(in: chat.id) == nil)
+            #expect(try await chat.post(UUID(), "the second").object["status"] as? String == "started")
+            #expect(chat.session.awaitingClarify == nil)
+            chat.replies.endAll()
+            try await chat.settled()
+        }
+    }
+
+    @Test("an interrupt cancels an open approval with the reply that asked")
+    func interruptsAnApproval() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            var cancelled = false
+            chat.session.promptQueue.enqueue(
+                .clarify(
+                    ClarifyPromptState(question: "ok?", options: [], onSubmit: { _ in }, onCancel: { cancelled = true })
+                )
+            )
+            #expect(try await chat.post(UUID(), "a").object["queue_reason"] as? String == "question")
+            let reply = try #require(ChatReplies.current(in: chat.id)?.id)
+            let answer = try await chat.post(UUID(), "b", ["interrupt": ["reply_id": reply.uuidString]])
+            #expect(answer.object["interrupted"] as? Bool == true)
+            #expect(cancelled && chat.session.promptQueue.current == nil)
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent.last == "a\n\nb")
+        }
+    }
+
+    @Test("a closed chat is run in the background")
+    func closedChat() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            LiveChatSessionRegistry.shared._resetForTesting()
+            let clients = [UUID(), UUID()]
+            let first = try await chat.post(clients[0], "wake up")
+            #expect(first.status == 202)
+            try await chat.post(clients[1], "and this")
+            // No model here, so the replies fail; the turns are what counts.
+            try await waitUntil(timeout: .seconds(30)) { clients.allSatisfy { chat.status($0)?.isFinal == true } }
+            try await chat.settled()
+            let turns = try #require(ChatSessionStore.load(id: chat.id)).turns.filter { $0.role == .user }
+            let text = turns.dropFirst().map(\.content).joined(separator: "\n\n")
+            #expect(text == "wake up\n\nand this")
+            try await waitUntil { BackgroundTaskManager.shared.backgroundTasks[chat.id]?.status.isActive != true }
+            BackgroundTaskManager.shared.finalizeTask(chat.id)
+        }
+    }
+
+    // MARK: - Files and limits
+
+    private static let picture =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+    private func files(_ count: Int = 1) -> [String: Any] {
+        let item = ["type": "document", "mime": "text/plain", "filename": "a.txt", "data": "aGVsbG8="]
+        return ["osaurus_attachments": Array(repeating: item, count: count)]
+    }
+
+    @Test("attachments wait on disk, go in with their batch in order, and are erased")
+    func attachments() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            let picture = ["type": "image", "mime": "image/png", "data": Self.picture]
+            #expect(try await chat.post(UUID(), "one", files()).status == 202)
+            #expect(try await chat.post(UUID(), "", ["osaurus_attachments": [picture]]).status == 202)
+            let folder = ChatMessageStore.folder
+            let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            #expect(names.filter { $0.contains(".files") }.count == 2)
+            for name in names + [""] {
+                let path = folder.appendingPathComponent(name).path
+                let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int
+                #expect(mode == (name.isEmpty ? 0o700 : 0o600), "\(name)")
+            }
+            // Read back from disk, as after a relaunch.
+            await chat.relaunch()
+            chat.replies.endAll()
+            try await chat.settled()
+            let turn = try #require(chat.session.turns.last { $0.role == .user })
+            #expect(turn.content == "one")
+            #expect(turn.attachments.map(\.isImage) == [false, true])
+            ChatMessageStore.shared.flushSync()
+            let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            #expect(left.filter { $0.contains(".files") }.isEmpty)
+        }
+    }
+
+    @Test("full queues and stores refuse instead of dropping")
+    func limits() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            var records = (0 ..< ChatMessageQueue.maxQueued).map {
+                record(chat, UUID(), "m\($0)", sequence: Int64($0 + 1))
+            }
+            // Loaded behind the queue's back; the chat's reply still runs.
+            try await ChatMessageStore.shared.save(records, chat: chat.id)
+            await chat.relaunch()
+            try await waitUntil { ChatMessageQueue.shared.currentMessages(in: chat.id).count == records.count }
+            let full = try await chat.post(UUID(), "one too many")
+            #expect(full.status == 429 && full.code == "queue_full")
+
+            records = [record(chat, UUID(), "big", sequence: 1)]
+            records[0].fileBytes = ChatMessageQueue.maxAttachmentBytes
+            try await ChatMessageStore.shared.save(records, chat: chat.id)
+            await chat.relaunch()
+            let storage = try await chat.post(UUID(), "x", files())
+            #expect(storage.status == 429 && storage.code == "attachment_storage_full")
+            #expect(try await chat.post(UUID(), "no files").status == 202)
+
+            let long = try await chat.post(UUID(), String(repeating: "é", count: 100_001))
+            #expect(long.status == 413 && long.code == "message_too_long")
+            #expect(try await chat.post(UUID(), "x", files(9)).code == "attachment_too_large")
+            #expect(try await chat.post(UUID(), " \n").code == "invalid_request")
+            #expect(try await chat.post(UUID(), "x", ["model": "no-such-model"]).code == "model_not_found")
+        }
+    }
+
+    @Test("a message that can't be saved is refused and can be sent again")
+    func storageFails() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let client = UUID()
+            ChatMessageStore.shared.failsForTesting.withLock { $0 = true }
+            defer { ChatMessageStore.shared.failsForTesting.withLock { $0 = false } }
+            let failed = try await chat.post(client, "keep me")
+            #expect(failed.status == 500 && failed.code == "storage_failed")
+            #expect(chat.sent.isEmpty)
+            ChatMessageStore.shared.failsForTesting.withLock { $0 = false }
+            #expect(try await chat.post(client, "keep me").object["duplicate"] as? Bool == false)
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent == ["keep me"])
+        }
+    }
+
+    @Test("deleting the chat erases its messages")
+    func chatDeleted() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            try await chat.post(UUID(), "secret plans", files())
+            chat.session.stop()
+            ChatSessionsManager.shared.delete(id: chat.id)
+            #expect(try await chat.post(UUID(), "hello?").code == "chat_not_found")
+            ChatMessageStore.shared.flushSync()
+            let left = try FileManager.default.contentsOfDirectory(atPath: ChatMessageStore.folder.path)
+            #expect(left.isEmpty, "\(left)")
+        }
+    }
+
+    // MARK: - Replying
+
+    @Test("a reply is seen, named and stopped wherever it began")
+    func replyingEverywhere() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            @MainActor func row() -> [String: Any] { ChatReplies.Listing.current().fields(for: chat.id) }
+            #expect(row()["replying"] as? Bool == false && row()["reply_id"] is NSNull)
+            try await chat.busy()
+            let typed = try #require(ChatReplies.current(in: chat.id)?.id)
+            #expect(row()["replying"] as? Bool == true && row()["reply_id"] as? String == typed.uuidString)
+            chat.replies.end()
+            try await chat.idle()
+            #expect(row()["replying"] as? Bool == false)
+
+            // The phone's `/run`: its own reply, stopped through its control.
+            let control = DetachedPhoneRun(id: "r")
+            let stops = LockedCount()
+            control.onStop { stops.add() }
+            RemoteSessionContinuation.beginPhoneRun(chat.id, control: control)
+            let run = try #require(ChatReplies.current(in: chat.id)?.id)
+            #expect(run != typed)
+            #expect(ChatReplies.stop(in: chat.id, replyId: typed).stale && stops.value == 0)
+            #expect(ChatReplies.stop(in: chat.id, replyId: run).stopped && stops.value == 1)
+            RemoteSessionContinuation.endPhoneRun(chat.id)
+            #expect(row()["replying"] as? Bool == false)
+
+            // Another device's reply can't be stopped from here.
+            chat.session.showRemoteReply(.init(messageId: "m", deviceName: "Mac", text: "x"))
+            #expect(row()["replying"] as? Bool == true && row()["reply_id"] is NSNull)
+            #expect(!ChatReplies.stop(in: chat.id).stopped)
+            chat.session.endRemoteReply()
+        }
+    }
+
+    @Test("a dispatched reply keeps its id from before it starts and is stopped")
+    func dispatchedReply() async throws {
+        try await PhoneChat.run {
+            // The built-in agent is refused by dispatches.
+            let agent = Agent(name: "Dispatch test", autonomousExec: AutonomousExecConfig(enabled: false))
+            AgentManager.shared.add(agent)
+            let chat = PhoneChat(agent: agent.id)
+            try await waitUntil { ChatSessionStore.load(id: chat.id) != nil }
+            let request = DispatchSessionContinuation.request(
+                prompt: "dispatched",
+                agentId: agent.id,
+                sessionId: chat.id,
+                externalSurface: false,
+                attachments: []
+            )
+            #expect(await BackgroundTaskManager.shared.dispatchChat(request) != nil)
+            let id = try #require(ChatReplies.current(in: chat.id)?.id)
+            try await waitUntil { chat.replies.count == 1 && chat.session.isStreaming }
+            #expect(ChatReplies.current(in: chat.id)?.id == id)
+            let waiting = UUID()
+            try await chat.post(waiting, "next")
+            #expect(ChatReplies.stop(in: chat.id, replyId: id).stopped)
+            try await waitUntil { chat.status(waiting) == .running }
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent == ["dispatched", "next"])
+            BackgroundTaskManager.shared.finalizeTask(chat.id)
+            _ = await AgentManager.shared.delete(id: agent.id)
+        }
+    }
+}
+
+private final class LockedCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
+}
+
+@Suite("ChatMessages batches")
+struct ChatMessagesBatchTests {
+    private func message(
+        _ text: String = "x",
+        model: String? = nil,
+        reasoning: String? = nil,
+        files: Int = 0,
+        pictures: Int = 0,
+        bytes: Int = 0
+    ) -> ChatMessageRecord {
+        ChatMessageRecord(
+            clientId: UUID(),
+            id: UUID(),
+            sequence: 0,
+            digest: "",
+            text: text,
+            model: model,
+            reasoning: reasoning,
+            attachmentCount: files,
+            pictureCount: pictures,
+            attachmentBytes: bytes,
+            createdAt: Date()
+        )
+    }
+
+    private func sizes(_ queued: [ChatMessageRecord]) -> [Int] {
+        var (rest, sizes) = (queued, [Int]())
+        while !rest.isEmpty {
+            let batch = ChatMessageBatch.next(of: rest)
+            sizes.append(batch.count)
+            rest.removeFirst(batch.count)
+        }
+        return sizes
+    }
+
+    @Test func splitsWhereASingleTurnCannotHoldThem() {
+        #expect(sizes([]) == [])
+        #expect(sizes([message(), message(), message()]) == [3])
+        #expect(sizes([message(), message(model: "a"), message(model: "a"), message(model: "b")]) == [1, 2, 1])
+        #expect(sizes([message(reasoning: "high"), message(), message()]) == [1, 2])
+        #expect(sizes([message(), message(" /compact"), message(), message()]) == [1, 1, 2])
+        #expect(sizes([message(files: 5), message(files: 3), message(files: 1)]) == [2, 1])
+        #expect(sizes([message(files: 3, pictures: 3), message(files: 2, pictures: 2), message()]) == [1, 2])
+        #expect(sizes([message(files: 1, bytes: 5 << 20), message(files: 1, bytes: 3 << 20)]) == [1, 1])
+    }
+
+    @Test func countsTheBlankLinesAsText() {
+        let half = String(repeating: "a", count: ChatMessageBatch.maxTextBytes / 2)
+        #expect(sizes([message(half), message(half)]) == [1, 1])
+        let fits = [message(half), message(String(half.dropLast(2)))]
+        #expect(sizes(fits) == [2])
+        #expect(ChatMessageBatch.text(of: fits).utf8.count == ChatMessageBatch.maxTextBytes)
+        #expect(sizes([message(half + half), message("", files: 1)]) == [2])
+    }
+
+    @Test func joinsTextsOnly() {
+        #expect(ChatMessageBatch.text(of: [message(" a\n"), message("", files: 1), message("b")]) == "a\n\nb")
+    }
+
+    @Test func turnSaysWhichMessagesItHolds() throws {
+        var turn = ChatTurnData(role: .user, content: "a")
+        turn.phoneMessageIds = [UUID(), UUID()]
+        let encoded = try SyncConversationMapper.encode(turn: turn, toolName: nil)
+        let object = try #require(SyncConversationMapper.parseObject(encoded.appData))
+        #expect((object["phoneMessageIds"] as? [String])?.count == 2)
+        #expect(!encoded.content.contains(turn.phoneMessageIds![1].uuidString))
+        #expect(turn.holds(phoneMessage: turn.phoneMessageIds![1]) && turn.holds(phoneMessage: turn.id))
+        #expect(!turn.holds(phoneMessage: UUID()))
+    }
+}

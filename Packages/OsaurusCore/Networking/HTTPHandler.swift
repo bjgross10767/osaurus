@@ -6926,6 +6926,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     connection.stop()
                     hub.leave(chat, token: token)
                 }
+                // The pipelining handler reads nothing while a response is
+                // open, so a client that hangs up would go unnoticed until a
+                // write fails. This read ends when it does.
+                try? ctx.value.pipeline.syncOperations.context(handlerType: HTTPServerPipelineHandler.self).read()
                 SSEResponseWriter().writeHeaders(ctx.value, extraHeaders: cors + [("X-Content-Type-Options", "nosniff")])
                 Task { @MainActor in
                     await ChatEventWatcher.shared.follow(

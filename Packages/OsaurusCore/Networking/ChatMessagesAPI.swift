@@ -35,52 +35,87 @@ enum ChatMessagesAPI {
         }
 
         static let chatNotFound = Refusal(
-            status: .notFound, code: "chat_not_found", message: "No chat with that id.")
+            status: .notFound,
+            code: "chat_not_found",
+            message: "No chat with that id."
+        )
         static let messageNotFound = Refusal(
-            status: .notFound, code: "message_not_found", message: "No message with that client_message_id.")
+            status: .notFound,
+            code: "message_not_found",
+            message: "No message with that client_message_id."
+        )
         static let idConflict = Refusal(
-            status: .conflict, code: "message_id_conflict",
-            message: "That client_message_id was already used for a different message.")
+            status: .conflict,
+            code: "message_id_conflict",
+            message: "That client_message_id was already used for a different message."
+        )
         static let deleted = Refusal(
-            status: .gone, code: "message_deleted",
-            message: "That message was taken back. Send it with a new client_message_id.")
+            status: .gone,
+            code: "message_deleted",
+            message: "That message was taken back. Send it with a new client_message_id."
+        )
         static let started = Refusal(
-            status: .conflict, code: "message_started", message: "The message is already in the chat.")
+            status: .conflict,
+            code: "message_started",
+            message: "The message is already in the chat."
+        )
         static let tooLong = Refusal(
-            status: .payloadTooLarge, code: "message_too_long",
-            message: "text can be at most \(ChatMessageBatch.maxTextBytes) bytes.")
+            status: .payloadTooLarge,
+            code: "message_too_long",
+            message: "text can be at most \(ChatMessageBatch.maxTextBytes) bytes."
+        )
         static let queueFull = Refusal(
-            status: .tooManyRequests, code: "queue_full",
-            message: "\(ChatMessageQueue.maxQueued) messages already wait in this chat.")
+            status: .tooManyRequests,
+            code: "queue_full",
+            message: "\(ChatMessageQueue.maxQueued) messages already wait in this chat."
+        )
         static let attachmentStorageFull = Refusal(
-            status: .tooManyRequests, code: "attachment_storage_full",
-            message: "Waiting messages already hold the most attachments this Mac keeps.")
+            status: .tooManyRequests,
+            code: "attachment_storage_full",
+            message: "Waiting messages already hold the most attachments this Mac keeps."
+        )
         static let storageFailed = Refusal(
-            status: .internalServerError, code: "storage_failed",
-            message: "The message could not be saved, so it was not queued. Send it again.")
+            status: .internalServerError,
+            code: "storage_failed",
+            message: "The message could not be saved, so it was not queued. Send it again."
+        )
         static let modelNotFound = Refusal(
-            status: .badRequest, code: "model_not_found", message: "This Mac has no such model.")
+            status: .badRequest,
+            code: "model_not_found",
+            message: "This Mac has no such model."
+        )
         static let builtInAgent = Refusal(
-            status: .forbidden, code: "built_in_agent_not_exposable",
-            message: "This agent's chats are only available inside the Osaurus app.")
+            status: .forbidden,
+            code: "built_in_agent_not_exposable",
+            message: "This agent's chats are only available inside the Osaurus app."
+        )
         static let tooManyStreams = Refusal(
-            status: .tooManyRequests, code: "too_many_streams", message: "Too many event streams are open.")
+            status: .tooManyRequests,
+            code: "too_many_streams",
+            message: "Too many event streams are open."
+        )
 
         /// Why a message could not be sent, as an answer to its request.
         init(_ reason: ChatMessageRecord.Reason) {
             switch reason {
             case .hostedElsewhere:
                 self.init(
-                    status: .conflict, code: reason.rawValue,
-                    message: "Another of your Macs answers this chat. Send the message there.")
+                    status: .conflict,
+                    code: reason.rawValue,
+                    message: "Another of your Macs answers this chat. Send the message there."
+                )
             case .notSupportedForCoder:
                 self.init(
-                    status: .badRequest, code: reason.rawValue,
-                    message: "model and reasoning can't be set for a message to a Claude Code chat.")
+                    status: .badRequest,
+                    code: reason.rawValue,
+                    message: "model and reasoning can't be set for a message to a Claude Code chat."
+                )
             default:
                 self.init(
-                    status: .badRequest, code: reason.rawValue,
-                    message: "That is a setting of the chat on the Mac, not a message to the agent.")
+                    status: .badRequest,
+                    code: reason.rawValue,
+                    message: "That is a setting of the chat on the Mac, not a message to the agent."
+                )
             }
         }
 
@@ -160,11 +195,20 @@ enum ChatMessagesAPI {
             throw .invalid("The message is empty.")
         }
         return Body(
-            client: client, text: text, model: model, reasoning: reasoning, items: items, interrupts: interrupts)
+            client: client,
+            text: text,
+            model: model,
+            reasoning: reasoning,
+            items: items,
+            interrupts: interrupts
+        )
     }
 
     private static let unreadableAttachments = Refusal(
-        status: .badRequest, code: "invalid_attachment", message: "The attachments can't be read.")
+        status: .badRequest,
+        code: "invalid_attachment",
+        message: "The attachments can't be read."
+    )
 
     /// What makes two requests the same message: everything but `interrupt`.
     static func digest(of body: Body) -> String {
@@ -285,6 +329,9 @@ enum ChatMessagesAPI {
         switch await queue.admit(submission) {
         case .refused(let refusal): return .failure(refusal)
         case .known(let record):
+            // It adds nothing, so it holds nobody up: maybe the very message
+            // it repeats.
+            ChatMessageArrivals.shared.finish(number, chat: chat)
             await queue.arrivalEnded(chat: chat)
             return .success(await answer(record, in: chat, duplicate: true, interrupting: body.interrupts))
         case .new: break
