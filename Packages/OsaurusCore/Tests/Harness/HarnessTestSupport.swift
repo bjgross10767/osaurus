@@ -178,6 +178,7 @@ struct ScriptedClaude {
                 if [ "$total" -gt "$seen" ]; then
                   sed -n "$((seen+1)),${total}p" "$FAKE_DIR/out.$n"
                   seen=$((total))
+                  if grep -q '^__EXIT__$' "$FAKE_DIR/out.$n"; then kill -9 $$; fi
                 fi
                 sleep 0.02
               done
@@ -236,7 +237,13 @@ struct ScriptedClaude {
 
     // MARK: Frames, as CLI 2.1.356 writes them
 
-    static let initFrame = #"{"type":"system","subtype":"init","session_id":"s","model":"claude-haiku-4-5"}"#
+    static let initFrame =
+        #"{"type":"system","subtype":"init","session_id":"s","model":"claude-haiku-4-5","claude_code_version":"2.1.356"}"#
+    /// From a version that doesn't name the messages it takes.
+    static let oldInitFrame =
+        #"{"type":"system","subtype":"init","session_id":"s","model":"claude-haiku-4-5","claude_code_version":"2.1.250"}"#
+    /// Not a frame: kills the process.
+    static let exit = "__EXIT__"
     static let taskEnded =
         #"{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed","output_file":"f","summary":"ok"}"#
     /// A finished shell task's origin, and a finished subagent's.

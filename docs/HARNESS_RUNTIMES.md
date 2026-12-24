@@ -79,13 +79,22 @@ When a Pi runtime's arguments don't place `{system_prompt_file}` and the agent h
 When a background task or subagent finishes, Claude Code answers it in a turn nobody sent, with a `result` of its own.
 
 - **Whose turn a `result` ends.** Osaurus sends a `uuid` with each message. A `result` ends the open reply when it lists that uuid (`user_message_uuids`, or `user_message_uuid` before 2.1.259), or when no background delivery started the turn: its `origin` is absent, as for commands, blocked prompts, errors and older CLIs. A `result` whose `origin.kind` is `task-notification`, `peer` (a subagent's report), `coordinator` or `channel` and that doesn't list the uuid neither ends nor fails the reply, even when it arrives first.
-- **A message that never gets a result.** Claude Code sends none for a message a hook dropped while another turn ran, and before 2.1.265 it doesn't say that it took a message into its own turn. After a `result` that leaves the message open, the reply waits up to 30 seconds for the next turn to begin (`init`), then settles. Time spent in a turn doesn't count.
+- **A message that never gets a result.** Claude Code sends none for a message a hook dropped while another turn ran, and before 2.1.265 it doesn't say that it took a message into its own turn. After a `result` that leaves the message open, the reply waits up to 30 seconds for the next turn to begin (`init`), then settles, or fails when Claude Code never took the message. Time spent in a turn doesn't count.
 - **In the chat.** A turn Claude Code starts itself becomes a reply with no message before it, under the line "Continued after a background task". It takes the path of every reply: streamed, saved, with tool activity, the running ring, Stop, unread marks and notifications, and messages sent meanwhile wait for it. A closed chat is continued in the background, like a chat that gets a relay message. Output is kept from the first event until the chat takes it, so a chat that is busy or still loading loses nothing. A turn with no output shows nothing, unless it failed.
 - **A message sent just as one starts.** Claude Code takes the message into the turn it is in. The reply then holds that turn's whole output.
 - **Relaunches.** Changed settings never cut such a turn off; the relaunch waits for its end.
 - **Computer Use** stays blocked: nobody asked for the turn.
 
 A Pi harness ends every turn with `agent_settled` and starts none itself, so none of this applies to it.
+
+### When a message counts as received
+
+- **The rule.** Claude Code 2.1.265 and later names each message it takes in, on the first reply frame and on the `result`. Until then the message has only been written to the process. Pi and older Claude Code versions never name one, so there a message counts as received once it was written and the turn gave output or ended without an error.
+- **Messages Osaurus delivers** (a chat relay message, a finished process) stay in their queue until then: the turn shows in the chat but isn't saved, and nothing is acknowledged to the sender. When the turn ends without it, the message goes back to the front of the line and is offered again after 20 seconds, then 40, up to 10 minutes. It is never dropped. Deliver Waiting Messages tries at once.
+- **Stop.** Whether a stopped message was received is known once Claude Code settles. One it had begun with stays in the chat; one it hadn't goes back in line.
+- **Messages a person typed** stay in the chat and show the failure.
+- **A silent process.** A message fails after 5 minutes in which no turn begins and the process writes nothing. The next message starts a new process.
+- **Sending again** uses a new `uuid`: Claude Code ignores one it has already seen, even a cancelled one.
 
 ## Environment
 

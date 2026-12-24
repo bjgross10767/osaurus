@@ -41,6 +41,9 @@ struct ChatSessionOwnTurnTests {
         }
 
         func start() async throws {
+            await HarnessSessionManager.shared.registerForTesting(
+                HarnessSession(chatId: chatId, unansweredGrace: 0.5)
+            )
             chat.send("go")
             let id = try await claude.message()
             try claude.emit(Frame.initFrame, Frame.text("STARTED"), Frame.result([id]))
@@ -232,6 +235,203 @@ struct ChatSessionOwnTurnTests {
             try bench.claude.emit(Frame.text("checked"), Frame.result([id]))
             try await waitUntil { bench.replies.last == "checked" && !bench.chat.hasRunUnderWay }
             #expect(!ChatRelayService.shared.isAwaitingReplyForTesting(sent.message.id))
+        }
+    }
+
+    // MARK: - Messages the harness never took
+
+    private func relay(_ body: String, to bench: Bench) throws -> UUID {
+        try ChatRelayService.shared.send(
+            fromChatId: UUID(),
+            fromTitle: "Sender",
+            toChatId: bench.chatId,
+            body: body,
+            inReplyTo: nil,
+            replyNeeded: true
+        ).message.id
+    }
+
+    @Test("a relayed message the CLI ignores goes back in line and is offered again")
+    func ignoredRelayedMessage() async throws {
+        try await withBench { bench in
+            let relay = ChatRelayService.shared
+            let id = try self.relay("please check", to: bench)
+            let first = try await bench.claude.message(2)
+            #expect(bench.userTexts.count == 2)
+            // Shown, but not saved: quitting now must not lose it.
+            bench.chat.save()
+            #expect(await bench.stored()?.turns.count == 2)
+
+            try bench.claude.emit(Frame.initFrame, Frame.result(origin: Frame.taskOrigin, turns: 0))
+            try await waitUntil { !bench.chat.hasRunUnderWay && bench.chat.returnedHostTurn != nil }
+            #expect(bench.userTexts == ["go"])
+            #expect(bench.replies == ["STARTED"])
+            #expect(relay.waitingCount(for: bench.chatId) == 1)
+            #expect(relay.isAwaitingReplyForTesting(id))
+            // It rests instead of being sent in a loop.
+            relay.retry()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(bench.claude.messageIds().count == 2)
+
+            relay.deliverWaitingMessages(to: bench.chatId)
+            let second = try await bench.claude.message(3)
+            #expect(first != second)
+            try bench.claude.emit(Frame.initFrame, Frame.text("checked"), Frame.result([second]))
+            try await waitUntil { !bench.chat.hasRunUnderWay && relay.waitingCount(for: bench.chatId) == 0 }
+            #expect(bench.userTexts.count == 2)
+            #expect(bench.replies == ["STARTED", "checked"])
+            #expect(!relay.isAwaitingReplyForTesting(id))
+            #expect(await bench.stored()?.turns.count == 4)
+        }
+    }
+
+    @Test("a relayed message survives a CLI that dies before taking it")
+    func relayedMessageAndADyingProcess() async throws {
+        try await withBench { bench in
+            let relay = ChatRelayService.shared
+            let id = try self.relay("please check", to: bench)
+            _ = try await bench.claude.message(2)
+            try bench.claude.emit(Frame.exit)
+            try await waitUntil { !bench.chat.hasRunUnderWay && bench.chat.returnedHostTurn != nil }
+            #expect(bench.userTexts == ["go"])
+            #expect(relay.waitingCount(for: bench.chatId) == 1)
+            #expect(relay.isAwaitingReplyForTesting(id))
+
+            relay.deliverWaitingMessages(to: bench.chatId)
+            let again = try await bench.claude.message(process: 2)
+            try bench.claude.emit(Frame.initFrame, Frame.text("checked"), Frame.result([again]), process: 2)
+            try await waitUntil { !bench.chat.hasRunUnderWay && relay.waitingCount(for: bench.chatId) == 0 }
+            #expect(bench.replies == ["STARTED", "checked"])
+        }
+    }
+
+    @Test("a closed chat's ignored message stays in line too")
+    func ignoredMessageInAClosedChat() async throws {
+        try await withBench { bench in
+            LiveChatSessionRegistry.shared.unregister(id: bench.chatId)
+            let relay = ChatRelayService.shared
+            _ = try self.relay("please check", to: bench)
+            _ = try await bench.claude.message(2)
+            try bench.claude.emit(Frame.initFrame, Frame.result(origin: Frame.taskOrigin, turns: 0))
+            try await waitUntil {
+                BackgroundTaskManager.shared.backgroundTasks[bench.chatId]?.status.isActive != true
+            }
+            #expect(relay.waitingCount(for: bench.chatId) == 1)
+            #expect(await bench.stored()?.turns.count == 2)
+
+            relay.deliverWaitingMessages(to: bench.chatId)
+            let id = try await bench.claude.message(3)
+            try bench.claude.emit(Frame.initFrame, Frame.text("checked"), Frame.result([id]))
+            try await waitUntil { relay.waitingCount(for: bench.chatId) == 0 }
+            let stored = await bench.stored()
+            #expect(stored?.turns.map(\.role) == [.user, .assistant, .user, .assistant])
+        }
+    }
+
+    @Test("a message behind an own turn waits in line until the CLI names it")
+    func relayedMessageBehindAnOwnTurn() async throws {
+        try await withBench { bench in
+            let relay = ChatRelayService.shared
+            // Begun with nothing to show yet, so the chat looks free.
+            try bench.claude.emit(Frame.taskEnded, Frame.initFrame)
+            try await Task.sleep(for: .milliseconds(200))
+            let message = try self.relay("please check", to: bench)
+            let id = try await bench.claude.message(2)
+            try bench.claude.emit(Frame.text("task. "), Frame.result(origin: Frame.taskOrigin), Frame.initFrame)
+            try await waitUntil { bench.replies.last == "task. " }
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(bench.chat.hasRunUnderWay)
+            #expect(relay.waitingCount(for: bench.chatId) == 1)
+            #expect(relay.isAwaitingReplyForTesting(message))
+            try bench.claude.emit(Frame.text("checked"), Frame.result([id]))
+            try await waitUntil { !bench.chat.hasRunUnderWay && relay.waitingCount(for: bench.chatId) == 0 }
+            #expect(bench.replies.last == "task. checked")
+            #expect(bench.userTexts.count == 2)
+            #expect(bench.claude.messageIds().count == 2)
+        }
+    }
+
+    @Test("two messages during a long turn arrive after it, in order, once")
+    func twoRelayedMessagesDuringALongTurn() async throws {
+        try await withBench { bench in
+            let relay = ChatRelayService.shared
+            bench.chat.send("long work")
+            let long = try await bench.claude.message(2)
+            try bench.claude.emit(Frame.initFrame, Frame.text("working"))
+            try await waitUntil { bench.replies.last == "working" }
+            let first = try self.relay("first message", to: bench)
+            let second = try self.relay("second message", to: bench)
+            #expect(relay.waitingCount(for: bench.chatId) == 2)
+            // Another task's end in the middle changes nothing.
+            try bench.claude.emit(Frame.result(origin: Frame.taskOrigin, turns: 0), Frame.initFrame)
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(relay.waitingCount(for: bench.chatId) == 2)
+            try bench.claude.emit(Frame.result([long]))
+
+            var sent = 2
+            while relay.waitingCount(for: bench.chatId) > 0 {
+                sent += 1
+                let id = try await bench.claude.message(sent)
+                try bench.claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]))
+                try await waitUntil { !bench.chat.hasRunUnderWay }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            let received = bench.userTexts.dropFirst(2).joined(separator: "\n")
+            #expect(received.components(separatedBy: "first message").count == 2)
+            #expect(received.components(separatedBy: "second message").count == 2)
+            let a = try #require(received.range(of: "first message"))
+            let b = try #require(received.range(of: "second message"))
+            #expect(a.lowerBound < b.lowerBound)
+            #expect(!relay.isAwaitingReplyForTesting(first))
+            #expect(!relay.isAwaitingReplyForTesting(second))
+        }
+    }
+
+    @Test("Stop keeps a relayed message the CLI had begun with, and returns one it had not", arguments: [true, false])
+    func stoppedRelayedMessage(begun: Bool) async throws {
+        try await withBench { bench in
+            let relay = ChatRelayService.shared
+            let message = try self.relay("please check", to: bench)
+            let id = try await bench.claude.message(2)
+            if begun { try bench.claude.emit(Frame.initFrame) }
+            try await Task.sleep(for: .milliseconds(300))
+            bench.chat.stop()
+            try await waitUntil {
+                bench.claude.received().contains { $0["type"] as? String == "control_request" }
+            }
+            // Not known yet: nothing is acknowledged or sent again.
+            #expect(relay.waitingCount(for: bench.chatId) == 1)
+            #expect(relay.isAwaitingReplyForTesting(message))
+            try bench.claude.emit(
+                begun
+                    ? Frame.result([id], error: "aborted")
+                    : #"{"type":"control_response","response":{"subtype":"success","request_id":"i","response":{"still_queued":[],"cancelled":[""#
+                        + id + #""]}}}"#
+            )
+            if begun {
+                try await waitUntil { relay.waitingCount(for: bench.chatId) == 0 }
+                #expect(bench.userTexts.count == 2)
+                #expect(!relay.isAwaitingReplyForTesting(message))
+            } else {
+                try await waitUntil { bench.chat.returnedHostTurn != nil }
+                #expect(bench.userTexts == ["go"])
+                #expect(relay.waitingCount(for: bench.chatId) == 1)
+                #expect(relay.isAwaitingReplyForTesting(message))
+            }
+            #expect(bench.claude.messageIds().count == 2)
+        }
+    }
+
+    @Test("a typed message the CLI never took stays and shows the failure")
+    func typedMessageNeverTaken() async throws {
+        try await withBench { bench in
+            bench.chat.send("typed")
+            _ = try await bench.claude.message(2)
+            try bench.claude.emit(Frame.initFrame, Frame.result(origin: Frame.taskOrigin, turns: 0))
+            try await waitUntil { !bench.chat.hasRunUnderWay }
+            #expect(bench.userTexts == ["go", "typed"])
+            #expect(bench.chat.lastStreamError?.contains("finished without answering this message") == true)
+            #expect(await bench.stored()?.turns.contains { $0.role == .user && $0.content == "typed" } == true)
         }
     }
 }

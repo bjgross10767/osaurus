@@ -136,6 +136,16 @@ public struct ClaudeCodeStreamDecoder: Sendable {
         }
     }
 
+    /// The sent messages the newest line says its turn answers. A turn's
+    /// first reply frame and its result carry them.
+    private(set) public var lineMessageIds: [String] = []
+    /// `claude_code_version` from the `init` frame.
+    private(set) public var cliVersion: String?
+
+    private static func messageIds(_ root: [String: Any]) -> [String] {
+        root["user_message_uuids"] as? [String] ?? (root["user_message_uuid"] as? String).map { [$0] } ?? []
+    }
+
     /// The newest `result` frame's.
     private(set) public var lastTurnEnd: TurnEnd?
     /// The main loop is in a turn: `init` opens every one, `result` ends it.
@@ -151,10 +161,12 @@ public struct ClaudeCodeStreamDecoder: Sendable {
     /// CLI's schema grows between releases and an unknown frame is not a
     /// reason to fail a user's turn.
     public mutating func decode(line: Data) -> [ClaudeCodeStreamEvent] {
+        lineMessageIds = []
         guard !line.isEmpty,
             let root = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
             let type = root["type"] as? String
         else { return [] }
+        lineMessageIds = Self.messageIds(root)
 
         switch type {
         case "stream_event":
@@ -188,6 +200,7 @@ public struct ClaudeCodeStreamDecoder: Sendable {
             case "init":
                 if let id = root["session_id"] as? String { sessionId = id }
                 if let model = root["model"] as? String, !model.isEmpty { initModel = model }
+                if let version = root["claude_code_version"] as? String { cliVersion = version }
                 isTurnRunning = true
             case "compact_boundary":
                 return decodeCompactBoundary(root)
@@ -349,8 +362,7 @@ public struct ClaudeCodeStreamDecoder: Sendable {
         isTurnRunning = false
         lastTurnEnd = TurnEnd(
             origin: (root["origin"] as? [String: Any])?["kind"] as? String,
-            messageIds: root["user_message_uuids"] as? [String]
-                ?? (root["user_message_uuid"] as? String).map { [$0] } ?? [],
+            messageIds: lineMessageIds,
             isEmpty: root["num_turns"] as? Int == 0
         )
 

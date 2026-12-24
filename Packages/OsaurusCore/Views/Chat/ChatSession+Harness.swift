@@ -87,6 +87,7 @@ extension ChatSession {
         func noteOutput(_ text: String) {
             let now = Date()
             if firstOutputAt == nil { firstOutputAt = now }
+            harnessReplyHasOutput = true
             rollingRate.observe(tokens: ContextBudgetManager.estimateTokens(for: text), at: now)
             refreshLiveRate(rolling: &rollingRate, lastRefreshAt: &lastRateRefreshAt, now: now, turn: turn)
             turn.lastOutputAt = now
@@ -130,6 +131,7 @@ extension ChatSession {
                 let previousFolder = await session.launchedWorkingDirectory
                 let message = HarnessTurnDriver.userMessage(text: prompt, attachments: attachments)
                 stream = try await session.send(message, context: context)
+                if isRunActive(runId) { hostTurnSession = session }
 
                 let newFolder = context.workingDirectory.standardizedFileURL.path
                 if let previousFolder, previousFolder != newFolder {
@@ -159,6 +161,7 @@ extension ChatSession {
                     processor.receiveReasoning(text)
                 case .toolStarted(let callId, let name):
                     textFollowsTool = true
+                    harnessReplyHasOutput = true
                     await processor.finalize()
                     turn.noteRemoteToolStarted(callId: callId ?? name, name: name)
                     rebuildVisibleBlocks()
@@ -191,6 +194,8 @@ extension ChatSession {
                     // Live in memory while the turn runs; written once below.
                     sawContextUsage = true
                     HarnessContextUsageStore.shared.update(chatId: chatId, reading: usage, persist: false)
+                case .messageTaken:
+                    noteHostTurnTaken()
                 case .turnCompleted, .turnFailed, .ownTurnEnded:
                     // The session ends the stream for these.
                     break

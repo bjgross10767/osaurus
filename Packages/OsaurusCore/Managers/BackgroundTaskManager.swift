@@ -731,6 +731,8 @@ public final class BackgroundTaskManager: ObservableObject {
     /// its cleanup a second time from the synchronous streaming observer.
     /// Ends a registered run whose start was refused.
     private func endUnstartedRun(_ state: BackgroundTaskState, reason: String) {
+        // The run began and failed before its harness took the host turn.
+        guard state.status.isActive else { return }
         if state.executionContext?.hostTurn != nil {
             // Not a failure: the text is kept by its sender and offered again.
             finishChatCancellation(state, stopSession: false)

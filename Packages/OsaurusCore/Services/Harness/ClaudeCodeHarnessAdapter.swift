@@ -306,6 +306,7 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
         closeMessage()
         let id = UUID().uuidString.lowercased()
         openMessageId = id
+        droppedMessage = false
         return [
             try HarnessJSON.encode([
                 "type": "user",
@@ -313,6 +314,18 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                 "message": ["role": "user", "content": content],
             ])
         ]
+    }
+
+    private var sawConfirmation = false
+    /// An interrupt's receipt said the open message will never run.
+    private var droppedMessage = false
+    var reportsTurns: Bool { true }
+    /// Since 2.1.265 every message taken is named, also one taken into a
+    /// turn that was already running.
+    var confirmsMessages: Bool {
+        if droppedMessage { return true }
+        guard let version = decoder.cliVersion else { return sawConfirmation }
+        return version.compare("2.1.265", options: .numeric) != .orderedAscending
     }
 
     private func closeMessage() {
@@ -350,6 +363,10 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
         var turnEnded = false
         var failure: String?
         let display = ClaudeCodeConfiguration.displayToolName
+        if let openMessageId, decoder.lineMessageIds.contains(openMessageId) {
+            sawConfirmation = true
+            events.append(.messageTaken)
+        }
         for event in decoded {
             switch event {
             case .text(let text):
@@ -420,6 +437,7 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                     !stillQueued.contains(openMessageId)
                 {
                     closeMessage()
+                    droppedMessage = true
                     events.append(.turnCompleted)
                 }
             }

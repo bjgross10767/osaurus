@@ -49,7 +49,7 @@ struct HarnessBackgroundActivity: Equatable, Sendable {
             unpromptedTurn = true
         case .turnCompleted, .turnFailed, .ownTurnEnded:
             unpromptedTurn = false
-        case .notice, .dialog, .stats, .contextUsage, .fastModeUnavailable:
+        case .notice, .dialog, .stats, .contextUsage, .fastModeUnavailable, .messageTaken:
             break
         }
     }

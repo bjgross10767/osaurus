@@ -58,6 +58,12 @@ enum HostTurnDelivery {
     /// it would be started over and over.
     private static var resting: [UUID: Date] = [:]
     private static let restAfterRefusal: TimeInterval = 20
+    /// The rest doubles with every refusal in a row, up to this: a runtime
+    /// that can't start is tried again, but never in a loop.
+    private static let maxRest: TimeInterval = 600
+    private static var refusals: [UUID: Int] = [:]
+    /// Open chats rest only after their harness didn't take a turn.
+    private static var openResting: Set<UUID> = []
 
     /// The chat's session in a window or held by another live surface.
     static func openSession(_ id: UUID) -> ChatSession? {
@@ -73,6 +79,7 @@ enum HostTurnDelivery {
         done: @escaping @MainActor (HostTurnOutcome) -> Void
     ) {
         guard !offering.contains(sessionId) else { return done(.busy) }
+        if openResting.contains(sessionId), isResting(sessionId) { return done(.busy) }
         if let live = openSession(sessionId) {
             switch live.takeHostTurn(text, turnId: turnId) {
             case .taken: return done(.accepted)
@@ -83,6 +90,10 @@ enum HostTurnDelivery {
             Task { @MainActor in
                 let taken = await live.hostTurnSettled(turnId)
                 offering.remove(sessionId)
+                if !taken, live.returnedHostTurn == turnId {
+                    openResting.insert(sessionId)
+                    _ = answer(false, from: sessionId)
+                }
                 done(taken ? .accepted : .busy)
             }
             return
@@ -175,8 +186,21 @@ enum HostTurnDelivery {
     }
 
     private static func answer(_ taken: Bool, from sessionId: UUID) -> HostTurnOutcome {
-        resting[sessionId] = taken ? nil : Date().addingTimeInterval(restAfterRefusal)
+        if taken {
+            clearRest(sessionId)
+        } else {
+            let count = min(refusals[sessionId, default: 0], 10)
+            refusals[sessionId] = count + 1
+            resting[sessionId] = Date().addingTimeInterval(min(restAfterRefusal * pow(2, Double(count)), maxRest))
+        }
         return taken ? .accepted : .busy
+    }
+
+    /// The chat takes turns again, or the owner asked to try now.
+    static func clearRest(_ sessionId: UUID) {
+        resting[sessionId] = nil
+        refusals[sessionId] = nil
+        openResting.remove(sessionId)
     }
 
     private static func isResting(_ sessionId: UUID) -> Bool {

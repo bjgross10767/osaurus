@@ -343,11 +343,12 @@ struct HarnessOwnTurnSessionTests {
         let session: HarnessSession
         let offers = Offers()
 
-        init(grace: TimeInterval = 30) throws {
+        init(grace: TimeInterval = 30, silentGrace: TimeInterval = 300) throws {
             claude = try ScriptedClaude()
             session = HarnessSession(
                 chatId: UUID(),
                 unansweredGrace: grace,
+                silentGrace: silentGrace,
                 activitySink: { _, _ in },
                 ownTurnSink: { [offers] in offers.add($0) }
             )
@@ -378,10 +379,6 @@ struct HarnessOwnTurnSessionTests {
             try? await Task.sleep(nanoseconds: 25_000_000)
         }
         return false
-    }
-
-    private static func notices(_ events: [HarnessEvent]) -> [String] {
-        events.compactMap { if case .notice(let text, _) = $0 { return text } else { return nil } }
     }
 
     // MARK: - The person's turn ends on its own result
@@ -481,9 +478,46 @@ struct HarnessOwnTurnSessionTests {
         let reply = try await bench.open("blocked")
         _ = try await bench.claude.message()
         try bench.claude.emit(Frame.initFrame, Frame.result(origin: Frame.taskOrigin, turns: 0))
-        let events = try await reply.value
-        #expect(Self.notices(events) == ["Fake Claude finished without answering this message."])
+        await #expect(throws: HarnessError.messageNotTaken(runtime: "Fake Claude")) { _ = try await reply.value }
         #expect(await bench.session.isBusy == false)
+        // It may be sent again, so it is taken out of the CLI's queue.
+        #expect(
+            await eventually {
+                (bench.claude.received().last?["request"] as? [String: Any])?["cancel_queued"] != nil
+            }
+        )
+        await bench.close()
+    }
+
+    /// The process is up but never reads or answers the message.
+    @Test func aSilentProcessFailsTheMessageAndIsReplaced() async throws {
+        let bench = try Bench(silentGrace: 0.5)
+        let reply = try await bench.open("hello")
+        await #expect(throws: HarnessError.messageNotTaken(runtime: "Fake Claude")) { _ = try await reply.value }
+        let second = try await bench.open("hello again")
+        let id = try await bench.claude.message(process: 2)
+        try bench.claude.emit(Frame.initFrame, Frame.text("hi"), Frame.result([id]), process: 2)
+        #expect(try await second.value.visibleText == "hi")
+        await bench.close()
+    }
+
+    /// Output of a turn of its own is no sign that the CLI has the message.
+    @Test func aMessageCountsAsTakenOnceTheCLINamesIt() async throws {
+        let bench = try Bench()
+        let reply = try await bench.open("hello")
+        let id = try await bench.claude.message()
+        try bench.claude.emit(
+            Frame.initFrame,
+            Frame.text("task. "),
+            Frame.result(origin: Frame.taskOrigin),
+            Frame.initFrame,
+            Frame.text("answer"),
+            Frame.result([id])
+        )
+        let events = try await reply.value
+        #expect(events.filter { $0 == .messageTaken }.count == 1)
+        let taken = try #require(events.firstIndex(of: .messageTaken))
+        #expect(taken > (events.lastIndex(of: .text("answer")) ?? .max))
         await bench.close()
     }
 
@@ -493,10 +527,10 @@ struct HarnessOwnTurnSessionTests {
         let bench = try Bench(grace: 0.3)
         let reply = try await bench.open("hello")
         _ = try await bench.claude.message()
-        try bench.claude.emit(Frame.initFrame, Frame.text("both answers"), Frame.result(origin: Frame.taskOrigin))
+        try bench.claude.emit(Frame.oldInitFrame, Frame.text("both answers"), Frame.result(origin: Frame.taskOrigin))
         let events = try await reply.value
         #expect(events.visibleText == "both answers")
-        #expect(Self.notices(events).isEmpty)
+        #expect(events.first == .messageTaken)
         await bench.close()
     }
 
@@ -530,7 +564,7 @@ struct HarnessOwnTurnSessionTests {
             #"{"type":"control_response","response":{"subtype":"success","request_id":"i","response":{"still_queued":[],"cancelled":[""#
                 + id + #""]}}}"#
         )
-        _ = try await reply.value
+        #expect(try await !reply.value.contains(.messageTaken))
         #expect(Date().timeIntervalSince(started) < HarnessSession.interruptGrace / 2)
         #expect(await bench.session.hasLiveProcess)
         await bench.close()
