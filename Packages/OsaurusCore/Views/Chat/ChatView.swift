@@ -37,6 +37,9 @@ struct QueuedSend: Equatable {
     var taskIntent: ChatTaskIntent? = nil
     var inferenceSourceOverride: RequestSource? = nil
     var generationControls: ChatTurnGenerationControls? = nil
+    /// Called off by a privacy review or a hook: it waits for the person to
+    /// send it, and nothing waits for it.
+    var isHeld = false
     var id = UUID()
 }
 
@@ -532,9 +535,10 @@ final class ChatSession: ObservableObject {
 
     /// Puts the queued message with this text back when the current send is
     /// its own. False when the text was typed.
-    private func requeueSendUnderWay(_ text: String) -> Bool {
-        guard let pending = queuedSendUnderWay, pending.text == text else { return false }
+    private func requeueSendUnderWay(_ text: String, held: Bool) -> Bool {
+        guard var pending = queuedSendUnderWay, pending.text == text else { return false }
         queuedSendUnderWay = nil
+        pending.isHeld = held
         queuedSends.insert(pending, at: 0)
         unsavedQueuedSend = nil
         return true
@@ -3265,7 +3269,7 @@ final class ChatSession: ObservableObject {
             return
         }
         // Messages left waiting by a stopped or failed reply were written first.
-        if !queuedSends.isEmpty {
+        if queuedSends.contains(where: { !$0.isHeld }) {
             enqueueSend(input, attachments: pendingAttachments)
             if input.isEmpty { dispatchQueued() }
             return
@@ -3454,7 +3458,7 @@ final class ChatSession: ObservableObject {
     /// Sends a queued message as its own turn. One that `send` can't take now
     /// goes back to the front of the queue.
     private func dispatchQueued(_ id: UUID? = nil) {
-        guard let index = queuedSends.firstIndex(where: { id == nil || $0.id == id }) else { return }
+        guard let index = queuedSends.firstIndex(where: { id == nil ? !$0.isHeld : $0.id == id }) else { return }
         if let sessionId, RemoteSessionContinuation.isPhoneReplying(sessionId) { return }
         let pending = queuedSends[index]
         unsavedQueuedSend = pending
@@ -3472,7 +3476,7 @@ final class ChatSession: ObservableObject {
         }
         if !hasRunUnderWay, turns.count == turnCount {
             if pending.oneOffSkillId != nil { pendingOneOffSkillId = nil }
-            _ = requeueSendUnderWay(pending.text)
+            _ = requeueSendUnderWay(pending.text, held: false)
         }
     }
 
@@ -3499,7 +3503,8 @@ final class ChatSession: ObservableObject {
         var joined: [QueuedSend] = []
         // In the order they were sent: one that needs the full path holds
         // back those behind it.
-        while let pending = queuedSends.first,
+        while let index = queuedSends.firstIndex(where: { !$0.isHeld }),
+            case let pending = queuedSends[index],
             pending.attachments.isEmpty,
             pending.oneOffSkillId == nil,
             pending.generationControls?.overrides.isEmpty != false,
@@ -3507,7 +3512,7 @@ final class ChatSession: ObservableObject {
             activeControls.flatMap({ pending.generationControls?.matchesForSteering($0) }) ?? true,
             !pending.text.isEmpty
         {
-            queuedSends.removeFirst()
+            queuedSends.remove(at: index)
             joined.append(pending)
             texts.append(pending.text)
         }
@@ -3566,7 +3571,9 @@ final class ChatSession: ObservableObject {
     /// stored `oneOffSkillId` is re-applied to `pendingOneOffSkillId` so
     /// the skill context attaches to the new turn.
     func sendNowInterrupting(_ id: UUID? = nil) {
-        guard queuedSends.contains(where: { id == nil || $0.id == id }) else { return }
+        guard let id = id ?? (queuedSends.first { !$0.isHeld } ?? queuedSends.first)?.id,
+            queuedSends.contains(where: { $0.id == id })
+        else { return }
         if isStreaming || activeRunId != nil || preSendHandshakeTask != nil {
             stop()
         }
@@ -5598,6 +5605,7 @@ final class ChatSession: ObservableObject {
         let hadLiveRun = isStreaming || currentTask != nil
         // Stopped before its turn was stored: the cleanup stores it.
         unsavedQueuedSend = nil
+        queuedSendUnderWay = nil
         if hadLiveRun { lastRunEndedAt = Date() }
         // Before anyone hears that the run ended.
         returnUntakenHostTurn()
@@ -8013,7 +8021,11 @@ final class ChatSession: ObservableObject {
                 if hookResult.blocked {
                     self.preSendHandshakeTask = nil
                     self.awaitingPreSendHandshake = false
-                    self.rollbackPreAppendedUserTurn(preAppendedUserTurn, restoringDraft: (trimmed, attachments))
+                    self.rollbackPreAppendedUserTurn(
+                        preAppendedUserTurn,
+                        restoringDraft: (trimmed, attachments),
+                        held: true
+                    )
                     self.restoreTurnsRollbackAfterAbortedRegeneration()
                     self.promptHookNotice = Self.promptBlockedNotice(reason: hookResult.blockReason)
                     self.rebuildVisibleBlocks()
@@ -8068,7 +8080,7 @@ final class ChatSession: ObservableObject {
     func takeHostTurn(_ text: String, turnId: UUID, now: Date = Date()) -> HostTurnAnswer {
         if turns.contains(where: { $0.id == turnId }) { return untakenHostTurn == turnId ? .settling : .taken }
         guard isFreeForHostTurn else { return .refused }
-        if queuedSend != nil {
+        if queuedSends.contains(where: { !$0.isHeld }) {
             // The person's message goes first; the host turn follows its run.
             if now.timeIntervalSince(lastRunEndedAt ?? .distantPast) >= Self.parkedQueuedSendGrace {
                 sendNowInterrupting()
@@ -10997,6 +11009,10 @@ final class ChatSession: ObservableObject {
         if let rollback = turnsRollbackOnCancel {
             turns = rollback
             turnsRollbackOnCancel = nil
+            // The rollback took out every message that joined this run.
+            queuedSends.insert(contentsOf: steersUnderWay.flatMap(\.sends), at: 0)
+            remoteSteers.insert(contentsOf: steersUnderWay.flatMap(\.remote), at: 0)
+            steersUnderWay = []
             appendedUserTurnForCurrentRun = false
             rebuildVisibleBlocks()
             savedDraftOnCancel = nil
@@ -11025,7 +11041,7 @@ final class ChatSession: ObservableObject {
         rebuildVisibleBlocks()
         // A queued message goes back to the queue; a typed one to the
         // composer, ahead of anything typed since.
-        if let draft = savedDraftOnCancel, !requeueSendUnderWay(draft.text) {
+        if let draft = savedDraftOnCancel, !requeueSendUnderWay(draft.text, held: true) {
             putBackInComposer(draft.text, attachments: draft.attachments)
             if let savedTurnOverridesOnCancel { nextTurnOverrides = savedTurnOverridesOnCancel }
         }
@@ -11044,8 +11060,13 @@ final class ChatSession: ObservableObject {
     /// the draft when asked so the user's text isn't silently dropped.
     /// Restore only the draft this aborted send owned. A newly authored
     /// one-turn override remains the composer's newer choice.
-    func restoreAbortedSendDraft(text: String, attachments: [Attachment], controls: ChatTurnGenerationControls?) {
-        guard !requeueSendUnderWay(text) else { return }
+    func restoreAbortedSendDraft(
+        text: String,
+        attachments: [Attachment],
+        controls: ChatTurnGenerationControls?,
+        held: Bool = false
+    ) {
+        guard !requeueSendUnderWay(text, held: held) else { return }
         putBackInComposer(text, attachments: attachments)
         if nextTurnOverrides.isEmpty, let controls { nextTurnOverrides = controls.overrides }
     }
@@ -11062,7 +11083,8 @@ final class ChatSession: ObservableObject {
 
     private func rollbackPreAppendedUserTurn(
         _ turn: ChatTurn?,
-        restoringDraft draft: (text: String, attachments: [Attachment])?
+        restoringDraft draft: (text: String, attachments: [Attachment])?,
+        held: Bool = false
     ) {
         guard let turn else { return }
         if let index = turns.lastIndex(where: { $0.id == turn.id }) {
@@ -11070,7 +11092,12 @@ final class ChatSession: ObservableObject {
             rebuildVisibleBlocks()
         }
         if let draft {
-            restoreAbortedSendDraft(text: draft.text, attachments: draft.attachments, controls: turn.generationControls)
+            restoreAbortedSendDraft(
+                text: draft.text,
+                attachments: draft.attachments,
+                controls: turn.generationControls,
+                held: held
+            )
         }
     }
 

@@ -3198,10 +3198,12 @@ final class ChatWindowState: ObservableObject {
         live.save()
         var snapshot = live.toSessionData()
         snapshot.turns = []
+        // `ChatSessionData` carries no composer text: put the unsent draft
+        // and queued messages where the stand-in's load finds them, so
+        // hibernating a tab does not eat them (#2708).
+        live.stashDraft()
+        ChatDraftStore.shared.releaseQueue(of: live)
         let cold = makeFreshSession(agentId: live.agentId ?? Agent.defaultId, loading: snapshot)
-        // `ChatSessionData` carries no composer text; carry the unsent
-        // draft across so hibernating a tab does not eat it (#2708).
-        cold.input = live.unsentComposerText
         // Share (not copy) the saved scroll position: the tab's table may
         // unmount and save after this swap, and the write must still land.
         cold.scrollPositionStore = live.scrollPositionStore

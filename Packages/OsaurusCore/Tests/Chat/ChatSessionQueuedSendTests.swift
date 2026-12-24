@@ -120,6 +120,8 @@ struct ChatSessionQueuedSendTests {
             }
             #expect(session.queuedSends.map(\.text) == ["one", "two"])
             #expect(session.unsentComposerText == "being typed")
+            // Not sent again until the person asks, and not in the way.
+            #expect(session.queuedSends.map(\.isHeld) == [true, false])
         }
     }
 
@@ -517,6 +519,32 @@ struct ChatSessionQueuedSendTests {
             let persisted = try #require(ChatSessionStore.load(id: sessionId))
             #expect(session.turns.map(\.content) == ["original question", "original answer"])
             #expect(persisted.turns.map(\.content) == ["original question", "original answer"])
+        }
+    }
+
+    @Test
+    func aMessageThatJoinedACalledOffRegenerationIsQueuedAgain() async throws {
+        try await ChatHistoryTestStorage.run {
+            let existing = ChatSessionData(
+                id: UUID(),
+                title: "Regenerate chat",
+                turns: [
+                    ChatTurnData(role: .user, content: "original question"),
+                    ChatTurnData(role: .assistant, content: "original answer"),
+                ]
+            )
+            ChatSessionsManager.shared.save(existing)
+            let session = ChatSession()
+            session.forceChatEngineRouteForTests = true
+            session.load(from: existing)
+            session.chatEngineFactory = { _ in CancellingBeforeDeltaChatEngine() }
+            session.regenerate(turnId: try #require(session.turns.last?.id))
+            session.enqueueSend("and this", attachments: [])
+            try await waitUntil(timeout: .seconds(15)) {
+                !session.hasRunUnderWay && session.turns.count == 2 && !session.queuedSends.isEmpty
+            }
+            #expect(session.queuedSends.map(\.text) == ["and this"])
+            #expect(session.turns.map(\.content) == ["original question", "original answer"])
         }
     }
 
