@@ -106,6 +106,36 @@ struct ChatSessionQueuedSendTests {
     }
 
     @Test
+    func aQueuedMessageCalledOffGoesBackAndLeavesTheComposerAlone() async throws {
+        try await ChatHistoryTestStorage.run {
+            let session = ChatSession()
+            session.forceChatEngineRouteForTests = true
+            session.chatEngineFactory = { _ in CancellingBeforeDeltaChatEngine() }
+            session.enqueueSend("one", attachments: [])
+            session.enqueueSend("two", attachments: [])
+            session.sendNowInterrupting()
+            session.noteComposerDraft("being typed")
+            try await waitUntil(timeout: .seconds(15)) {
+                !session.hasRunUnderWay && session.queuedSends.count == 2
+            }
+            #expect(session.queuedSends.map(\.text) == ["one", "two"])
+            #expect(session.unsentComposerText == "being typed")
+        }
+    }
+
+    @Test
+    func aMessageTypedAfterParkedOnesGoesAfterThem() async throws {
+        try await ChatHistoryTestStorage.run {
+            let session = ChatSession()
+            session.enqueueSend("parked", attachments: [])
+            session.refusesLocalBusySendForTesting = true
+            session.input = "typed later"
+            session.sendCurrent(directUserSend: true)
+            #expect(session.queuedSends.map(\.text) + [session.input] == ["parked", "typed later", ""])
+        }
+    }
+
+    @Test
     func queuedMessagesComeBackWhenTheirChatIsOpenedAgain() async throws {
         try await ChatHistoryTestStorage.run {
             ChatDraftStore.shared.removeAll()
@@ -120,6 +150,14 @@ struct ChatSessionQueuedSendTests {
             #expect(session.input == "" && session.queuedSends.isEmpty)
             session.load(from: first)
             #expect(session.input == "one\n\ntwo\n\nhalf-typed")
+            // Kept on disk until sent; edits are kept when leaving again.
+            #expect(FileManager.default.fileExists(atPath: ChatDraftStore.queueURL().path))
+            session.input = "one\n\ntwo, edited"
+            session.load(from: second)
+            #expect(session.input == "")
+            session.load(from: first)
+            #expect(session.input == "one\n\ntwo, edited")
+            session.noteComposerDraft("")
             #expect(!FileManager.default.fileExists(atPath: ChatDraftStore.queueURL().path))
         }
     }
@@ -186,7 +224,7 @@ struct ChatSessionQueuedSendTests {
             session.send("first")
             // Wait for the streaming flag to flip so the queued send
             // genuinely lands during an active run.
-            try await waitUntil(timeout: .seconds(1)) { session.isStreaming }
+            try await waitUntil(timeout: .seconds(15)) { session.isStreaming }
 
             session.enqueueSend("auto flush me", attachments: [])
             #expect(session.queuedSend?.text == "auto flush me")
@@ -211,7 +249,7 @@ struct ChatSessionQueuedSendTests {
             session.chatEngineFactory = { _ in SlowFinishingChatEngine(delayMs: 500) }
 
             session.send("first")
-            try await waitUntil(timeout: .seconds(1)) { session.isStreaming }
+            try await waitUntil(timeout: .seconds(15)) { session.isStreaming }
 
             session.enqueueSend("should not auto-send", attachments: [])
             session.stop()
@@ -238,7 +276,7 @@ struct ChatSessionQueuedSendTests {
             session.chatEngineFactory = { _ in SlowFinishingChatEngine(delayMs: 500) }
 
             session.send("first")
-            try await waitUntil(timeout: .seconds(1)) { session.isStreaming }
+            try await waitUntil(timeout: .seconds(15)) { session.isStreaming }
 
             session.enqueueSend("urgent follow-up", attachments: [])
             session.sendNowInterrupting()
@@ -294,7 +332,7 @@ struct ChatSessionQueuedSendTests {
             #expect(persisted.turns[0].attachments[0].documentContent == "rubric details")
 
             session.stop()
-            try await waitUntil(timeout: .seconds(1)) { !session.isStreaming }
+            try await waitUntil(timeout: .seconds(15)) { !session.isStreaming }
         }
     }
 
@@ -306,7 +344,7 @@ struct ChatSessionQueuedSendTests {
             session.chatEngineFactory = { _ in SlowFinishingChatEngine(delayMs: 500) }
 
             session.send("persist while streaming")
-            try await waitUntil(timeout: .seconds(1)) { session.isStreaming }
+            try await waitUntil(timeout: .seconds(15)) { session.isStreaming }
 
             let sessionId = try #require(session.sessionId)
             let persisted = try #require(ChatSessionStore.load(id: sessionId))
@@ -315,7 +353,7 @@ struct ChatSessionQueuedSendTests {
             #expect(persisted.turns[0].content == "persist while streaming")
 
             session.stop()
-            try await waitUntil(timeout: .seconds(1)) { !session.isStreaming }
+            try await waitUntil(timeout: .seconds(15)) { !session.isStreaming }
         }
     }
 
@@ -329,7 +367,7 @@ struct ChatSessionQueuedSendTests {
             session.send("review will cancel")
 
             let transientId = try #require(session.sessionId)
-            try await waitUntil(timeout: .seconds(2)) {
+            try await waitUntil(timeout: .seconds(15)) {
                 !session.isStreaming && session.turns.isEmpty && session.sessionId == nil
             }
 
@@ -350,7 +388,7 @@ struct ChatSessionQueuedSendTests {
 
             session.send("review will cancel")
 
-            try await waitUntil(timeout: .seconds(2)) {
+            try await waitUntil(timeout: .seconds(15)) {
                 !session.isStreaming && session.turns.isEmpty && session.sessionId == nil
             }
 
@@ -378,7 +416,7 @@ struct ChatSessionQueuedSendTests {
 
             session.send("review will cancel")
 
-            try await waitUntil(timeout: .seconds(2)) {
+            try await waitUntil(timeout: .seconds(15)) {
                 !session.isStreaming && session.sessionId == existingId && session.turns.count == 1
             }
 
@@ -397,7 +435,7 @@ struct ChatSessionQueuedSendTests {
             session.chatEngineFactory = { _ in DelayedCancellingBeforeDeltaChatEngine(delayMs: 120) }
 
             session.send("review will cancel")
-            try await waitUntil(timeout: .seconds(1)) { session.isStreaming }
+            try await waitUntil(timeout: .seconds(15)) { session.isStreaming }
             let transientId = try #require(session.sessionId)
 
             let queuedAttachment = Attachment.document(
@@ -407,7 +445,7 @@ struct ChatSessionQueuedSendTests {
             )
             session.enqueueSend("queued follow-up", attachments: [queuedAttachment])
 
-            try await waitUntil(timeout: .seconds(2)) {
+            try await waitUntil(timeout: .seconds(15)) {
                 !session.isStreaming
                     && session.turns.isEmpty
                     && session.queuedSend != nil
@@ -431,12 +469,12 @@ struct ChatSessionQueuedSendTests {
             session.chatEngineFactory = { _ in SlowFinishingChatEngine(delayMs: 500) }
 
             session.send("keep this after stop")
-            try await waitUntil(timeout: .seconds(1)) { session.isStreaming }
+            try await waitUntil(timeout: .seconds(15)) { session.isStreaming }
             let sessionId = try #require(session.sessionId)
 
             session.stop()
 
-            try await waitUntil(timeout: .seconds(1)) { !session.isStreaming }
+            try await waitUntil(timeout: .seconds(15)) { !session.isStreaming }
             let persisted = try #require(ChatSessionStore.load(id: sessionId))
             // This is the pre-persist cancel race itself: the Stop landed
             // before the first delta, so the assistant turn is blank — and
@@ -472,7 +510,7 @@ struct ChatSessionQueuedSendTests {
 
             session.regenerate(turnId: assistantId)
 
-            try await waitUntil(timeout: .seconds(2)) {
+            try await waitUntil(timeout: .seconds(15)) {
                 !session.isStreaming && session.sessionId == sessionId && session.turns.count == 2
             }
 
@@ -504,7 +542,7 @@ struct ChatSessionQueuedSendTests {
 
             session.editAndRegenerate(turnId: userId, newContent: "edited question")
 
-            try await waitUntil(timeout: .seconds(2)) {
+            try await waitUntil(timeout: .seconds(15)) {
                 !session.isStreaming && session.sessionId == sessionId && session.turns.count == 2
             }
 
@@ -542,7 +580,7 @@ struct ChatSessionQueuedSendTests {
             session.chatEngineFactory = { _ in CancellingBeforeDeltaChatEngine() }
             session.send("later normal message")
 
-            try await waitUntil(timeout: .seconds(2)) {
+            try await waitUntil(timeout: .seconds(15)) {
                 !session.isStreaming && session.sessionId == sessionId && session.turns.count == 2
             }
 

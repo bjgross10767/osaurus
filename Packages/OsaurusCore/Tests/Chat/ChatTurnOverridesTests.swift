@@ -217,7 +217,7 @@ struct ChatTurnOverridesTests {
         }
     }
 
-    @Test func abortedSendRestoresItsControlsWithoutReplacingANewerDraft() async throws {
+    @Test func abortedSendGoesBackAheadOfANewerDraftWithItsControls() async throws {
         try await ChatHistoryTestStorage.run {
             let session = ChatSession()
             var controls = ChatTurnGenerationControls.capture(activeModelOptions: [:])
@@ -233,7 +233,7 @@ struct ChatTurnOverridesTests {
             #expect(session.nextTurnOverrides.temperature == 1.2)
             session.input = "newer text"
             session.restoreAbortedSendDraft(text: "old text", attachments: [], controls: controls)
-            #expect(session.input == "newer text")
+            #expect(session.input == "old text\n\nnewer text")
         }
     }
 

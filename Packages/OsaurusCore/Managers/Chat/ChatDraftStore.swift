@@ -61,7 +61,10 @@ final class ChatDraftStore {
     private struct Queue {
         weak var session: ChatSession?
         let key: Key
-        let draft: Draft
+        var draft: Draft
+        /// The messages were put in `session`'s composer after its chat was
+        /// opened again. They stay here until they are sent or cleared.
+        var isRestored = false
     }
     private struct SavedQueue: Codable {
         let key: String
@@ -102,8 +105,8 @@ final class ChatDraftStore {
     /// Keeps `session`'s queued messages, on disk at once, until they are
     /// sent or cancelled.
     func noteQueue(of session: ChatSession) {
-        let index = queues.firstIndex { $0.session === session }
-        let sends = session.queuedSends
+        let index = queues.firstIndex { $0.session === session && !$0.isRestored }
+        let sends = [session.unsavedQueuedSend].compactMap { $0 } + session.queuedSends
         guard index != nil || !sends.isEmpty else { return }
         if let index { queues.remove(at: index) }
         if !sends.isEmpty {
@@ -119,16 +122,50 @@ final class ChatDraftStore {
     /// `session` will not send its queued messages: they wait for the chat
     /// to be opened again.
     func releaseQueue(of session: ChatSession) {
+        returnRestored(from: session)
         for index in queues.indices where queues[index].session === session { queues[index].session = nil }
     }
 
-    /// The messages nothing will send any more, for the composer.
-    func takeQueue(for key: Key) -> Draft? {
+    /// The messages nothing will send any more, for `session`'s composer.
+    func restoreQueue(for key: Key, in session: ChatSession) -> Draft? {
         let left = queues.filter { $0.key == key && $0.session == nil }.map(\.draft)
         guard !left.isEmpty else { return nil }
         queues.removeAll { $0.key == key && $0.session == nil }
+        let draft = Draft(text: left.map(\.text).joined(separator: "\n\n"), attachments: left.flatMap(\.attachments))
+        queues.append(Queue(session: session, key: key, draft: draft, isRestored: true))
+        return draft
+    }
+
+    /// Saves `session`'s composer as it is now, when it has restored messages.
+    @discardableResult
+    func noteRestored(in session: ChatSession) -> Bool {
+        guard let index = queues.firstIndex(where: { $0.session === session && $0.isRestored }) else { return false }
+        let draft = Draft(text: session.unsentComposerText, attachments: session.pendingAttachments)
+        guard !draft.isEmpty else {
+            forgetRestored(in: session)
+            return false
+        }
+        queues[index].draft = draft
         saveQueues()
-        return Draft(text: left.map(\.text).joined(separator: "\n\n"), attachments: left.flatMap(\.attachments))
+        return true
+    }
+
+    /// The restored messages were sent, queued again or cleared.
+    func forgetRestored(in session: ChatSession) {
+        guard queues.contains(where: { $0.session === session && $0.isRestored }) else { return }
+        queues.removeAll { $0.session === session && $0.isRestored }
+        saveQueues()
+    }
+
+    /// `session` leaves its chat with restored messages still unsent.
+    @discardableResult
+    func returnRestored(from session: ChatSession) -> Bool {
+        guard noteRestored(in: session),
+            let index = queues.firstIndex(where: { $0.session === session && $0.isRestored })
+        else { return false }
+        queues[index].session = nil
+        queues[index].isRestored = false
+        return true
     }
 
     /// The chat was deleted.
@@ -180,6 +217,7 @@ final class ChatDraftStore {
     /// text drafts. Called from `applicationWillTerminate`.
     func persistForQuit(openSessions: [ChatSession], to url: URL = ChatDraftStore.persistenceURL()) {
         for session in openSessions {
+            if noteRestored(in: session) { continue }
             let text = session.unsentComposerText
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             let existing = drafts[session.draftKey]?.attachments ?? []
