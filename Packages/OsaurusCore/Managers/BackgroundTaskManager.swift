@@ -245,8 +245,7 @@ public final class BackgroundTaskManager: ObservableObject {
         self.persistsRetainedTabs = persistsRetainedTabs
         self.retainedTabsDefaults = retainedTabsDefaults
         self.retainedTabsWriter = RetainedActivityTabWriter(
-            defaults: retainedTabsDefaults,
-            key: Self.retainedTabsDefaultsKey
+            defaults: retainedTabsDefaults, key: Self.retainedTabsDefaultsKey
         )
         self.powerManager = powerManager
         self.scheduler = scheduler ?? .shared
@@ -388,8 +387,8 @@ public final class BackgroundTaskManager: ObservableObject {
     ) -> UUID? {
         backgroundTasks.values.first { state in
             guard state.source == source,
-                state.externalSessionKey == externalSessionKey,
-                state.target == target
+                  state.externalSessionKey == externalSessionKey,
+                  state.target == target
             else { return false }
             switch state.status {
             case .waitingForInput, .completed:
@@ -833,18 +832,10 @@ public final class BackgroundTaskManager: ObservableObject {
     /// turn, with the sender's trust.
     @discardableResult
     func submitChannelReply(
-        _ backgroundId: UUID,
-        text: String,
-        author: ParticipantRef? = nil,
-        trustedChannelSender: Bool
+        _ backgroundId: UUID, text: String, author: ParticipantRef? = nil, trustedChannelSender: Bool
     ) -> Bool {
         submitReply(
-            backgroundId,
-            text: text,
-            author: author,
-            external: true,
-            trustedChannelSender: trustedChannelSender
-        )
+            backgroundId, text: text, author: author, external: true, trustedChannelSender: trustedChannelSender)
     }
 
     /// Runs `body` (which starts the turn's `Task`) under an external
@@ -865,11 +856,7 @@ public final class BackgroundTaskManager: ObservableObject {
     }
 
     private func submitReply(
-        _ backgroundId: UUID,
-        text: String,
-        author: ParticipantRef?,
-        external: Bool,
-        trustedChannelSender: Bool
+        _ backgroundId: UUID, text: String, author: ParticipantRef?, external: Bool, trustedChannelSender: Bool
     ) -> Bool {
         // Inbound shared-agent runs are the remote caller's conversation —
         // read-only on the host, never replyable from here.
@@ -1160,7 +1147,8 @@ public final class BackgroundTaskManager: ObservableObject {
     }
 
     public func dispatchChat(_ request: DispatchRequest, admittedTaskId: UUID? = nil) async -> DispatchHandle? {
-        do { try request.generationOverrides?.validate(forWorkspaceAgent: request.workspaceTarget != nil) } catch {
+        do { try request.generationOverrides?.validate(forWorkspaceAgent: request.workspaceTarget != nil) }
+        catch {
             print("[BackgroundTaskManager] Invalid generation controls: \(error.localizedDescription)")
             return nil
         }
@@ -1184,10 +1172,7 @@ public final class BackgroundTaskManager: ObservableObject {
                 let reason = (error as? WorkspaceAgentRunError)?.auditReason ?? "error"
                 Task {
                     await WorkspaceAuditLog.shared.recordOutboundRunRefused(
-                        ref: ref,
-                        agentName: name,
-                        source: request.source,
-                        reason: reason
+                        ref: ref, agentName: name, source: request.source, reason: reason
                     )
                 }
                 print("[BackgroundTaskManager] Refusing workspace dispatch to \(ref.key): \(message)")
@@ -1455,11 +1440,10 @@ public final class BackgroundTaskManager: ObservableObject {
                                                         ) {
                                                             context.chatSession.nextSendAuthor = request.author
                                                             if let startFailure = await context.start(
-                                                                prompt: request.prompt,
-                                                                taskIntent: request.taskIntent,
+                                                                prompt: request.prompt, taskIntent: request.taskIntent,
                                                                 generationOverrides: request.generationOverrides,
-                                                                attachments: request.attachments
-                                                            ) {
+                                                                attachments: request.attachments)
+                                                            {
                                                                 // A rejected start never flips isStreaming. Complete this
                                                                 // registered task explicitly rather than waiting forever
                                                                 // for the ordinary streaming-observed terminal path.
@@ -1485,12 +1469,7 @@ public final class BackgroundTaskManager: ObservableObject {
         guard state.status.isActive else {
             if admittedTaskId == nil {
                 scheduler.store.transition(
-                    taskId,
-                    to: .cancelled,
-                    kind: .cancelled,
-                    actor: .system("background"),
-                    reason: "stopped"
-                )
+                    taskId, to: .cancelled, kind: .cancelled, actor: .system("background"), reason: "stopped")
             }
             return DispatchHandle(id: context.id, request: request)
         }
@@ -1585,8 +1564,7 @@ public final class BackgroundTaskManager: ObservableObject {
         // Window ownership remains after a terminal task is dehydrated. Never
         // create a second mutable copy merely because that task is no longer
         // active. Also consult director/shared owners and retained headless runs.
-        let live =
-            ChatWindowManager.shared.session(forSessionId: metadata.id)
+        let live = ChatWindowManager.shared.session(forSessionId: metadata.id)
             ?? LiveChatSessionRegistry.shared.liveSession(for: metadata.id)
             ?? backgroundTasks[metadata.id]?.chatSession
         if let live {
@@ -1626,8 +1604,7 @@ public final class BackgroundTaskManager: ObservableObject {
             data.turns.last?.role == .user || bringsUserTurn
                 || (hostContinuation && (bringsHostText || data.turns.last?.role == .tool))
         else { return nil }
-        let live =
-            ChatWindowManager.shared.session(forSessionId: id)
+        let live = ChatWindowManager.shared.session(forSessionId: id)
             ?? LiveChatSessionRegistry.shared.liveSession(for: id)
             ?? backgroundTasks[id]?.chatSession
         if let live {
@@ -1671,19 +1648,14 @@ public final class BackgroundTaskManager: ObservableObject {
     /// `pausedBy` is a clock whose paused time (the task waiting on a person)
     /// the timeout does not count.
     func awaitCompletionWithToolFailure(
-        _ id: UUID,
-        timeoutSeconds: UInt64 = 1800,
-        pausedBy pauses: DeadlineClock? = nil
+        _ id: UUID, timeoutSeconds: UInt64 = 1800, pausedBy pauses: DeadlineClock? = nil
     ) async -> CompletionWithToolFailure {
         if let state = backgroundTasks[id], !state.status.isActive {
             return completionSnapshot(for: id, result: resultFromState(state))
         }
         guard backgroundTasks[id] != nil else {
             return CompletionWithToolFailure(
-                result: .failed("Background task not found"),
-                terminalToolFailure: nil,
-                terminalCause: nil
-            )
+                result: .failed("Background task not found"), terminalToolFailure: nil, terminalCause: nil)
         }
 
         // Start a watchdog that will resume the continuation with a timeout error
@@ -1698,14 +1670,9 @@ public final class BackgroundTaskManager: ObservableObject {
                 guard let pauses, !pauses.hasElapsed(budget, since: started) else { break }
                 wait = max(1, pauses.remaining(budget, since: started))
             }
-            completionContinuations.removeValue(forKey: id)?.resume(
-                returning:
-                    CompletionWithToolFailure(
-                        result: .failed(Self.completionTimeoutMessage),
-                        terminalToolFailure: nil,
-                        terminalCause: nil
-                    )
-            )
+            completionContinuations.removeValue(forKey: id)?.resume(returning:
+                CompletionWithToolFailure(
+                    result: .failed(Self.completionTimeoutMessage), terminalToolFailure: nil, terminalCause: nil))
         }
 
         let result = await withCheckedContinuation { continuation in
@@ -1780,9 +1747,7 @@ public final class BackgroundTaskManager: ObservableObject {
         let id = schedulerTaskId(state.id)
         let queueId = scheduler.store.task(id: id)?.queueId ?? TaskQueue.defaultID
         let queueLimit = TaskScheduler.Limit(
-            key: TaskScheduler.Limit.queue(queueId),
-            capacity: scheduler.store.policy(for: queueId).maxConcurrent
-        )
+            key: TaskScheduler.Limit.queue(queueId), capacity: scheduler.store.policy(for: queueId).maxConcurrent)
         scheduler.occupy(id, queueId: queueId, limits: [queueLimit] + limits(for: state))
     }
 
@@ -1790,9 +1755,7 @@ public final class BackgroundTaskManager: ObservableObject {
     /// the user gives them back (it is never demoted to the queue), and a
     /// finished run frees them.
     private func schedulingStatusChanged(
-        _ state: BackgroundTaskState,
-        from old: BackgroundTaskStatus,
-        to new: BackgroundTaskStatus
+        _ state: BackgroundTaskState, from old: BackgroundTaskStatus, to new: BackgroundTaskStatus
     ) {
         let id = schedulerTaskId(state.id)
         let store = scheduler.store
@@ -1815,12 +1778,8 @@ public final class BackgroundTaskManager: ObservableObject {
         case .waitingForInput:
             scheduler.suspend(id)
             store.transition(
-                id,
-                to: .waitingUser,
-                kind: .waitingUser,
-                actor: .system("background"),
-                data: Self.waitingData(taskId: id, sessionId: state.chatSession?.sessionId ?? state.id)
-            )
+                id, to: .waitingUser, kind: .waitingUser, actor: .system("background"),
+                data: Self.waitingData(taskId: id, sessionId: state.chatSession?.sessionId ?? state.id))
         case .queued:
             break
         case .completed, .failed, .cancelled:
@@ -1841,20 +1800,14 @@ public final class BackgroundTaskManager: ObservableObject {
             let tokensOut = state.tokensOut
             let cost = state.costUSD
             store.transition(
-                id,
-                to: finalState,
-                kind: finalState == .cancelled ? .cancelled : .finished,
-                actor: .system("background"),
-                reason: finalState == .failed ? summary : nil
+                id, to: finalState, kind: finalState == .cancelled ? .cancelled : .finished,
+                actor: .system("background"), reason: finalState == .failed ? summary : nil
             ) { task in
                 task.lastError = finalState == .failed ? summary : nil
                 task.result = TaskResult(
-                    summary: summary,
-                    producedIds: [task.sessionId?.uuidString].compactMap { $0 },
-                    tokensIn: tokensIn > 0 ? tokensIn : nil,
-                    tokensOut: tokensOut > 0 ? tokensOut : nil,
-                    costUSD: cost > 0 ? cost : nil
-                )
+                    summary: summary, producedIds: [task.sessionId?.uuidString].compactMap { $0 },
+                    tokensIn: tokensIn > 0 ? tokensIn : nil, tokensOut: tokensOut > 0 ? tokensOut : nil,
+                    costUSD: cost > 0 ? cost : nil)
             }
         }
     }
@@ -1896,9 +1849,7 @@ public final class BackgroundTaskManager: ObservableObject {
     /// runs `startWork` inline); false when it waits (the scheduler starts
     /// it later) or was refused (the run is marked failed).
     private func admit(
-        _ state: BackgroundTaskState,
-        queueId: UUID?,
-        claim: ResourceClaim?,
+        _ state: BackgroundTaskState, queueId: UUID?, claim: ResourceClaim?,
         startWork: @escaping @MainActor () async -> Void
     ) -> Bool {
         let queue = scheduler.store.resolvedQueue(queueId)
@@ -1921,8 +1872,7 @@ public final class BackgroundTaskManager: ObservableObject {
                     guard let self, let state else { return }
                     self.refuse(state, reason: reason)
                 }
-            )
-        )
+            ))
         switch admission {
         case .started:
             state.status = .running
@@ -1978,27 +1928,17 @@ public final class BackgroundTaskManager: ObservableObject {
                     agentId: request.workspaceTarget == nil ? state.agentId : nil,
                     targetKey: request.workspaceTarget?.key,
                     source: request.source,
-                    externalSessionKey: request.externalSessionKey
-                )
-            ),
+                    externalSessionKey: request.externalSessionKey)),
             orderingKey: request.externalSessionKey,
-            claim: claim
-        )
+            claim: claim)
         task.sessionId = state.id
         task.originSessionId = OsaurusTask.originSessionId(
-            parent: parent,
-            interactive: ChatExecutionContext.interactiveSessionId
-        )
+            parent: parent, interactive: ChatExecutionContext.interactiveSessionId)
         task.transition(to: .queued)
         scheduler.store.record(
             task,
             event: TaskEvent(
-                taskId: state.id,
-                kind: .enqueued,
-                actor: createdBy,
-                data: ["source": request.source.rawValue]
-            )
-        )
+                taskId: state.id, kind: .enqueued, actor: createdBy, data: ["source": request.source.rawValue]))
         if let parent {
             scheduler.store.journal(parent.id, .childSpawned, actor: createdBy, data: ["task_id": state.id.uuidString])
         }
@@ -2223,9 +2163,7 @@ public final class BackgroundTaskManager: ObservableObject {
     /// Who a task is waiting on, for its `waiting_user` event: the newest
     /// blocking request on it, who asked, and what it is about. Names only.
     static func waitingData(
-        taskId: UUID,
-        sessionId: UUID,
-        center: AttentionCenter = .shared
+        taskId: UUID, sessionId: UUID, center: AttentionCenter = .shared
     ) -> [String: String] {
         guard
             let item = center.pending.last(where: {
@@ -2327,12 +2265,8 @@ public final class BackgroundTaskManager: ObservableObject {
             }
             Task {
                 await WorkspaceAuditLog.shared.recordOutboundRunFinished(
-                    ref: ref,
-                    agentName: name,
-                    runKey: runKey,
-                    source: source,
-                    success: success,
-                    summary: summary
+                    ref: ref, agentName: name, runKey: runKey, source: source,
+                    success: success, summary: summary
                 )
             }
         }
