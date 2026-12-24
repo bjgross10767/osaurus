@@ -19,6 +19,8 @@ public enum HarnessError: LocalizedError, Sendable, Equatable {
     case exited(runtime: String, code: Int32, stderrTail: String)
     /// The harness rejected the message outright (Pi `success: false`).
     case rejected(runtime: String, detail: String)
+    /// The harness went idle without taking the message.
+    case messageNotTaken(runtime: String)
     /// The caller is a path that cannot drive an external harness in v1
     /// (HTTP agent runs, delegation, Computer Use).
     case unsupportedPath(agentName: String)
@@ -55,6 +57,8 @@ public enum HarnessError: LocalizedError, Sendable, Equatable {
             return String(format: L("%@ hit a rate limit: %@"), runtime, detail)
         case .turnFailed(let runtime, let detail):
             return String(format: L("%@ couldn't complete the turn: %@"), runtime, detail)
+        case .messageNotTaken(let runtime):
+            return String(format: L("%@ finished without answering this message."), runtime)
         case .exited(let runtime, let code, let tail):
             if tail.isEmpty {
                 return String(format: L("%@ exited with code %d."), runtime, Int(code))

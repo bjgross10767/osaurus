@@ -127,6 +127,11 @@ final class ChatRelayService: ObservableObject {
             started = false
             stateChanged()
         }
+
+        /// Whether the message is still open for its receiver's reply.
+        func isAwaitingReplyForTesting(_ id: UUID) -> Bool {
+            engine.state.pendingReplies.contains { $0.id == id }
+        }
     #endif
 
     // MARK: - API for the chat tools
@@ -181,6 +186,7 @@ final class ChatRelayService: ObservableObject {
     /// delay ends and its queue is offered now, in order.
     func deliverWaitingMessages(to chatId: UUID) {
         start()
+        HostTurnDelivery.clearRest(chatId)
         engine.deliverWaiting(to: chatId)
         Self.log.info("offered waiting messages to \(chatId, privacy: .public) at the owner's request")
     }
@@ -278,10 +284,19 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
         liveSession(chatId)?.agentId ?? storedSummary(chatId)?.agentId
     }
 
+    /// The turn id each chat was last offered, reused when the same text is
+    /// offered again.
+    private var offered: [UUID: (text: String, turnId: UUID)] = [:]
+
     func wake(chatId: UUID, text: String, done: @escaping @MainActor (HostTurnOutcome) -> Void) {
         // Results kept there came first (an earlier version put messages there).
         guard !HostContinuationInbox.shared.hasEntries(for: chatId) else { return done(.busy) }
-        HostTurnDelivery.offer(text, turnId: UUID(), to: chatId, done: done)
+        let turnId = offered[chatId].flatMap { $0.text == text ? $0.turnId : nil } ?? UUID()
+        offered[chatId] = (text, turnId)
+        HostTurnDelivery.offer(text, turnId: turnId, to: chatId) { [weak self] outcome in
+            if outcome != .busy { self?.offered[chatId] = nil }
+            done(outcome)
+        }
     }
 
     func findSaved(

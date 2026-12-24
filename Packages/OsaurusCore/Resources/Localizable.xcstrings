@@ -29083,6 +29083,40 @@
     "Continue to pick up where it stopped, or raise Max Tokens for longer replies." : {
 
     },
+    "Continued after a background task" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Nach einer Hintergrundaufgabe fortgesetzt"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "백그라운드 작업 후 이어서 진행함"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Продолжено после фоновой задачи"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "后台任务结束后继续"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "背景工作結束後繼續"
+          }
+        }
+      }
+    },
     "Continuous Batching is off" : {
 
     },
@@ -36648,6 +36682,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 在 %@ 上完成了一次執行"
+          }
+        }
+      }
+    },
+    "%@ finished without answering this message." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ wurde beendet, ohne auf diese Nachricht zu antworten."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@이(가) 이 메시지에 답하지 않고 종료되었습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@: работа завершена без ответа на это сообщение."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 已结束，但没有回复这条消息。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 已結束，但沒有回覆這則訊息。"
           }
         }
       }

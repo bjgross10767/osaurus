@@ -692,6 +692,19 @@ final class ChatSession: ObservableObject {
         nextReplyId = nil
         if let sessionId { ChatEventWatcher.shared.replyBegan(in: sessionId) }
     }
+    /// The host turn this run sent to a harness that hasn't taken it yet.
+    /// It is shown but not saved, so its sender still counts it as waiting.
+    private var untakenHostTurn: UUID?
+    private var hostTurnWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Where the current run's message was written.
+    var hostTurnSession: HarnessSession?
+    /// A stopped run's host turn, until the harness settles and it is known
+    /// whether it took the turn.
+    private var stoppedHostTurn: UUID?
+    /// The last host turn a harness never took.
+    private(set) var returnedHostTurn: UUID?
+    /// The harness reply under way shows text, thinking or a tool.
+    var harnessReplyHasOutput = false
     /// When the last run ended, so a queued message left behind by a stopped
     /// or failed run is not sent the moment it ends (`takeHostTurn`).
     private var lastRunEndedAt: Date?
@@ -4444,6 +4457,15 @@ final class ChatSession: ObservableObject {
         syncStream?.commitIfSuperseded()
         var data = toSessionData()
         if let streaming = syncStream?.streamingTurnId { data.turns.removeAll { $0.id == streaming } }
+        if let index = data.turns.firstIndex(where: { $0.id == untakenHostTurn }) {
+            data.turns.remove(at: index)
+            // And the empty reply begun under it.
+            if let reply = data.turns.last, index == data.turns.count - 1, reply.role == .assistant,
+                !harnessReplyHasOutput
+            {
+                data.turns.removeLast()
+            }
+        }
         // Persist off the main actor: serializing a long conversation and
         // running the DB transaction synchronously here (this runs on the main
         // actor, and `completeRunCleanup`/`stop` call it during run teardown)
@@ -5523,6 +5545,8 @@ final class ChatSession: ObservableObject {
         if hadLiveRun { lastRunEndedAt = Date() }
         // The reply's last words, before the cleanup below merges its turns.
         if hadLiveRun, let sessionId { ChatEventWatcher.shared.sample(sessionId) }
+        // Before anyone hears that the run ended.
+        returnUntakenHostTurn()
         currentTask = nil
         if waitingForFolder { waitingForFolder = false }
         isStreaming = false
@@ -5554,12 +5578,7 @@ final class ChatSession: ObservableObject {
         if hadLiveRun || (stopRequested && currentReplyId != nil) { reportReplyEnd() }
         // Chat messages this turn received and left unanswered are
         // acknowledged to their senders; notes waiting for it are written.
-        if hadLiveRun, let sid = sessionId {
-            let ended = turns
-            ChatRelayService.shared.turnEnded(chatId: sid) { text in
-                ended.contains { $0.role == .user && $0.content.contains(text) }
-            }
-        }
+        if hadLiveRun, let sid = sessionId { noteRelayTurnEnded(sid) }
         OnboardingFirstRun.shared.runEnded(in: self)
         if let sid = sessionId, let sessionState {
             // A new chat gets its id in `save()`; the next turn's
@@ -8032,7 +8051,7 @@ final class ChatSession: ObservableObject {
     /// in which `send` would return without a turn answers `refused`. The
     /// person's queued message, one-turn settings and draft are left alone.
     func takeHostTurn(_ text: String, turnId: UUID, now: Date = Date()) -> HostTurnAnswer {
-        if turns.contains(where: { $0.id == turnId }) { return .taken }
+        if turns.contains(where: { $0.id == turnId }) { return untakenHostTurn == turnId ? .settling : .taken }
         guard isFreeForHostTurn else { return .refused }
         if queuedSend != nil {
             // The person's message goes first; the host turn follows its run.
@@ -8043,7 +8062,7 @@ final class ChatSession: ObservableObject {
         }
         send(text, taskIntent: .hostContinuation, turnOverrides: ChatTurnOverrides(), hostTurnId: turnId)
         guard turns.contains(where: { $0.id == turnId }) else { return .refused }
-        return preSendHandshakeTask == nil ? .taken : .settling
+        return preSendHandshakeTask == nil && untakenHostTurn == nil ? .taken : .settling
     }
 
     /// Puts the ticket's turn into the chat: host text as `takeHostTurn`
@@ -8119,10 +8138,74 @@ final class ChatSession: ObservableObject {
         return taken
     }
 
-    /// Whether the turn stayed once the pre-send handshake ended.
+    /// Whether the turn stayed once the pre-send handshake ended and, on a
+    /// harness, once the harness took it or the run ended without that.
     func hostTurnSettled(_ turnId: UUID) async -> Bool {
         await preSendHandshakeTask?.value
+        if untakenHostTurn == turnId {
+            await withCheckedContinuation { hostTurnWaiters.append($0) }
+        }
         return turns.contains { $0.id == turnId }
+    }
+
+    /// The harness has the host turn: it is part of the chat from here on.
+    func noteHostTurnTaken() {
+        if let sessionId { HostTurnDelivery.clearRest(sessionId) }
+        guard untakenHostTurn != nil, stoppedHostTurn == nil else { return }
+        endHostTurnWait()
+        isDirty = true
+        save()
+    }
+
+    /// The run ended and the harness never took its host turn. The turn goes
+    /// back to its sender, which still holds the text and offers it again.
+    /// Output of the harness's own turn before it stays.
+    private func returnUntakenHostTurn() {
+        guard let turnId = untakenHostTurn, stoppedHostTurn == nil else { return }
+        let hadOutput = harnessReplyHasOutput
+        guard stopRequested, let session = hostTurnSession else {
+            removeUntakenHostTurn(turnId, hadOutput: hadOutput)
+            appendedUserTurnForCurrentRun = false
+            return
+        }
+        stoppedHostTurn = turnId
+        Task {
+            let taken = await session.messageWasTaken()
+            stoppedHostTurn = nil
+            guard taken else {
+                removeUntakenHostTurn(turnId, hadOutput: hadOutput)
+                rebuildVisibleBlocks()
+                save()
+                return
+            }
+            noteHostTurnTaken()
+            if activeRunId == nil, let sessionId { noteRelayTurnEnded(sessionId) }
+        }
+    }
+
+    private func removeUntakenHostTurn(_ turnId: UUID, hadOutput: Bool) {
+        if let index = turns.firstIndex(where: { $0.id == turnId }) {
+            let next = turns[(index + 1)...].firstIndex { $0.role == .user } ?? turns.endIndex
+            turns.removeSubrange(index ..< (hadOutput ? index + 1 : next))
+            isDirty = true
+        }
+        returnedHostTurn = turnId
+        endHostTurnWait()
+    }
+
+    /// Only messages the harness really has are acknowledged.
+    private func noteRelayTurnEnded(_ chatId: UUID) {
+        let ended = turns.filter { $0.role == .user && $0.id != untakenHostTurn }
+        ChatRelayService.shared.turnEnded(chatId: chatId) { text in
+            ended.contains { $0.content.contains(text) }
+        }
+    }
+
+    private func endHostTurnWait() {
+        untakenHostTurn = nil
+        let waiting = hostTurnWaiters
+        hostTurnWaiters = []
+        for waiter in waiting { waiter.resume() }
     }
 
     /// Whether a run, or the handshake before one, is under way.
@@ -8149,6 +8232,24 @@ final class ChatSession: ObservableObject {
             && (awaitingClarify == nil || clarifyDismissed)
     }
 
+    /// Runs a turn the chat's harness started itself (`HarnessOwnTurns`) as a
+    /// reply with no message before it. False when the chat isn't free.
+    func takeOwnTurn(_ ownTurn: HarnessOwnTurn) -> Bool {
+        guard isFreeForHostTurn, !turns.isEmpty else { return false }
+        clearFollowUpSuggestions()
+        dispatchSend(
+            trimmed: "",
+            taskIntent: .hostContinuation,
+            attachments: [],
+            hasContent: false,
+            generationControls: turns.last { $0.role == .user }?.generationControls
+                ?? captureGenerationControls(overrides: ChatTurnOverrides()),
+            storedTurnOptions: nil,
+            ownTurn: ownTurn
+        )
+        return activeRunId != nil
+    }
+
     /// Continuation of `send(_:attachments:)` after the pre-send warm-up
     /// handshake. Re-checks the run/busy guards because the handshake
     /// yielded the MainActor.
@@ -8166,7 +8267,8 @@ final class ChatSession: ObservableObject {
         author: ParticipantRef? = nil,
         generationControls: ChatTurnGenerationControls,
         storedTurnOptions: [String: ModelOptionValue]?,
-        hostTurnId: UUID? = nil
+        hostTurnId: UUID? = nil,
+        ownTurn: HarnessOwnTurn? = nil
     ) {
         // The pre-send task already checks this after its await. Keep the same
         // guard at the dispatch boundary so future refactors cannot restore
@@ -8208,6 +8310,10 @@ final class ChatSession: ObservableObject {
         transientSessionIdForCurrentRun = nil
         appendedUserTurnForCurrentRun = false
         hostTurnForCurrentRun = hostTurnId
+        // Host text only: a person's message stays and shows the failure.
+        if let hostTurnId, taskIntent == .hostContinuation, harnessSelection != nil { untakenHostTurn = hostTurnId }
+        hostTurnSession = nil
+        harnessReplyHasOutput = false
         suppressQueuedSendFlushForCurrentRun = false
         pendingWorkingFolderContinuation = false
 
@@ -8443,7 +8549,7 @@ final class ChatSession: ObservableObject {
 
                 // A harness agent's turn runs in its own process with its own
                 // history; none of the built-in loop below applies.
-                if let turnHarness {
+                if turnHarness != nil || ownTurn != nil {
                     await self.runHarnessTurn(
                         turnHarness,
                         prompt: imageInput.prompt,
@@ -8451,7 +8557,8 @@ final class ChatSession: ObservableObject {
                         agentId: turnAgentId,
                         folderRoot: self.folderState.rootPath,
                         into: assistantTurn,
-                        runId: runId
+                        runId: runId,
+                        ownTurn: ownTurn
                     )
                     return
                 }

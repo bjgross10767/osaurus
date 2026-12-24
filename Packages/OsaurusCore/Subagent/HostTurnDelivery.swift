@@ -50,6 +50,9 @@ final class HostTurnTicket {
         if let taken { return taken }
         return await withCheckedContinuation { waiters.append($0) }
     }
+
+    /// The run shows this turn of the chat's harness instead of sending text.
+    var ownTurn: HarnessOwnTurn?
 }
 
 /// What came of offering a host turn to a chat.
@@ -76,6 +79,12 @@ enum HostTurnDelivery {
     /// it would be started over and over.
     private static var resting: [UUID: Date] = [:]
     private static let restAfterRefusal: TimeInterval = 20
+    /// The rest doubles with every refusal in a row, up to this: a runtime
+    /// that can't start is tried again, but never in a loop.
+    private static let maxRest: TimeInterval = 600
+    private static var refusals: [UUID: Int] = [:]
+    /// Open chats rest only after their harness didn't take a turn.
+    private static var openResting: Set<UUID> = []
 
     /// The chat's session in a window or held by another live surface.
     static func openSession(_ id: UUID) -> ChatSession? {
@@ -103,6 +112,7 @@ enum HostTurnDelivery {
         done: @escaping @MainActor (HostTurnOutcome) -> Void
     ) {
         guard !offering.contains(sessionId), let turnId = ticket.turnId else { return done(.busy) }
+        if openResting.contains(sessionId), isResting(sessionId) { return done(.busy) }
         if let live = openSession(sessionId) ?? askingSession(sessionId, for: ticket) {
             switch live.take(ticket, text: text) {
             case .taken: return done(.accepted)
@@ -113,6 +123,10 @@ enum HostTurnDelivery {
             Task { @MainActor in
                 let taken = await live.settled(ticket)
                 offering.remove(sessionId)
+                if !taken, live.returnedHostTurn == turnId {
+                    openResting.insert(sessionId)
+                    _ = answer(false, from: sessionId)
+                }
                 done(taken ? .accepted : .busy)
             }
             return
@@ -182,9 +196,15 @@ enum HostTurnDelivery {
     /// Continues a closed chat: as a hosted run when other devices see it,
     /// else as any local chat. `text` empty and `turnId` nil continues from
     /// a tool row. The run uses the chat's own agent as stored now.
-    static func continueStored(_ session: ChatSessionData, text: String, turnId: UUID?) async -> HostTurnOutcome {
+    static func continueStored(
+        _ session: ChatSessionData,
+        text: String,
+        turnId: UUID?,
+        ownTurn: HarnessOwnTurn? = nil
+    ) async -> HostTurnOutcome {
         guard !isResting(session.id) else { return .busy }
         let ticket = HostTurnTicket(turnId: turnId)
+        ticket.ownTurn = ownTurn
         switch await SyncHostRunner.shared.continueWithHostText(text, sessionId: session.id, hostTurn: ticket) {
         case .started: return answer(await ticket.wasTaken(), from: session.id)
         case .busy: return .busy
@@ -231,9 +251,42 @@ enum HostTurnDelivery {
         return answer(taken, from: session.id)
     }
 
+    /// Shows a turn the chat's harness started itself as a reply in the
+    /// chat, open or closed.
+    static func offer(_ ownTurn: HarnessOwnTurn) async -> HostTurnOutcome {
+        let sessionId = ownTurn.chatId
+        guard !offering.contains(sessionId) else { return .busy }
+        if let live = openSession(sessionId) { return live.takeOwnTurn(ownTurn) ? .accepted : .busy }
+        guard BackgroundTaskManager.shared.backgroundTasks[sessionId]?.status.isActive != true,
+            !RemoteSessionContinuation.isPhoneReplying(sessionId), !isResting(sessionId)
+        else { return .busy }
+        offering.insert(sessionId)
+        defer { offering.remove(sessionId) }
+        switch await stored(sessionId) {
+        case .unreadable: return .busy
+        case .missing: return .gone
+        case .found(let session):
+            guard openSession(sessionId) == nil else { return .busy }
+            return await continueStored(session, text: "", turnId: nil, ownTurn: ownTurn)
+        }
+    }
+
     private static func answer(_ taken: Bool, from sessionId: UUID) -> HostTurnOutcome {
-        resting[sessionId] = taken ? nil : Date().addingTimeInterval(restAfterRefusal)
+        if taken {
+            clearRest(sessionId)
+        } else {
+            let count = min(refusals[sessionId, default: 0], 10)
+            refusals[sessionId] = count + 1
+            resting[sessionId] = Date().addingTimeInterval(min(restAfterRefusal * pow(2, Double(count)), maxRest))
+        }
         return taken ? .accepted : .busy
+    }
+
+    /// The chat takes turns again, or the owner asked to try now.
+    static func clearRest(_ sessionId: UUID) {
+        resting[sessionId] = nil
+        refusals[sessionId] = nil
+        openResting.remove(sessionId)
     }
 
     private static func isResting(_ sessionId: UUID) -> Bool {
@@ -285,6 +338,7 @@ enum HostTurnDelivery {
             await Task.detached { @MainActor in ChatMessageQueue.shared.retry() }.value
             HostContinuationInbox.shared.retry()
             ChatRelayService.shared.retry()
+            HarnessOwnTurns.retry()
         }
     }
 }

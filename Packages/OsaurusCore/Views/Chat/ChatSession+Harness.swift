@@ -30,23 +30,29 @@ extension ChatSession {
         return content.hasSuffix("\n") ? "\n" : "\n\n"
     }
 
-    /// Run one turn on the agent's harness, streaming into `turn`.
+    /// Run one turn on the agent's harness, streaming into `turn`. With
+    /// `ownTurn` nothing is sent: the harness started that turn itself, and
+    /// only its output is shown.
     func runHarnessTurn(
-        _ selection: HarnessSelection,
+        _ selection: HarnessSelection?,
         prompt: String,
         attachments: [Attachment],
         agentId: UUID,
         folderRoot: URL?,
         into turn: ChatTurn,
-        runId: UUID
+        runId: UUID,
+        ownTurn: HarnessOwnTurn? = nil
     ) async {
-        guard case .resolved(let runtime) = selection else {
+        var runtime: HarnessRuntime?
+        if case .resolved(let resolved)? = selection { runtime = resolved }
+        guard runtime != nil || ownTurn != nil else {
             failHarnessTurn(HarnessError.runtimeMissing, on: turn)
             return
         }
         guard let chatId = sessionId else {
             failHarnessTurn(
-                HarnessError.launchFailed(runtime: runtime.displayName, detail: L("This chat has no id yet.")),
+                HarnessError.launchFailed(
+                    runtime: runtime?.displayName ?? L("The harness"), detail: L("This chat has no id yet.")),
                 on: turn
             )
             return
@@ -60,7 +66,8 @@ extension ChatSession {
             reviewsElsewhere: ChatExecutionContext.reviewsElsewhere
                 || ChatExecutionContext.hasInteractiveToolReviewer
         ) {
-            HarnessBridgeCall.beginAttendedTurn(chatId: chatId, runId: runId)
+            // Nobody asked for a turn the harness started itself.
+            if ownTurn == nil { HarnessBridgeCall.beginAttendedTurn(chatId: chatId, runId: runId) }
         }
         defer { HarnessBridgeCall.endAttendedTurn(chatId: chatId, runId: runId) }
 
@@ -80,6 +87,7 @@ extension ChatSession {
         func noteOutput(_ text: String) {
             let now = Date()
             if firstOutputAt == nil { firstOutputAt = now }
+            harnessReplyHasOutput = true
             rollingRate.observe(tokens: ContextBudgetManager.estimateTokens(for: text), at: now)
             refreshLiveRate(rolling: &rollingRate, lastRefreshAt: &lastRateRefreshAt, now: now, turn: turn)
             turn.lastOutputAt = now
@@ -97,28 +105,46 @@ extension ChatSession {
         }
 
         do {
-            let context = try await HarnessTurnDriver.launchContext(
-                runtime: runtime,
-                chatId: chatId,
-                agentId: agentId,
-                folderRoot: folderRoot
-            )
-            guard isRunActive(runId) else { return }
-
-            let session = await HarnessSessionManager.shared.session(for: chatId)
-            let previousFolder = await session.launchedWorkingDirectory
-            let message = HarnessTurnDriver.userMessage(text: prompt, attachments: attachments)
-            let stream = try await session.send(message, context: context)
-
-            let newFolder = context.workingDirectory.standardizedFileURL.path
-            if let previousFolder, previousFolder != newFolder {
-                appendNotice(
-                    String(
-                        format: L("Working folder changed to %@. Restarted %@."),
-                        context.isUserFolder ? newFolder : L("this chat's scratch folder"),
-                        runtime.displayName
-                    )
+            let session: HarnessSession
+            let stream: AsyncThrowingStream<HarnessEvent, Error>
+            if let ownTurn {
+                // Nil when a message sent meanwhile was taken into it.
+                guard let claimed = await ownTurn.session.claim(ownTurn.id) else { return }
+                session = ownTurn.session
+                stream = claimed
+                ConversationEventLog.shared.record(
+                    sessionId: chatId,
+                    text: L("Continued after a background task"),
+                    icon: "arrow.turn.down.right",
+                    at: turn.createdAt.addingTimeInterval(-0.001)
                 )
+            } else if let runtime {
+                let context = try await HarnessTurnDriver.launchContext(
+                    runtime: runtime,
+                    chatId: chatId,
+                    agentId: agentId,
+                    folderRoot: folderRoot
+                )
+                guard isRunActive(runId) else { return }
+
+                session = await HarnessSessionManager.shared.session(for: chatId)
+                let previousFolder = await session.launchedWorkingDirectory
+                let message = HarnessTurnDriver.userMessage(text: prompt, attachments: attachments)
+                stream = try await session.send(message, context: context)
+                if isRunActive(runId) { hostTurnSession = session }
+
+                let newFolder = context.workingDirectory.standardizedFileURL.path
+                if let previousFolder, previousFolder != newFolder {
+                    appendNotice(
+                        String(
+                            format: L("Working folder changed to %@. Restarted %@."),
+                            context.isUserFolder ? newFolder : L("this chat's scratch folder"),
+                            runtime.displayName
+                        )
+                    )
+                }
+            } else {
+                return
             }
 
             for try await event in stream {
@@ -135,6 +161,7 @@ extension ChatSession {
                     processor.receiveReasoning(text)
                 case .toolStarted(let callId, let name):
                     textFollowsTool = true
+                    harnessReplyHasOutput = true
                     await processor.finalize()
                     turn.noteRemoteToolStarted(callId: callId ?? name, name: name)
                     rebuildVisibleBlocks()
@@ -167,7 +194,9 @@ extension ChatSession {
                     // Live in memory while the turn runs; written once below.
                     sawContextUsage = true
                     HarnessContextUsageStore.shared.update(chatId: chatId, reading: usage, persist: false)
-                case .turnCompleted, .turnFailed:
+                case .messageTaken:
+                    noteHostTurnTaken()
+                case .turnCompleted, .turnFailed, .ownTurnEnded:
                     // The session ends the stream for these.
                     break
                 }
@@ -208,7 +237,7 @@ extension ChatSession {
                         trigger: WorkflowDraftTrigger.proposed(for: proposal.draftID))))
         }
 
-        if let firstOutputAt {
+        if let firstOutputAt, ownTurn == nil {
             turn.timeToFirstToken = max(0, firstOutputAt.timeIntervalSince(streamStart))
         }
         turn.generationTokensPerSecond = rollingRate.finalRate(authoritativeTokensPerSecond: authoritativeRate)

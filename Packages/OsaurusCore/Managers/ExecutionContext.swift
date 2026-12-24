@@ -328,6 +328,8 @@ public final class ExecutionContext: ObservableObject {
             case .settling: taken = await chatSession.settled(ticket)
             case .refused: taken = false
             }
+        } else if let ownTurn = ticket.ownTurn {
+            taken = chatSession.takeOwnTurn(ownTurn)
         } else {
             chatSession.send(text, taskIntent: .hostContinuation)
             taken = chatSession.hasRunUnderWay
@@ -361,6 +363,8 @@ public final class ExecutionContext: ObservableObject {
         // dispatch folder (which would lift the sandbox rule for an
         // interactive pick).
         if keepsSessionFolder { return nil }
+        // The harness is already running the turn, in the chat's folder.
+        if hostTurn?.ownTurn != nil { return nil }
         // A dispatch may carry a picker bookmark (GUI-created Watcher) OR a
         // plain path (orchestrator-created Watcher, whose config tool stores
         // no bookmark). Either must reach the run — a path-only dispatch used
