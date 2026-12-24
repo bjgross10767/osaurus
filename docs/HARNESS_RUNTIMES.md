@@ -70,9 +70,22 @@ When a Pi runtime's arguments don't place `{system_prompt_file}` and the agent h
 - **Working directory.** The chat's folder, or a private per-chat scratch folder (`~/.osaurus/harness/<chat id>/`) when the chat has none. A folder that can't be read fails the turn with an error naming it; Osaurus never silently falls back to scratch.
 - **Restarts.** The process is restarted on the next message after the chat's folder, the agent's system prompt, the agent's Claude Code options, the Osaurus tools it is given (the agent's tool settings, its granted plugin and MCP tools, or, for the Default agent, its teammates), or the runtime's settings change. It is also restarted after it exits or crashes. A running turn is never interrupted for a restart, and the composer locks the folder while a reply is streaming.
 - **Resuming.** Claude Code resumes with `--resume <chat id>`. Pi has no RPC command to load a session by an id Osaurus picks, so a Pi runtime resumes only if its arguments key the session on `{chat_id}` (for example `--session-id {chat_id}`). Otherwise a restart starts a fresh harness conversation, and Osaurus warns before a folder change. The Osaurus transcript is always kept.
-- **Stop.** Pi gets `{"type":"abort"}`; Claude Code gets a stream-json `interrupt` control request. If the turn hasn't settled 8 seconds later, the process is killed and the next message relaunches (and, where supported, resumes) it. Any Osaurus tool call the harness still has open for the chat (a teammate's run, a workflow test) is cancelled when the turn ends, whether or not the harness cancels it itself.
+- **Stop.** Pi gets `{"type":"abort"}`; Claude Code gets a stream-json `interrupt` control request with `cancel_queued`, so a message still waiting behind another turn doesn't run after all; one dropped that way gets no `result`, and the interrupt's receipt settles it. If the turn hasn't settled 8 seconds later, the process is killed and the next message relaunches (and, where supported, resumes) it. Any Osaurus tool call the harness still has open for the chat (a teammate's run, a workflow test) is cancelled when the turn ends, whether or not the harness cancels it itself.
 - **Shutdown.** Osaurus closes stdin. If the process hasn't exited 5 seconds later it gets `SIGTERM`, then `SIGKILL` 3 seconds after that. This happens when the chat is closed or deleted, when its tab is torn down, when the agent moves to another runtime (idle processes only), when the runtime is edited or deleted (idle processes only), and when Osaurus quits.
 - **Framing.** stdout is JSON Lines split on LF only. U+2028 and U+2029 inside a record are safe. stderr is kept as a bounded tail and shown when the process exits unexpectedly.
+
+### Turns Claude Code starts by itself
+
+When a background task or subagent finishes, Claude Code answers it in a turn nobody sent, with a `result` of its own.
+
+- **Whose turn a `result` ends.** Osaurus sends a `uuid` with each message. A `result` ends the open reply when it lists that uuid (`user_message_uuids`, or `user_message_uuid` before 2.1.259), or when no background delivery started the turn: its `origin` is absent, as for commands, blocked prompts, errors and older CLIs. A `result` whose `origin.kind` is `task-notification`, `peer` (a subagent's report), `coordinator` or `channel` and that doesn't list the uuid neither ends nor fails the reply, even when it arrives first.
+- **A message that never gets a result.** Claude Code sends none for a message a hook dropped while another turn ran, and before 2.1.265 it doesn't say that it took a message into its own turn. After a `result` that leaves the message open, the reply waits up to 30 seconds for the next turn to begin (`init`), then settles. Time spent in a turn doesn't count.
+- **In the chat.** A turn Claude Code starts itself becomes a reply with no message before it, under the line "Continued after a background task". It takes the path of every reply: streamed, saved, with tool activity, the running ring, Stop, unread marks and notifications, and messages sent meanwhile wait for it. A closed chat is continued in the background, like a chat that gets a relay message. Output is kept from the first event until the chat takes it, so a chat that is busy or still loading loses nothing. A turn with no output shows nothing, unless it failed.
+- **A message sent just as one starts.** Claude Code takes the message into the turn it is in. The reply then holds that turn's whole output.
+- **Relaunches.** Changed settings never cut such a turn off; the relaunch waits for its end.
+- **Computer Use** stays blocked: nobody asked for the turn.
+
+A Pi harness ends every turn with `agent_settled` and starts none itself, so none of this applies to it.
 
 ## Environment
 
@@ -171,7 +184,7 @@ claude --print --input-format stream-json --output-format stream-json --verbose
        [--mcp-config <file>] [--append-system-prompt-file <file>] <runtime arguments>
 ```
 
-Verified against Claude Code 2.1.212 and 2.1.308.
+Verified against Claude Code 2.1.212 and 2.1.308; self-started turns and interrupt receipts against 2.1.356.
 
 The per-agent settings below are the agent's **Claude Code Options**: on a custom agent's Configure tab, and on Settings → Orchestrator for the Default agent.
 
