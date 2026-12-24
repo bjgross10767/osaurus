@@ -465,7 +465,10 @@ final class ChatSession: ObservableObject {
         // A higher-layer reasoning choice replaces the saved model default as a unit,
         // including in cold-send recovery from the stored payload.
         let modelOptions = ChatTurnGenerationControls.modelOptions(
-            activeModelOptions, shadowedBy: settings, overrides: turnOverrides)
+            activeModelOptions,
+            shadowedBy: settings,
+            overrides: turnOverrides
+        )
         let storedOptions = selectedModel.flatMap { ModelOptionsStore.shared.storedExplicitOptions(for: $0) }
             .map { ChatTurnGenerationControls.modelOptions($0, shadowedBy: settings, overrides: turnOverrides) }
         var controls = ChatTurnGenerationControls.capture(activeModelOptions: modelOptions)
@@ -667,6 +670,7 @@ final class ChatSession: ObservableObject {
     /// The host-authored turn this run answers, if it is one. Its text is
     /// never the person's draft.
     private var hostTurnForCurrentRun: UUID?
+    var isHostTurnRun: Bool { hostTurnForCurrentRun != nil }
     /// The host turn this run sent to a harness that hasn't taken it yet.
     /// It is shown but not saved, so its sender still counts it as waiting.
     private var untakenHostTurn: UUID?
@@ -1359,8 +1363,8 @@ final class ChatSession: ObservableObject {
                 guard let self else { return }
                 let isSessionActive =
                     self.windowState.map {
-                    ChatWindowManager.shared.isChatWindowActive(id: $0.windowId)
-                } ?? false
+                        ChatWindowManager.shared.isChatWindowActive(id: $0.windowId)
+                    } ?? false
                 self.warmupController.handleRuntimeResidencyChanged(
                     session: self,
                     snapshot: snapshot,
@@ -1484,14 +1488,15 @@ final class ChatSession: ObservableObject {
                 let isRemoteAgentTarget = self.isRemoteAgentTarget || self.workspaceContext != nil
                 let pid = self.agentId ?? Agent.defaultId
                 let isLocked = AgentManager.shared.lockedModel(for: pid) != nil
-                if !isLocked, Self.shouldWarnAboutModelSwitch(
-                    previousModel: previousModel,
-                    newModel: model,
-                    hasConversation: self.hasVisibleThreadMessages,
-                    isRemoteAgentTarget: isRemoteAgentTarget,
-                    previousModelIsLocal: previousModel.map(self.isLocalChatModel) ?? false,
-                    newModelIsMedia: self.isMediaModel(model)
-                ), let previousModel
+                if !isLocked,
+                    Self.shouldWarnAboutModelSwitch(
+                        previousModel: previousModel,
+                        newModel: model,
+                        hasConversation: self.hasVisibleThreadMessages,
+                        isRemoteAgentTarget: isRemoteAgentTarget,
+                        previousModelIsLocal: previousModel.map(self.isLocalChatModel) ?? false,
+                        newModelIsMedia: self.isMediaModel(model)
+                    ), let previousModel
                 {
                     self.modelSwitchContinuityWarning = ModelSwitchContinuityWarning(
                         previousModelId: previousModel,
@@ -1577,10 +1582,10 @@ final class ChatSession: ObservableObject {
         // settings notifications remain no-ops after recomposition.
         let budgetSignals: [AnyPublisher<Void, Never>] =
             Self.promptShapeNotificationNames.map(voidNotification) + [
-            folderState.objectWillChange
-                .map { _ in () }.eraseToAnyPublisher(),
-            $selectedModel.map { _ in () }.eraseToAnyPublisher(),
-        ]
+                folderState.objectWillChange
+                    .map { _ in () }.eraseToAnyPublisher(),
+                $selectedModel.map { _ in () }.eraseToAnyPublisher(),
+            ]
         contextEstimateCancellable = Publishers.MergeMany(budgetSignals)
             .debounce(for: .milliseconds(80), scheduler: RunLoop.main)
             .sink { [weak self] _ in
@@ -1965,8 +1970,9 @@ final class ChatSession: ObservableObject {
         }
         guard !routerItems.isEmpty else { return nil }
         if let encrypted = RemoteProviderManager.defaultEncryptedOsaurusModel(
-            in: routerItems, encryptedChatEnabled: encryptedChatEnabled)
-        {
+            in: routerItems,
+            encryptedChatEnabled: encryptedChatEnabled
+        ) {
             return encrypted
         }
         if let newest = RemoteProviderManager.newestFirstRunOsaurusModelId(in: routerItems.map(\.id)),
@@ -2225,7 +2231,9 @@ final class ChatSession: ObservableObject {
     }
 
     private nonisolated static func resolveSupportsImages(
-        modelId: String, pickerItems: [ModelPickerItem], readsBundle: Bool
+        modelId: String,
+        pickerItems: [ModelPickerItem],
+        readsBundle: Bool
     ) -> Bool {
         if modelId.lowercased() == "foundation" { return false }
         if let local = ModelManager.findInstalledMLXModelFromCache(named: modelId) {
@@ -2306,7 +2314,7 @@ final class ChatSession: ObservableObject {
         if let media = item.mediaModel {
             settings.applyMediaDefaults(media.constraints)
         } else {
-        settings.applyModelDefaults(steps: item.imageDefaultSteps, guidance: item.imageDefaultGuidance)
+            settings.applyModelDefaults(steps: item.imageDefaultSteps, guidance: item.imageDefaultGuidance)
         }
         imageComposerSettings = settings
     }
@@ -2503,8 +2511,11 @@ final class ChatSession: ObservableObject {
         // holding the words shown so far, typing dots while that is none.
         if let typeOut = authoredTypeOut, !isStreaming, let last = effectiveTurns.last, last.id == typeOut.turnId {
             let shown = ChatTurn(
-                role: last.role, content: String(last.content.prefix(typeOut.shown)), id: last.id,
-                createdAt: last.createdAt)
+                role: last.role,
+                content: String(last.content.prefix(typeOut.shown)),
+                id: last.id,
+                createdAt: last.createdAt
+            )
             shown.origin = last.origin
             shown.modelContextExcluded = last.modelContextExcluded
             effectiveTurns[effectiveTurns.count - 1] = shown
@@ -3188,8 +3199,9 @@ final class ChatSession: ObservableObject {
             input = ""
             return
         }
-        do { try nextTurnOverrides.validate(); turnParametersError = nil }
-        catch { turnParametersError = error.localizedDescription; return }
+        do { try nextTurnOverrides.validate(); turnParametersError = nil } catch {
+            turnParametersError = error.localizedDescription; return
+        }
         // A normal UI send can arrive before SwiftUI has redrawn the composer
         // into its queue/Stop state. Preserve that draft in the existing
         // single-slot queue instead of clearing it and dropping it behind the
@@ -3384,8 +3396,9 @@ final class ChatSession: ObservableObject {
             input = ""
             return
         }
-        do { try nextTurnOverrides.validate(); turnParametersError = nil }
-        catch { turnParametersError = error.localizedDescription; return }
+        do { try nextTurnOverrides.validate(); turnParametersError = nil } catch {
+            turnParametersError = error.localizedDescription; return
+        }
         if let replaced = queuedSend {
             Self.announceQueuedSendReplaced(replaced)
         }
@@ -3515,7 +3528,12 @@ final class ChatSession: ObservableObject {
             pendingOneOffSkillId = skillId
         }
         ChatExecutionContext.$inferenceSourceOverride.withValue(pending.inferenceSourceOverride) {
-            send(pending.text, attachments: pending.attachments, taskIntent: pending.taskIntent, generationControls: pending.generationControls)
+            send(
+                pending.text,
+                attachments: pending.attachments,
+                taskIntent: pending.taskIntent,
+                generationControls: pending.generationControls
+            )
         }
     }
 
@@ -3525,7 +3543,8 @@ final class ChatSession: ObservableObject {
     /// already has it in its transcript. Returns false for one already shown.
     @discardableResult
     func insertRemoteParticipantTurn(
-        _ message: StreamingParticipantMessageHint.Message, before turn: ChatTurn?
+        _ message: StreamingParticipantMessageHint.Message,
+        before turn: ChatTurn?
     ) -> Bool {
         guard !turns.contains(where: { $0.remoteParticipantMessageId == message.id }) else { return false }
         let inserted = ChatTurn(role: .user, content: message.text)
@@ -4014,9 +4033,12 @@ final class ChatSession: ObservableObject {
     private var contextUsageFractionEstimate: Double? {
         guard let model = selectedModel else { return nil }
         let agentCap = AgentManager.shared.effectiveGenerationSettings(
-            for: agentId ?? Agent.defaultId)?.contextLengthCap
+            for: agentId ?? Agent.defaultId
+        )?.contextLengthCap
         let window = AgentLoopBudget.resolveContextWindowSync(
-            modelId: model, agentContextLengthCap: agentCap)
+            modelId: model,
+            agentContextLengthCap: agentCap
+        )
         let effective = ContextBudgetManager(contextLength: window).effectiveBudget
         guard effective > 0 else { return nil }
         let total = estimatedContextBreakdown.total
@@ -4097,9 +4119,13 @@ final class ChatSession: ObservableObject {
             placeholder.thinkingLength == 0, placeholder.toolCalls?.isEmpty != false
         else { return }
         let snapshot = Array(turns.dropLast())
-        guard ContextCompactionService.compactionCutIndex(
-            turns: snapshot, existingSummary: conversationSummary, afterToolBatch: true
-        ) != nil else { return }
+        guard
+            ContextCompactionService.compactionCutIndex(
+                turns: snapshot,
+                existingSummary: conversationSummary,
+                afterToolBatch: true
+            ) != nil
+        else { return }
 
         let existing = conversationSummary
         toolLoopCompactionRunId = runId
@@ -4112,11 +4138,16 @@ final class ChatSession: ObservableObject {
         compactionState = .running(.preparing)
         do {
             let summary = try await ContextCompactionService.shared.summarize(
-                turns: snapshot, existingSummary: existing, sessionId: sessionId,
-                invocation: invocation, agentId: agentId, afterToolBatch: true,
+                turns: snapshot,
+                existingSummary: existing,
+                sessionId: sessionId,
+                invocation: invocation,
+                agentId: agentId,
+                afterToolBatch: true,
                 onPhase: { [weak self] phase in
                     guard let self, self.isRunActive(runId),
-                        self.toolLoopCompactionRunId == runId else { return }
+                        self.toolLoopCompactionRunId == runId
+                    else { return }
                     self.compactionState = .running(phase)
                 }
             )
@@ -4132,7 +4163,8 @@ final class ChatSession: ObservableObject {
             finishCompaction(success: true)
         } catch {
             if isRunActive(runId), toolLoopCompactionRunId == runId {
-                compactionState = error is CancellationError
+                compactionState =
+                    error is CancellationError
                     ? .idle : .failed(message: error.localizedDescription)
             }
             throw error
@@ -4988,7 +5020,7 @@ final class ChatSession: ObservableObject {
             forward += 1
         }
 
-        turns.removeSubrange(start...end)
+        turns.removeSubrange(start ... end)
         isDirty = true
         rebuildVisibleBlocks()
         save()
@@ -5167,23 +5199,30 @@ final class ChatSession: ObservableObject {
         let contextId = sessionId.uuidString
         let outcomes = await Task.detached(priority: .userInitiated) {
             GeneratedMediaToolArtifactBridge.processMediaArtifacts(
-                toolName: toolName, toolResult: toolResult,
-                contextId: contextId, contextType: .chat)
+                toolName: toolName,
+                toolResult: toolResult,
+                contextId: contextId,
+                contextType: .chat
+            )
         }.value
         var first: SharedArtifact.ProcessingResult?
         for outcome in outcomes {
             switch outcome {
             case .success(let processed):
-                if first == nil { first = processed }
-                else {
+                if first == nil {
+                    first = processed
+                } else {
                     // The first image retains the existing tool card. Remaining
                     // outputs use typed attachments, including child-chat harvest.
                     owner.sharedArtifacts.append(processed.artifact)
                     await PluginManager.shared.notifyArtifactHandlers(artifact: processed.artifact)
                 }
             case .failure(let reason):
-                NSLog("[NativeImageToolArtifactBridge] artifact promotion failed for %@: %@",
-                    toolName, String(describing: reason))
+                NSLog(
+                    "[NativeImageToolArtifactBridge] artifact promotion failed for %@: %@",
+                    toolName,
+                    String(describing: reason)
+                )
             }
         }
         if outcomes.count > 1 { isDirty = true; rebuildVisibleBlocks() }
@@ -5457,7 +5496,10 @@ final class ChatSession: ObservableObject {
             ModelManager.findInstalledModelFromCache(named: model) != nil
         {
             inFlightMarkerId = InFlightRunMarker.shared.begin(
-                .generation, model: model, sessionId: sessionId?.uuidString)
+                .generation,
+                model: model,
+                sessionId: sessionId?.uuidString
+            )
         }
         activeRunId = runId
         activeRunContext = context
@@ -5468,7 +5510,10 @@ final class ChatSession: ObservableObject {
         foregroundReservation =
             ChatExecutionContext.currentBackgroundId == nil
             ? ForegroundReservationCenter.shared.reserve(
-                owner: (sessionId ?? runId).uuidString, kind: .chat, model: selectedModel)
+                owner: (sessionId ?? runId).uuidString,
+                kind: .chat,
+                model: selectedModel
+            )
             : nil
     }
 
@@ -5545,7 +5590,8 @@ final class ChatSession: ObservableObject {
         finishOrchestratorTurn(
             turnRan: hadLiveRun,
             model: settledInference?.model ?? selectedModel,
-            speculativeDecoding: settledInference?.speculativeDecoding)
+            speculativeDecoding: settledInference?.speculativeDecoding
+        )
         rebuildVisibleBlocks()
         save()
         // Chat messages this turn received and left unanswered are
@@ -5615,7 +5661,11 @@ final class ChatSession: ObservableObject {
             let model
         else { return }
         extractSessionState(
-            previous: finished, turn: orchestratorTurnLines(), model: model, speculativeDecoding: speculativeDecoding)
+            previous: finished,
+            turn: orchestratorTurnLines(),
+            model: model,
+            speculativeDecoding: speculativeDecoding
+        )
     }
 
     /// `SessionStateExtraction` after a settled turn. Its object lands only
@@ -5631,13 +5681,19 @@ final class ChatSession: ObservableObject {
         stateExtractionTask?.cancel()
         stateExtractionTask = Task { @MainActor [weak self] in
             let extracted = await SessionStateExtraction.extract(
-                previous: previous, turn: turn, model: model, speculativeDecoding: speculativeDecoding)
+                previous: previous,
+                turn: turn,
+                model: model,
+                speculativeDecoding: speculativeDecoding
+            )
             guard !Task.isCancelled, let self, self.stateExtractionToken == token else { return }
             self.stateExtractionToken = nil
             self.stateExtractionTask = nil
             guard let extracted,
                 let next = SessionStateRegistry.shared.applyExtracted(
-                    sessionId: self.expectedTodoSessionId, state: extracted)
+                    sessionId: self.expectedTodoSessionId,
+                    state: extracted
+                )
             else { return }
             print("[Osaurus][State] extracted the session state")
             self.sessionState = next
@@ -5682,7 +5738,8 @@ final class ChatSession: ObservableObject {
                     runId: call.runID.uuidString,
                     workflow: run?.workflowName ?? call.toolName,
                     status: run?.status.rawValue ?? "awaiting_user"
-                ))
+                )
+            )
         }
         let live = WorkflowRunStore.shared.live.values
             .filter { $0.caller.sessionID == sessionKey && !seen.contains($0.id) }
@@ -5942,10 +5999,11 @@ final class ChatSession: ObservableObject {
             // Drop the result if the conversation moved on while the model
             // was thinking — the user sent again, or the turn we keyed on is
             // no longer the last assistant message.
-            let stillCurrent = self.turns.last(where: {
-                $0.role == .assistant
-                    && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            })?.id == liveAssistantId
+            let stillCurrent =
+                self.turns.last(where: {
+                    $0.role == .assistant
+                        && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                })?.id == liveAssistantId
             guard stillCurrent else { return }
             self.followUpTurnId = liveAssistantId
             self.followUpSuggestions = suggestions
@@ -6191,7 +6249,12 @@ final class ChatSession: ObservableObject {
             pendingOneOffSkillId = skillId
         }
         ChatExecutionContext.$inferenceSourceOverride.withValue(pending.inferenceSourceOverride) {
-            send(pending.text, attachments: pending.attachments, taskIntent: pending.taskIntent, generationControls: pending.generationControls)
+            send(
+                pending.text,
+                attachments: pending.attachments,
+                taskIntent: pending.taskIntent,
+                generationControls: pending.generationControls
+            )
         }
     }
 
@@ -6337,7 +6400,8 @@ final class ChatSession: ObservableObject {
     /// `ToolRegistry` then applies the priority rule (sandbox > folder >
     /// none) and decides whether sandbox tools actually came online.
     func prepareChatExecutionMode(agentId: UUID, folder: ChatFolderBinding? = nil) async -> ExecutionMode {
-        let autonomous = folder?.sandboxEnabled
+        let autonomous =
+            folder?.sandboxEnabled
             ?? (AgentManager.shared.effectiveAutonomousExec(for: agentId)?.enabled == true)
         if autonomous {
             await SandboxToolRegistrar.shared.registerTools(for: agentId)
@@ -6578,7 +6642,8 @@ final class ChatSession: ObservableObject {
                 }
                 if receivedCompletion {
                     switch event {
-                    case .outputTextDelta, .reasoningDelta, .providerOutputItem, .reasoningItem, .anthropicThinkingBlock:
+                    case .outputTextDelta, .reasoningDelta, .providerOutputItem, .reasoningItem,
+                        .anthropicThinkingBlock:
                         throw ResponsesGenerationResult.CollectionError.outputAfterCompletion
                     default: break
                     }
@@ -7278,8 +7343,11 @@ final class ChatSession: ObservableObject {
         let stream: AsyncThrowingStream<ImageGenerationEvent, Error>
         do {
             let request = try ImageComposerRequestBuilder.build(
-                item: imageItem, prompt: prompt, sourceImages: sourceImages,
-                expectedSourceCount: attachments.filter(\.isImage).count, settings: settings
+                item: imageItem,
+                prompt: prompt,
+                sourceImages: sourceImages,
+                expectedSourceCount: attachments.filter(\.isImage).count,
+                settings: settings
             )
             switch request {
             case .generate(let params):
@@ -7288,7 +7356,8 @@ final class ChatSession: ObservableObject {
                 stream = await ImageGenerationService.shared.edit(params, jobID: runId.uuidString)
             }
         } catch {
-            turn.content = (error as? ImageComposerRequestBuilder.RequestError)?.localizedMessage
+            turn.content =
+                (error as? ImageComposerRequestBuilder.RequestError)?.localizedMessage
                 ?? String(describing: error)
             rebuildVisibleBlocks()
             return
@@ -7362,7 +7431,9 @@ final class ChatSession: ObservableObject {
             let allowsSources =
                 model.constraints.supportsImageEdit || (isUpscaleTask && model.constraints.supportsUpscale)
             guard allowsSources else {
-                turn.content = L("Remote image editing is not supported by the selected model. Remove the source image.")
+                turn.content = L(
+                    "Remote image editing is not supported by the selected model. Remove the source image."
+                )
                 rebuildVisibleBlocks()
                 return
             }
@@ -7718,7 +7789,8 @@ final class ChatSession: ObservableObject {
         turnOverrides: ChatTurnOverrides? = nil,
         hostTurnId: UUID? = nil
     ) {
-        let alignmentRepairModel = directUserSend && source == .chat && !isRemoteAgentTarget
+        let alignmentRepairModel =
+            directUserSend && source == .chat && !isRemoteAgentTarget
             ? selectedModel.flatMap { ModelManager.findInstalledModel(named: $0)?.id } : nil
         // The user's clock starts here, not when generation does. Everything
         // below — the warm-up handshake especially, which can wait out a whole
@@ -7804,11 +7876,11 @@ final class ChatSession: ObservableObject {
             return
         }
 
-        let controls = generationControls
+        let controls =
+            generationControls
             ?? (isRegeneration ? turns.last(where: { $0.role == .user })?.generationControls : nil)
             ?? captureGenerationControls(overrides: turnOverrides)
-        do { try controls.overrides.validate(); turnParametersError = nil }
-        catch {
+        do { try controls.overrides.validate(); turnParametersError = nil } catch {
             turnParametersError = error.localizedDescription
             restoreTurnsRollbackAfterAbortedRegeneration()
             return
@@ -7864,7 +7936,8 @@ final class ChatSession: ObservableObject {
             }
             if let context = WorkflowDraftStore.shared.takeTurnContext(sessionID: sessionId?.uuidString) {
                 attachments.append(
-                    .document(filename: "workflow-context.md", content: context, fileSize: context.utf8.count))
+                    .document(filename: "workflow-context.md", content: context, fileSize: context.utf8.count)
+                )
             }
         }
         // The New Agent draft's panel edits ride along the same way.
@@ -7872,7 +7945,8 @@ final class ChatSession: ObservableObject {
             let context = AgentDraftStore.shared.takeTurnContext(sessionID: sessionId?.uuidString)
         {
             attachments.append(
-                .document(filename: "agent-draft-context.md", content: context, fileSize: context.utf8.count))
+                .document(filename: "agent-draft-context.md", content: context, fileSize: context.utf8.count)
+            )
         }
 
         // Lazy loading: no pre-send warm-up exists for any family (the DSV4
@@ -8218,7 +8292,11 @@ final class ChatSession: ObservableObject {
                 if preAppendedTurnPresent == false { turns.append(pre) }
             } else {
                 let userTurn = ChatTurn(
-                    role: .user, content: trimmed, attachments: attachments, id: hostTurnId ?? UUID())
+                    role: .user,
+                    content: trimmed,
+                    attachments: attachments,
+                    id: hostTurnId ?? UUID()
+                )
                 userTurn.author = author
                 userTurn.generationControls = generationControls
                 turns.append(userTurn)
@@ -8281,7 +8359,8 @@ final class ChatSession: ObservableObject {
         let turnAgentId = agentId ?? Agent.defaultId
         // Regenerate and edit retain the user turn but call send(""). Capture
         // that turn before asynchronous work and before appending the assistant.
-        let imageInput = turns.last(where: { $0.role == .user }).map { (prompt: $0.content, attachments: $0.attachments) }
+        let imageInput =
+            turns.last(where: { $0.role == .user }).map { (prompt: $0.content, attachments: $0.attachments) }
             ?? (prompt: trimmed, attachments: attachments)
         let turnModelId = selectedModel
         let turnHarness = harnessSelection
@@ -8427,16 +8506,16 @@ final class ChatSession: ObservableObject {
                 // (a second MLX graph, gated exclusive to LLM eval) instead of
                 // the chat engine. The same run lifecycle (defer finalizeRun,
                 // currentTask cancellation) applies.
-                                    if self.isVideoGenerationModel(turnModelId) {
-                                        await self.runVideoGeneration(
-                                            prompt: trimmed,
-                                            attachments: attachments,
-                                            settings: imageSettings,
-                                            into: assistantTurn,
-                                            runId: runId
-                                        )
-                                        return
-                                    }
+                if self.isVideoGenerationModel(turnModelId) {
+                    await self.runVideoGeneration(
+                        prompt: trimmed,
+                        attachments: attachments,
+                        settings: imageSettings,
+                        into: assistantTurn,
+                        runId: runId
+                    )
+                    return
+                }
                 if self.isImageGenerationModel(turnModelId) {
                     await self.runImageGeneration(
                         prompt: imageInput.prompt,
@@ -8471,7 +8550,9 @@ final class ChatSession: ObservableObject {
                         throw ChatEngine.EngineError(
                             kind: .agentModelUnavailable(
                                 agentName: AgentManager.shared.agent(for: turnAgentId)?.displayName ?? L("This agent"),
-                                model: unavailable))
+                                model: unavailable
+                            )
+                        )
                     }
                     let engine = chatEngineFactory(runtimeSource.inferenceSource)
                     let chatCfg = ChatConfigurationStore.load()
@@ -8515,23 +8596,24 @@ final class ChatSession: ObservableObject {
                     // (executionMode, toolMode) fingerprint flipped since the
                     // last turn — otherwise stale dynamically-loaded tools
                     // would leak into the new mode's schema.
-                                        let liveToolMode = AgentManager.shared.effectiveToolSelectionMode(
-                                            for: effectiveAgentId
-                                        )
+                    let liveToolMode = AgentManager.shared.effectiveToolSelectionMode(
+                        for: effectiveAgentId
+                    )
                     // The agent id is part of the fingerprint: the baseline
                     // schema is per-agent, so switching the agent chip must
                     // re-freeze the always-loaded snapshot for the new agent
                     // (otherwise the Orchestrator inherits a custom agent's
                     // frozen list without `osaurus_help` / `osaurus_config`).
-                    let liveFingerprint = SessionToolState.fingerprint(
-                        executionMode: executionMode,
-                        toolMode: liveToolMode,
-                        agentId: effectiveAgentId,
-                        orchestratorConfig: effectiveAgentId == Agent.defaultId
-                            ? SessionToolState.orchestratorConfigComponent() : nil,
-                        forceCodeOnly: self.delegationWorkspaceMode == .code
-                            || AgentManager.shared.effectiveCodeMode(for: effectiveAgentId)
-                    ) + (folder.issue != nil ? "/folder-unavailable" : "")
+                    let liveFingerprint =
+                        SessionToolState.fingerprint(
+                            executionMode: executionMode,
+                            toolMode: liveToolMode,
+                            agentId: effectiveAgentId,
+                            orchestratorConfig: effectiveAgentId == Agent.defaultId
+                                ? SessionToolState.orchestratorConfigComponent() : nil,
+                            forceCodeOnly: self.delegationWorkspaceMode == .code
+                                || AgentManager.shared.effectiveCodeMode(for: effectiveAgentId)
+                        ) + (folder.issue != nil ? "/folder-unavailable" : "")
                     let cachedSession: SessionToolState?
                     if let sid = sessionId {
                         let key = sessionStateKey(sid)
@@ -8603,8 +8685,7 @@ final class ChatSession: ObservableObject {
                     // A skill picked in the composer is for the person's next message.
                     if hostTurnForCurrentRun == nil, let skillId = pendingOneOffSkillId {
                         pendingOneOffSkillId = nil
-                                            if !isRemoteAgentTarget, let skill = SkillManager.shared.skill(for: skillId)
-                                            {
+                        if !isRemoteAgentTarget, let skill = SkillManager.shared.skill(for: skillId) {
                             let sandboxed =
                                 SandboxBackend.current == .virtualMachine
                                 && AgentManager.shared.effectiveAutonomousExec(for: effectiveAgentId)?.enabled == true
@@ -8615,7 +8696,9 @@ final class ChatSession: ObservableObject {
                                 fileIds: .init(
                                     skillName: SkillManager.shared.skills(named: skill.name).count > 1
                                         ? skill.qualifiedName : skill.name,
-                                    loader: "capabilities"))
+                                    loader: "capabilities"
+                                )
+                            )
                             oneOffSkill = skill
                             oneOffSkillSandboxName =
                                 sandboxed ? SandboxAgentProvisioner.linuxName(for: effectiveAgentId.uuidString) : nil
@@ -8633,7 +8716,10 @@ final class ChatSession: ObservableObject {
                             // reach a real write instead of a claimed one.
                             skillReferencedTools = LoadedTools(
                                 SkillManager.preloadedToolNames(
-                                    for: skill, body: body, dynamicCandidates: dynamicNames)
+                                    for: skill,
+                                    body: body,
+                                    dynamicCandidates: dynamicNames
+                                )
                             )
                         }
                     }
@@ -8677,8 +8763,8 @@ final class ChatSession: ObservableObject {
                             // No recall keyed on a helper report: it froze the
                             // delegated task's own memory onto the report.
                             recallsMemory: !hostAuthoredTurn,
-                            forceCodeOnlyWorkspace:
-                                (self.delegationWorkspaceMode ?? cachedSession?.delegationWorkspaceMode) == .code
+                            forceCodeOnlyWorkspace: (self.delegationWorkspaceMode
+                                ?? cachedSession?.delegationWorkspaceMode) == .code
                         )
                     )
                     guard isRunActive(runId) else { return }
@@ -8734,13 +8820,17 @@ final class ChatSession: ObservableObject {
                             !context.tools.contains(where: { $0.function.name == "capabilities" })
                         {
                             oneOff.body = await SkillManager.shared.buildFullInstructions(
-                                for: skill, sandboxAgentName: oneOffSkillSandboxName)
+                                for: skill,
+                                sandboxAgentName: oneOffSkillSandboxName
+                            )
                         }
-                        sys += "\n\n" + SkillManager.activeSkillPromptSection(
-                            name: oneOff.name,
-                            body: oneOff.body,
-                            editable: oneOff.editable
-                        )
+                        sys +=
+                            "\n\n"
+                            + SkillManager.activeSkillPromptSection(
+                                name: oneOff.name,
+                                body: oneOff.body,
+                                editable: oneOff.editable
+                            )
                     }
 
                     // A hosted run's own instructions (a phone's voice-call
@@ -8767,12 +8857,17 @@ final class ChatSession: ObservableObject {
                     // whole run: `capabilities_load` legitimately GROWS this set mid-run while
                     // `toolSpecs` stays frozen, so an immutable snapshot would kill that feature.
                     let toolScope = ToolExecutionScope(
-                        exposed: toolSpecs, codeOnlyWorkspace: !isRemoteAgentTarget && context.codeOnlyWorkspace)
+                        exposed: toolSpecs,
+                        codeOnlyWorkspace: !isRemoteAgentTarget && context.codeOnlyWorkspace
+                    )
                     @MainActor func refreshFolderAccess() {
                         guard !self.isRemoteAgentTarget, folder.issue != nil else { return }
                         folder.refresh(
-                            scope: toolScope, agentId: effectiveAgentId, toolsDisabled: requestToolsDisabled,
-                            forceCodeOnly: (self.delegationWorkspaceMode ?? cachedSession?.delegationWorkspaceMode) == .code
+                            scope: toolScope,
+                            agentId: effectiveAgentId,
+                            toolsDisabled: requestToolsDisabled,
+                            forceCodeOnly: (self.delegationWorkspaceMode ?? cachedSession?.delegationWorkspaceMode)
+                                == .code
                         )
                     }
                     if !isRemoteAgentTarget {
@@ -8838,7 +8933,9 @@ final class ChatSession: ObservableObject {
                     let orchestratorStateBlock: String? =
                         effectiveAgentId == Agent.defaultId && !isRemoteAgentTarget
                         ? OrchestratorTurnBlock.injectedBlock(
-                            state: (sessionState ?? .empty).rendered(), dispatchedTool: dispatchedToolName)
+                            state: (sessionState ?? .empty).rendered(),
+                            dispatchedTool: dispatchedToolName
+                        )
                         : nil
                     if !isRemoteAgentTarget {
                         freezeInjectedContextOntoLatestUserTurn(
@@ -8848,25 +8945,33 @@ final class ChatSession: ObservableObject {
                         )
                     }
 
-                    var effectiveMaxTokensForAgent = turnGenerationControls.agentDefaultsCaptured == true
+                    var effectiveMaxTokensForAgent =
+                        turnGenerationControls.agentDefaultsCaptured == true
                         ? turnGenerationControls.maxOutputTokens
                         : AgentManager.shared.effectiveMaxTokens(for: effectiveAgentId)
-                    let admissionOutputTokensAreImplicit = self.delegationBudget != nil
+                    let admissionOutputTokensAreImplicit =
+                        self.delegationBudget != nil
                         && effectiveMaxTokensForAgent == nil
                     if let delegationBudget = self.delegationBudget {
                         // Delegated child: the contract's per-generation
                         // response ceiling is ENFORCED here (admission
                         // priced it). Tighten-only.
-                        effectiveMaxTokensForAgent = delegationBudget
+                        effectiveMaxTokensForAgent =
+                            delegationBudget
                             .clampedResponseTokens(agentConfigured: effectiveMaxTokensForAgent)
                     }
 
                     // Validate the NEW payload before history filtering. A stale
                     // capability must produce a visible failure, never a text-only
                     // request that silently loses the user's attachment.
-                    try ModelMediaCapabilities.validateAttachments(attachments, capabilities: .init(
-                        supportsImage: turnSupportsImages, supportsVideo: turnSupportsVideo,
-                        supportsAudio: turnSupportsAudio))
+                    try ModelMediaCapabilities.validateAttachments(
+                        attachments,
+                        capabilities: .init(
+                            supportsImage: turnSupportsImages,
+                            supportsVideo: turnSupportsVideo,
+                            supportsAudio: turnSupportsAudio
+                        )
+                    )
 
                     // KV-cache-aware history compaction: shared window
                     // resolution + reservations via `AgentLoopBudget` (parity
@@ -8874,7 +8979,8 @@ final class ChatSession: ObservableObject {
                     // activates once the conversation outgrows the history
                     // budget; the system prefix is never rewritten so paged-KV
                     // reuse survives compaction.
-                    let agentContextCap: Int? = turnGenerationControls.agentDefaultsCaptured == true
+                    let agentContextCap: Int? =
+                        turnGenerationControls.agentDefaultsCaptured == true
                         ? turnGenerationControls.agentSettings?.contextLengthCap
                         : AgentManager.shared.effectiveGenerationSettings(for: effectiveAgentId)?
                             .contextLengthCap
@@ -8890,7 +8996,8 @@ final class ChatSession: ObservableObject {
                             // so the ceiling holds even when tool results
                             // grow the transcript. Admission priced exactly
                             // this number.
-                            contextWindow = delegationBudget
+                            contextWindow =
+                                delegationBudget
                                 .clampedContextWindow(resolved: contextWindow)
                         }
                         return AgentLoopBudget.makeBudgetManager(
@@ -8904,7 +9011,8 @@ final class ChatSession: ObservableObject {
                         usesOrchestratorContextPolicy
                         ? await AgentLoopBudget.resolveContextWindow(
                             modelId: turnModelId ?? "default",
-                            agentContextLengthCap: agentContextCap)
+                            agentContextLengthCap: agentContextCap
+                        )
                         : nil
 
                     // Incomplete reasoning attempts remain visible in the
@@ -8988,8 +9096,12 @@ final class ChatSession: ObservableObject {
                             } else if !executionMode.usesHostFolderTools, let restored = folder.context {
                                 prompt += "\n\nWorking folder access has been restored."
                                 if toolScope.permits("file_read") {
-                                    prompt += "\n" + SystemPromptTemplates.leanFolderContext(
-                                        from: restored, toolNames: toolScope.authorizedNames)
+                                    prompt +=
+                                        "\n"
+                                        + SystemPromptTemplates.leanFolderContext(
+                                            from: restored,
+                                            toolNames: toolScope.authorizedNames
+                                        )
                                 }
                             }
                             if !prompt.isEmpty { msgs.append(ChatMessage(role: "system", content: prompt)) }
@@ -9025,8 +9137,10 @@ final class ChatSession: ObservableObject {
                             }
                             let isLastTurn = index == turns.count - 1
                             if let msg = turnToMessage(
-                                t, isLastTurn: isLastTurn, isLatestUserTurn: t.id == latestUserTurnId)
-                            {
+                                t,
+                                isLastTurn: isLastTurn,
+                                isLatestUserTurn: t.id == latestUserTurnId
+                            ) {
                                 msgs.append(msg)
                             }
                         }
@@ -9040,11 +9154,14 @@ final class ChatSession: ObservableObject {
                     }
 
                     var maxAttempts = ArchitectConfiguration.maxToolAttempts(
-                        agentId: effectiveAgentId, configured: max(chatCfg.maxToolAttempts ?? 15, 1))
+                        agentId: effectiveAgentId,
+                        configured: max(chatCfg.maxToolAttempts ?? 15, 1)
+                    )
                     if let delegationBudget = self.delegationBudget {
                         // Delegated child: the contract's turn ceiling is
                         // ENFORCED here (admission priced it). Tighten-only.
-                        maxAttempts = delegationBudget
+                        maxAttempts =
+                            delegationBudget
                             .clampedToolAttempts(surfaceConfigured: maxAttempts)
                     }
                     // Reset within-message dedupe/bias tracking for this user
@@ -9066,7 +9183,7 @@ final class ChatSession: ObservableObject {
                     // unrelated future failures get a fresh budget.
                     let maxTransientRetries = 2
                     var transientRetries = 0
-                                        let effectiveTemp = turnGenerationControls.temperature
+                    let effectiveTemp = turnGenerationControls.temperature
 
                     ttftTrace?.mark("pre_ttft_done")
 
@@ -9216,7 +9333,8 @@ final class ChatSession: ObservableObject {
                                     [
                                         ("session", self.sessionId?.uuidString.lowercased()),
                                         ("text", payload.question), ("options", payload.options.count),
-                                    ])
+                                    ]
+                                )
                                 let clarifyState = ClarifyPromptState(
                                     question: payload.question,
                                     options: payload.options,
@@ -9276,7 +9394,10 @@ final class ChatSession: ObservableObject {
                                         version: payload["version"] as? Int ?? 1,
                                         changelog: payload["changelog"] as? String ?? "",
                                         updates: payload["updates"] as? String,
-                                        trigger: WorkflowDraftTrigger.proposed(for: draftID))))
+                                        trigger: WorkflowDraftTrigger.proposed(for: draftID)
+                                    )
+                                )
+                            )
                             self.lastCompletionSummary = nil
                             return AgentLoopToolExecution(result: resultText, endRun: true)
                         }
@@ -9347,13 +9468,13 @@ final class ChatSession: ObservableObject {
                                 executionMode: executionMode
                             )
                             if let artifact = SharedArtifact.fromEnrichedToolResult(resultText) {
-                                                    await PluginManager.shared.notifyArtifactHandlers(
-                                                        artifact: artifact
-                                                    )
+                                await PluginManager.shared.notifyArtifactHandlers(
+                                    artifact: artifact
+                                )
                             }
-                                            } else if GeneratedMediaToolArtifactBridge.isGeneratedMediaTool(
-                                                inv.toolName
-                                            ) {
+                        } else if GeneratedMediaToolArtifactBridge.isGeneratedMediaTool(
+                            inv.toolName
+                        ) {
                             // Enrich for the artifact card only; the model keeps
                             // the compact `toolPayload` in `resultText`. The bridge
                             // returns its input unchanged on failure, so a changed
@@ -9368,9 +9489,9 @@ final class ChatSession: ObservableObject {
                             if enriched != resultText {
                                 toolCardOverrides[callId] = enriched
                                 if let artifact = SharedArtifact.fromEnrichedToolResult(enriched) {
-                                                        await PluginManager.shared.notifyArtifactHandlers(
-                                                            artifact: artifact
-                                                        )
+                                    await PluginManager.shared.notifyArtifactHandlers(
+                                        artifact: artifact
+                                    )
                                 }
                             }
                         }
@@ -9488,7 +9609,11 @@ final class ChatSession: ObservableObject {
                         else { return execution }
                         var reported = execution
                         reported.result = ToolEnvelope.failure(
-                            kind: .unavailable, message: issue.message, tool: inv.toolName, retryable: true)
+                            kind: .unavailable,
+                            message: issue.message,
+                            tool: inv.toolName,
+                            retryable: true
+                        )
                         return reported
                     }
 
@@ -9515,9 +9640,9 @@ final class ChatSession: ObservableObject {
                             )
 
                             if executionMode.usesSandboxTools {
-                                                    await SandboxToolRegistrar.shared.registerTools(
-                                                        for: effectiveAgentId
-                                                    )
+                                await SandboxToolRegistrar.shared.registerTools(
+                                    for: effectiveAgentId
+                                )
                                 if !self.isRunActive(runId) {
                                     // Run was cancelled before execution; the
                                     // driver's post-call cancellation probe
@@ -9556,17 +9681,17 @@ final class ChatSession: ObservableObject {
                                             }
                                     }
                                 }
-                                                // Wall time of the execution itself, so a tool that
-                                                // returns late (a blocked page trickling bytes for
-                                                // minutes) is visible in the run log.
-                                                print(
-                                                    "[Osaurus][Tool] Elapsed: \(inv.toolName) \(Int(Date().timeIntervalSince(toolStartedAt) * 1000)) ms"
-                                                )
-                                                return await postProcessToolResult(
-                                                    inv,
-                                                    callId: callId,
-                                                    resultText: resultText
-                                                )
+                            // Wall time of the execution itself, so a tool that
+                            // returns late (a blocked page trickling bytes for
+                            // minutes) is visible in the run log.
+                            print(
+                                "[Osaurus][Tool] Elapsed: \(inv.toolName) \(Int(Date().timeIntervalSince(toolStartedAt) * 1000)) ms"
+                            )
+                            return await postProcessToolResult(
+                                inv,
+                                callId: callId,
+                                resultText: resultText
+                            )
                         } catch {
                             // Store rejection/error as the result so UI shows "Rejected" instead of hanging.
                             // The structured envelope replaces the legacy `[REJECTED] …` string so
@@ -9580,8 +9705,11 @@ final class ChatSession: ObservableObject {
                             // happens in `onBatchComplete`, in slot order.
                             let rejectionMessage = ToolEnvelope.fromError(error, tool: inv.toolName)
                             let failedAfterMs = Int(Date().timeIntervalSince(toolStartedAt) * 1000)
-                            let failureKind: String = (error is CancellationError) ? "cancelled" : String(describing: type(of: error))
-                            print("[Osaurus][Tool] Elapsed: \(inv.toolName) \(failedAfterMs) ms (threw: \(failureKind))")
+                            let failureKind: String =
+                                (error is CancellationError) ? "cancelled" : String(describing: type(of: error))
+                            print(
+                                "[Osaurus][Tool] Elapsed: \(inv.toolName) \(failedAfterMs) ms (threw: \(failureKind))"
+                            )
                             // A workflow call that threw (failed/cancelled/over-budget)
                             // may still have deposited artifacts its worker
                             // shared before dying — surface them anyway.
@@ -9618,16 +9746,16 @@ final class ChatSession: ObservableObject {
                         // Serial fallback for batches of one — identical to
                         // the historical single-call path.
                         if calls.count == 1, let only = calls.first {
-                                                let execution = await executeSingleToolCall(
-                                                    only.invocation,
-                                                    callId: only.callId
-                                                )
+                            let execution = await executeSingleToolCall(
+                                only.invocation,
+                                callId: only.callId
+                            )
                             // Cancelled before execution produced anything:
                             // report "never ran" rather than an empty
                             // envelope the driver would record.
-                                                if execution.result.isEmpty, !execution.isError,
-                                                    !self.isRunActive(runId)
-                                                {
+                            if execution.result.isEmpty, !execution.isError,
+                                !self.isRunActive(runId)
+                            {
                                 return []
                             }
                             return [execution]
@@ -9639,9 +9767,10 @@ final class ChatSession: ObservableObject {
                         // Keep the batch framing, but execute every call in the
                         // batch serially when it contains Todo; onBatchComplete
                         // still persists all result turns in slot order.
-                        if folder.issue != nil || calls.contains(where: {
-                            $0.invocation.toolName == "todo"
-                        }),
+                        if folder.issue != nil
+                            || calls.contains(where: {
+                                $0.invocation.toolName == "todo"
+                            }),
                             !AgentToolLoop.containsIntercept(calls)
                         {
                             var serialExecutions: [AgentLoopToolExecution] = []
@@ -9685,9 +9814,9 @@ final class ChatSession: ObservableObject {
                                     call.invocation,
                                     callId: call.callId
                                 )
-                                                    if execution.result.isEmpty, !execution.isError,
-                                                        !self.isRunActive(runId)
-                                                    {
+                                if execution.result.isEmpty, !execution.isError,
+                                    !self.isRunActive(runId)
+                                {
                                     break
                                 }
                                 serialExecutions.append(execution)
@@ -9709,18 +9838,19 @@ final class ChatSession: ObservableObject {
                                     continue
                                 }
                                 let newAssistantTurn = ChatTurn(role: .assistant, content: "")
-                                self.turns.append(contentsOf: [toolTurn, newAssistantTurn,
-                                                                ])
+                                self.turns.append(contentsOf: [
+                                    toolTurn, newAssistantTurn,
+                                ])
                                 assistantTurn = newAssistantTurn
                             }
                             self.rebuildVisibleBlocks()
                             return serialExecutions
                         }
 
-                                            var executions = [AgentLoopToolExecution?](
-                                                repeating: nil,
-                                                count: calls.count
-                                            )
+                        var executions = [AgentLoopToolExecution?](
+                            repeating: nil,
+                            count: calls.count
+                        )
 
                         if executionMode.usesSandboxTools {
                             await SandboxToolRegistrar.shared.registerTools(for: effectiveAgentId)
@@ -9733,8 +9863,7 @@ final class ChatSession: ObservableObject {
                         // persisted by `onBatchComplete` in slot order, so
                         // the transcript can never interleave a denial ahead
                         // of an earlier approved call's result.
-                                            var approved:
-                                                [(slot: Int, invocation: ServiceToolInvocation, callId: String)] = []
+                        var approved: [(slot: Int, invocation: ServiceToolInvocation, callId: String)] = []
                         var denied = false
                         for (slot, call) in calls.enumerated() {
                             if denied {
@@ -9743,11 +9872,12 @@ final class ChatSession: ObservableObject {
                                 // with a result envelope so the assistant
                                 // `tool_use` never dangles.
                                 let envelope = ToolEnvelope.skippedAfterBatchRejection(
-                                    tool: call.invocation.toolName)
-                                                    executions[slot] = AgentLoopToolExecution(
-                                                        result: envelope,
-                                                        isError: false
-                                                    )
+                                    tool: call.invocation.toolName
+                                )
+                                executions[slot] = AgentLoopToolExecution(
+                                    result: envelope,
+                                    isError: false
+                                )
                                 continue
                             }
                             do {
@@ -9758,14 +9888,14 @@ final class ChatSession: ObservableObject {
                                 ToolApprovalAudit.record(skipReason, callId: call.callId)
                                 approved.append((slot, call.invocation, call.callId))
                             } catch {
-                                                    let envelope = ToolEnvelope.fromError(
-                                                        error,
-                                                        tool: call.invocation.toolName
-                                                    )
-                                                    executions[slot] = AgentLoopToolExecution(
-                                                        result: envelope,
-                                                        isError: true
-                                                    )
+                                let envelope = ToolEnvelope.fromError(
+                                    error,
+                                    tool: call.invocation.toolName
+                                )
+                                executions[slot] = AgentLoopToolExecution(
+                                    result: envelope,
+                                    isError: true
+                                )
                                 denied = true
                             }
                         }
@@ -9782,23 +9912,23 @@ final class ChatSession: ObservableObject {
                             let results = await AgentToolLoop.runBatchInParallel(
                                 approved.map { ($0.invocation, $0.callId) }
                             ) { inv, callId in
-                                                    try await ChatExecutionContext.$toolExecutionScope.withValue(
-                                                        toolScope
-                                                    ) {
+                                try await ChatExecutionContext.$toolExecutionScope.withValue(
+                                    toolScope
+                                ) {
                                     try await ChatExecutionContext.$currentSessionId.withValue(
                                         todoSessionIdForRun
                                     ) {
-                                                            try await ChatExecutionContext.$currentAssistantTurnId
-                                                                .withValue(turnIdForTools) {
-                                                                    try await ChatExecutionContext.$currentToolCallId
-                                                                        .withValue(callId) {
-                                                try await ToolRegistry.shared.execute(
-                                                    name: inv.toolName,
-                                                    argumentsJSON: inv.jsonArguments,
-                                                    permissionGateResolved: true
-                                                )
+                                        try await ChatExecutionContext.$currentAssistantTurnId
+                                            .withValue(turnIdForTools) {
+                                                try await ChatExecutionContext.$currentToolCallId
+                                                    .withValue(callId) {
+                                                        try await ToolRegistry.shared.execute(
+                                                            name: inv.toolName,
+                                                            argumentsJSON: inv.jsonArguments,
+                                                            permissionGateResolved: true
+                                                        )
+                                                    }
                                             }
-                                        }
                                     }
                                 }
                             }
@@ -9842,7 +9972,8 @@ final class ChatSession: ObservableObject {
                             // A steer that lands here starts a new user
                             // message: the state notices the driver staged for
                             // the previous message no longer describe this one.
-                            let notices = self.injectQueuedSteerIfEligible()
+                            let notices =
+                                self.injectQueuedSteerIfEligible()
                                 ? AgentToolLoop.noticesSurvivingNewUserMessage(notices)
                                 : notices
 
@@ -9850,9 +9981,11 @@ final class ChatSession: ObservableObject {
                             var msgs = buildMessages()
                             let previousSummaryId = self.conversationSummary?.id
                             try await self.compactBeforeToolContinuation(
-                                runId: runId, assistantTurnId: assistantTurn.id,
+                                runId: runId,
+                                assistantTurnId: assistantTurn.id,
                                 historyTokens: ContextBudgetManager.estimateTokens(
-                                    for: msgs.filter { $0.role != "system" }),
+                                    for: msgs.filter { $0.role != "system" }
+                                ),
                                 historyBudget: loopBudgetManager.historyBudget,
                                 invocation: ModelJobInvocation(parentModelName: turnModelId, source: self.source),
                                 agentId: effectiveAgentId
@@ -9870,12 +10003,12 @@ final class ChatSession: ObservableObject {
                             // recent pairs stay intact, and the system prefix
                             // is untouched. No-op while within budget.
                             let preTrimTokens = ContextBudgetManager.estimateTokens(for: msgs)
-                                                let trimResult =
-                                                    AgentLoopBudget.trimPreservingSystemPrefixReportingOverflow(
-                                msgs,
-                                with: loopBudgetManager,
-                                watermark: self.compactionWatermark
-                            )
+                            let trimResult =
+                                AgentLoopBudget.trimPreservingSystemPrefixReportingOverflow(
+                                    msgs,
+                                    with: loopBudgetManager,
+                                    watermark: self.compactionWatermark
+                                )
                             msgs = trimResult.messages
                             let postTrimTokens = ContextBudgetManager.estimateTokens(for: msgs)
                             let savedTokens = preTrimTokens - postTrimTokens
@@ -9914,15 +10047,17 @@ final class ChatSession: ObservableObject {
                             // history bytes and stay counted here.
                             let latestUserTurn = self.turns.last(where: { $0.role == .user })
                             let currentInjectedPrefix: String? = latestUserTurn?.injectedContextPrefix
-                            let currentInjectedTokens: Int = currentInjectedPrefix.map {
-                                ContextBudgetManager.estimateTokens(for: $0)
-                            } ?? 0
+                            let currentInjectedTokens: Int =
+                                currentInjectedPrefix.map {
+                                    ContextBudgetManager.estimateTokens(for: $0)
+                                } ?? 0
                             // The LLM compaction summary message rides inside
                             // `msgs` but has its own budget row (set above), so
                             // exclude it from the Conversation total.
-                            let summaryMessageTokens: Int = self.conversationSummary.map {
-                                ContextBudgetManager.estimateTokens(for: $0.contextMessageText)
-                            } ?? 0
+                            let summaryMessageTokens: Int =
+                                self.conversationSummary.map {
+                                    ContextBudgetManager.estimateTokens(for: $0.contextMessageText)
+                                } ?? 0
                             var rawConvTokens: Int = 0
                             for message in msgs where message.role != "system" {
                                 rawConvTokens += ContextBudgetManager.estimateTokens(for: message.content)
@@ -9968,8 +10103,8 @@ final class ChatSession: ObservableObject {
                                 if attempt == 1 {
                                     var promptDump = "═══ FULL PROMPT DUMP ═══\n"
                                     for (i, m) in msgs.enumerated() {
-                                                            promptDump +=
-                                                                "── [\(i)] role=\(m.role) chars=\(m.content?.count ?? 0) ──\n"
+                                        promptDump +=
+                                            "── [\(i)] role=\(m.role) chars=\(m.content?.count ?? 0) ──\n"
                                         promptDump += (m.content ?? "(nil)") + "\n"
                                     }
                                     if let tools =
@@ -9977,8 +10112,8 @@ final class ChatSession: ObservableObject {
                                     {
                                         promptDump += "── TOOLS (\(tools.count)) ──\n"
                                         for t in tools {
-                                                                promptDump +=
-                                                                    "  - \(t.function.name): \(t.function.description ?? "")\n"
+                                            promptDump +=
+                                                "  - \(t.function.name): \(t.function.description ?? "")\n"
                                         }
                                     }
                                     promptDump += "═══ END PROMPT DUMP ═══"
@@ -10116,7 +10251,7 @@ final class ChatSession: ObservableObject {
                                     {
                                         let pendingName =
                                             assistantTurn.pendingToolName
-                                            == ToolDisplayName.pendingToolSentinel
+                                                == ToolDisplayName.pendingToolSentinel
                                             ? nil : assistantTurn.pendingToolName
                                         let argumentCharacters = assistantTurn.pendingToolArgSize
                                         assistantTurn.pendingToolName = nil
@@ -10351,19 +10486,19 @@ final class ChatSession: ObservableObject {
                         pendingTodoCount: {
                             // Feeds the driver's staleness nudge — todo is
                             // session-scoped, so only chat provides this.
-                                                guard
-                                                    let todo = await AgentTodoStore.shared.todo(
-                                for: todoSessionIdForRun
-                            )
+                            guard
+                                let todo = await AgentTodoStore.shared.todo(
+                                    for: todoSessionIdForRun
+                                )
                             else { return 0 }
                             return todo.totalCount - todo.doneCount
                         },
                         todoProgressSnapshot: {
-                                                guard
-                                                    let todo = await AgentTodoStore.shared.todo(
-                                for: todoSessionIdForRun
-                                                    )
-                                                else { return nil }
+                            guard
+                                let todo = await AgentTodoStore.shared.todo(
+                                    for: todoSessionIdForRun
+                                )
+                            else { return nil }
                             return AgentTodoProgressSnapshot(
                                 done: todo.doneCount,
                                 total: todo.totalCount
@@ -10380,11 +10515,15 @@ final class ChatSession: ObservableObject {
                             assistantTurn.pendingToolName = nil
                             assistantTurn.clearPendingToolArgs()
                             if let outcome = ChatRunOutcome.classify(
-                                loopFallback: text, architect: effectiveAgentId == Agent.architectId)
-                            {
+                                loopFallback: text,
+                                architect: effectiveAgentId == Agent.architectId
+                            ) {
                                 await self.close(
-                                    assistantTurn, on: outcome, model: turnModelId,
-                                    isRemote: self.isRemoteAgentTarget)
+                                    assistantTurn,
+                                    on: outcome,
+                                    model: turnModelId,
+                                    isRemote: self.isRemoteAgentTarget
+                                )
                                 return
                             }
                             if text == AgentToolLoop.lengthExhaustedFallback {
@@ -10407,8 +10546,11 @@ final class ChatSession: ObservableObject {
                             // blank assistant bubble / eternal-looking task.
                             if let stored = self.terminalToolOutcome, stored.runId == runId {
                                 await self.close(
-                                    assistantTurn, on: stored.outcome, model: turnModelId,
-                                    isRemote: self.isRemoteAgentTarget)
+                                    assistantTurn,
+                                    on: stored.outcome,
+                                    model: turnModelId,
+                                    isRemote: self.isRemoteAgentTarget
+                                )
                                 return
                             }
                             assistantTurn.pendingToolName = nil
@@ -10427,7 +10569,8 @@ final class ChatSession: ObservableObject {
                             // second-guessed about changes made through their own tools.
                             guard
                                 GroundedConfigClaimCheck.applies(
-                                    toToolNames: toolScope.modelVisibleSpecs.map(\.function.name))
+                                    toToolNames: toolScope.modelVisibleSpecs.map(\.function.name)
+                                )
                             else { return nil }
                             return assistantTurn.content
                         },
@@ -10473,7 +10616,9 @@ final class ChatSession: ObservableObject {
                         loopHooks.noteTurnEnding = { [weak self] ending in
                             guard let self else { return }
                             var lastStep = ending
-                            if ending == .finalText, case .awaitingUser? = lastHandoffResult { lastStep = .awaitingUser }
+                            if ending == .finalText, case .awaitingUser? = lastHandoffResult {
+                                lastStep = .awaitingUser
+                            }
                             self.orchestratorTurnEnding = lastStep
                         }
                     }
@@ -10553,14 +10698,17 @@ final class ChatSession: ObservableObject {
                         // rather than at a model window that had room.
                         var overBudgetWindowSource: AgentLoopBudget.ContextWindowSource?
                         if let overBudgetModel = turnModelId {
-                            overBudgetWindowSource = AgentLoopBudget
+                            overBudgetWindowSource =
+                                AgentLoopBudget
                                 .resolveContextWindowResolutionSync(
                                     modelId: overBudgetModel,
-                                    agentContextLengthCap: agentContextCap)
+                                    agentContextLengthCap: agentContextCap
+                                )
                                 .source
                         }
                         let overBudgetText = AgentToolLoop.overBudgetMessage(
-                            windowSource: overBudgetWindowSource)
+                            windowSource: overBudgetWindowSource
+                        )
                         var outcome = ChatRunOutcome(kind: .contextTooLong)
                         outcome.contextLimitedByCap = overBudgetWindowSource == .userCap
                         assistantTurn.content = ""
@@ -10596,8 +10744,11 @@ final class ChatSession: ObservableObject {
                         // replay unsafe), then keep cleanup from warming or
                         // announcing this as a completed task.
                         await close(
-                            assistantTurn, on: ChatRunOutcome(kind: .reasoningOnly), model: turnModelId,
-                            isRemote: isRemoteAgentTarget)
+                            assistantTurn,
+                            on: ChatRunOutcome(kind: .reasoningOnly),
+                            model: turnModelId,
+                            isRemote: isRemoteAgentTarget
+                        )
                         lastStreamError = AgentToolLoop.incompleteReasoningFallback
                     }
 
@@ -10606,27 +10757,28 @@ final class ChatSession: ObservableObject {
                     // the hard iteration cap and, with a different notice,
                     // after announce-only recovery or a repeated retrieval
                     // failure ended the run on incomplete work.
-                    @MainActor func streamToolFreeWrapUp(notice: String, emptyText: String, failurePrefix: String) async {
+                    @MainActor func streamToolFreeWrapUp(notice: String, emptyText: String, failurePrefix: String) async
+                    {
                         do {
-                                let trimmedFinalMessages =
-                                    AgentLoopBudget.trimPreservingSystemPrefix(
-                                        buildMessages(),
-                                        with: loopBudgetManager,
-                                        watermark: compactionWatermark
-                                    )
-                                // The final request intentionally has no tool
-                                // schema. Make that boundary visible to the
-                                // model as transient tool-role feedback (when
-                                // the transcript ends in a tool result), so it
-                                // reports unfinished work instead of imitating
-                                // a tool/result envelope. Appending after trim
-                                // preserves the same stable-prefix contract as
-                                // ordinary loop notices.
-                                let finalMessages =
-                                    AgentLoopBudget.appendingTransientNotices(
-                                        [notice],
-                                        to: trimmedFinalMessages
-                                    )
+                            let trimmedFinalMessages =
+                                AgentLoopBudget.trimPreservingSystemPrefix(
+                                    buildMessages(),
+                                    with: loopBudgetManager,
+                                    watermark: compactionWatermark
+                                )
+                            // The final request intentionally has no tool
+                            // schema. Make that boundary visible to the
+                            // model as transient tool-role feedback (when
+                            // the transcript ends in a tool result), so it
+                            // reports unfinished work instead of imitating
+                            // a tool/result envelope. Appending after trim
+                            // preserves the same stable-prefix contract as
+                            // ordinary loop notices.
+                            let finalMessages =
+                                AgentLoopBudget.appendingTransientNotices(
+                                    [notice],
+                                    to: trimmedFinalMessages
+                                )
                             var finalReq = ResponsesInferenceRequest(
                                 model: turnModelId ?? "default",
                                 // Same watermark-trimmed view of history the
@@ -10642,59 +10794,59 @@ final class ChatSession: ObservableObject {
                                 tools: nil,
                                 toolChoice: nil,
                                 sessionID: sessionId?.uuidString
-                                )
-                                finalReq.context.admissionPositionLimit = self.delegationBudget?.contextPositions
-                                finalReq.context.admissionOutputTokensAreImplicit = admissionOutputTokensAreImplicit
-                                finalReq.context.samplingParametersAreImplicit = true
-                                finalReq.context.runAsRemoteAgent = isRemoteAgentTarget
-                                finalReq.context.cacheStableSystemPrefix =
-                                    isRemoteAgentTarget ? nil : context.staticPrefix
-                                // Carry the agent provider id on this path too so
-                                // the route-by-provider invariant holds for *every*
-                                // Mode 2 request — a `runAsRemoteAgent` send with no
-                                // provider id would fall back to model-string
-                                // routing (the exact mis-route this fix removes).
-                                finalReq.context.remoteAgentProviderId = remoteAgentProviderId
-                                finalReq.context.remoteAgentCallerId = remoteAgentCallingAgentId
-                                finalReq.context.remoteAgentLogModel =
-                                    isRemoteAgentTarget ? remoteAgentEffectiveModel : nil
-                                finalReq.context.isAgentRequest = !toolSpecs.isEmpty || isRemoteAgentTarget
-                                turnGenerationControls.apply(to: &finalReq)
-                                finalReq.context.backgroundModelLoad = (loadIntent == .background)
-                                finalReq.context.turnId = assistantTurn.id
-                                // Distinct logical step (the post-cap summarizing
-                                // call) so it bills once and dedupes on its own
-                                // connect-phase retry without colliding with the
-                                // loop's per-iteration keys.
-                                finalReq.context.idempotencyKey = "\(runId.uuidString):final"
+                            )
+                            finalReq.context.admissionPositionLimit = self.delegationBudget?.contextPositions
+                            finalReq.context.admissionOutputTokensAreImplicit = admissionOutputTokensAreImplicit
+                            finalReq.context.samplingParametersAreImplicit = true
+                            finalReq.context.runAsRemoteAgent = isRemoteAgentTarget
+                            finalReq.context.cacheStableSystemPrefix =
+                                isRemoteAgentTarget ? nil : context.staticPrefix
+                            // Carry the agent provider id on this path too so
+                            // the route-by-provider invariant holds for *every*
+                            // Mode 2 request — a `runAsRemoteAgent` send with no
+                            // provider id would fall back to model-string
+                            // routing (the exact mis-route this fix removes).
+                            finalReq.context.remoteAgentProviderId = remoteAgentProviderId
+                            finalReq.context.remoteAgentCallerId = remoteAgentCallingAgentId
+                            finalReq.context.remoteAgentLogModel =
+                                isRemoteAgentTarget ? remoteAgentEffectiveModel : nil
+                            finalReq.context.isAgentRequest = !toolSpecs.isEmpty || isRemoteAgentTarget
+                            turnGenerationControls.apply(to: &finalReq)
+                            finalReq.context.backgroundModelLoad = (loadIntent == .background)
+                            finalReq.context.turnId = assistantTurn.id
+                            // Distinct logical step (the post-cap summarizing
+                            // call) so it bills once and dedupes on its own
+                            // connect-phase retry without colliding with the
+                            // loop's per-iteration keys.
+                            finalReq.context.idempotencyKey = "\(runId.uuidString):final"
 
-                                // Route the capped-run wrap-up through the exact
-                                // same typed event consumer as every ordinary
-                                // chat step. Feeding this stream directly into a
-                                // StreamingDeltaProcessor leaked U+FFFE prefill and
-                                // stats envelopes into ChatTurn.content (and then
-                                // transcript exports) whenever the agent reached
-                                // its iteration cap.
-                                let finalStreamStartTime = beginModelStep()
-                                let (_, finalTurn) = try await processStreamDeltas(
-                                    stream: try await engine.streamResponses(request: finalReq),
-                                    assistantTurn: assistantTurn,
-                                    runId: runId,
-                                    streamStartTime: finalStreamStartTime,
-                                    ttftTrace: ttftTrace,
-                                    selectedModel: turnModelId
-                                )
-                                assistantTurn = finalTurn
-                                // A wrap-up that streamed only thinking (or
-                                // nothing) leaves an empty bubble at the end
-                                // of a capped run (seen live: 31 inspect
-                                // calls, then a 23-token think-only final
-                                // with `stop`). Show the honest status the
-                                // notice asked for instead of nothing.
-                                if finalTurn.contentIsBlank {
-                                    finalTurn.content = emptyText
-                                    rebuildVisibleBlocks()
-                                }
+                            // Route the capped-run wrap-up through the exact
+                            // same typed event consumer as every ordinary
+                            // chat step. Feeding this stream directly into a
+                            // StreamingDeltaProcessor leaked U+FFFE prefill and
+                            // stats envelopes into ChatTurn.content (and then
+                            // transcript exports) whenever the agent reached
+                            // its iteration cap.
+                            let finalStreamStartTime = beginModelStep()
+                            let (_, finalTurn) = try await processStreamDeltas(
+                                stream: try await engine.streamResponses(request: finalReq),
+                                assistantTurn: assistantTurn,
+                                runId: runId,
+                                streamStartTime: finalStreamStartTime,
+                                ttftTrace: ttftTrace,
+                                selectedModel: turnModelId
+                            )
+                            assistantTurn = finalTurn
+                            // A wrap-up that streamed only thinking (or
+                            // nothing) leaves an empty bubble at the end
+                            // of a capped run (seen live: 31 inspect
+                            // calls, then a 23-token think-only final
+                            // with `stop`). Show the honest status the
+                            // notice asked for instead of nothing.
+                            if finalTurn.contentIsBlank {
+                                finalTurn.content = emptyText
+                                rebuildVisibleBlocks()
+                            }
                         } catch {
                             let message = failurePrefix + error.localizedDescription
                             delegatedToolFailure.recordCause(WorkflowFailure.classify(error), runID: runId)
@@ -10731,7 +10883,8 @@ final class ChatSession: ObservableObject {
                             await streamToolFreeWrapUp(
                                 notice: AgentToolLoop.iterationCapWrapUpNotice,
                                 emptyText: AgentToolLoop.iterationCapEmptyWrapUpText,
-                                failurePrefix: "The agent reached the configured step limit, and its final wrap-up failed: "
+                                failurePrefix:
+                                    "The agent reached the configured step limit, and its final wrap-up failed: "
                             )
                         }
                     }
@@ -10742,7 +10895,8 @@ final class ChatSession: ObservableObject {
                         await streamToolFreeWrapUp(
                             notice: wrapUpNotice,
                             emptyText: AgentToolLoop.incompleteWorkEmptyWrapUpText,
-                            failurePrefix: "The run stopped before the work was complete, and its final status call failed: "
+                            failurePrefix:
+                                "The run stopped before the work was complete, and its final status call failed: "
                         )
                     }
                 } catch is CancellationError {
@@ -10813,7 +10967,9 @@ final class ChatSession: ObservableObject {
                     let failure = WorkflowFailure.classify(error)
                     let runOutcome = ChatRunOutcome.classify(error: error)
                     delegatedToolFailure.recordCause(
-                        failure.kind == "error" ? runOutcome?.nodeFailure ?? failure : failure, runID: runId)
+                        failure.kind == "error" ? runOutcome?.nodeFailure ?? failure : failure,
+                        runID: runId
+                    )
                     if let outcome = runOutcome {
                         await close(assistantTurn, on: outcome, model: turnModelId, isRemote: isRemoteAgentTarget)
                         lastStreamError = error.localizedDescription
@@ -10840,58 +10996,62 @@ final class ChatSession: ObservableObject {
             }
 
             await folder.withScope { [self] () async -> Void in
-            // Typed run provenance for the whole turn. The session's own
-            // persisted `source` is authoritative here (a dispatched
-            // schedule/watcher/self-schedule run re-binds the same value the
-            // dispatcher already bound; a UI chat turn binds `.chat`).
-            // Source-scoped capabilities (proactive channel publishing) read
-            // this instead of inferring provenance from surface flags.
-            await ChatExecutionContext.$currentSessionSource.withValue(runtimeSource) { [self] () async -> Void in
-            // Weak handle to THIS session for the whole turn, so tools can
-            // reach the exact launching conversation (folder prompts,
-            // delegation review, same-turn config staging).
-            await ChatExecutionContext.$currentChatSessionBox.withValue(WeakChatSessionBox(self)) { [self] () async -> Void in
-            await ChatExecutionContext.$privacyScopeId.withValue(
-                ChatExecutionContext.privacyScopeId ?? self.sessionId?.uuidString
-            ) { [self] () async -> Void in
-            await ChatExecutionContext.$currentAgentId.withValue(turnAgentId) { [self] () async -> Void in
-            await ChatExecutionContext.$currentProjectId.withValue(self.projectId) { [self] () async -> Void in
-            await ChatExecutionContext.$currentUserRequest.withValue(
-                trimmed.isEmpty ? nil : trimmed
-            ) { [self] () async -> Void in
-            await ChatExecutionContext.$currentModelName.withValue(
-                turnModelId
-            ) { [self] () async -> Void in
-            await ChatExecutionContext.$currentEnableThinking.withValue(
-                turnGenerationControls.effectiveEnableThinking
-            ) { [self] () async -> Void in
-            await ChatExecutionContext.$currentReasoningEffort.withValue(
-                turnGenerationControls.reasoningEffort
-            ) { [self] () async -> Void in
-            await ChatExecutionContext.$currentSpeculativeDecoding.withValue(
-                turnGenerationControls.agentSettings?.speculativeDecoding
-            ) { [self] () async -> Void in
-            await ChatExecutionContext.$currentKeepCacheInRAM.withValue(
-                turnGenerationControls.agentSettings?.keepCacheInRAM
-            ) { [self] () async -> Void in
-            // Same flag `turnToMessage` uses to encode tool-turn images, so
-            // `file_read` never stages an image the request would drop.
-            await ChatExecutionContext.$toolResultImagesEnabled.withValue(
-                turnSupportsImages
-            ) { [self] () async -> Void in
-                await runTurn()
-            }  // ChatExecutionContext.$toolResultImagesEnabled.withValue
-            }  // ChatExecutionContext.$currentKeepCacheInRAM.withValue
-            }  // ChatExecutionContext.$currentSpeculativeDecoding.withValue
-            }  // ChatExecutionContext.$currentReasoningEffort.withValue
-            }  // ChatExecutionContext.$currentEnableThinking.withValue
-            }  // ChatExecutionContext.$currentModelName.withValue
-            }  // ChatExecutionContext.$currentUserRequest.withValue
-            }  // ChatExecutionContext.$currentProjectId.withValue
-            }  // ChatExecutionContext.$currentAgentId.withValue
-            }  // ChatExecutionContext.$privacyScopeId.withValue
-            }  // ChatExecutionContext.$currentChatSessionBox.withValue
-            }  // ChatExecutionContext.$currentSessionSource.withValue
+                // Typed run provenance for the whole turn. The session's own
+                // persisted `source` is authoritative here (a dispatched
+                // schedule/watcher/self-schedule run re-binds the same value the
+                // dispatcher already bound; a UI chat turn binds `.chat`).
+                // Source-scoped capabilities (proactive channel publishing) read
+                // this instead of inferring provenance from surface flags.
+                await ChatExecutionContext.$currentSessionSource.withValue(runtimeSource) { [self] () async -> Void in
+                    // Weak handle to THIS session for the whole turn, so tools can
+                    // reach the exact launching conversation (folder prompts,
+                    // delegation review, same-turn config staging).
+                    await ChatExecutionContext.$currentChatSessionBox.withValue(WeakChatSessionBox(self)) {
+                        [self] () async -> Void in
+                        await ChatExecutionContext.$privacyScopeId.withValue(
+                            ChatExecutionContext.privacyScopeId ?? self.sessionId?.uuidString
+                        ) { [self] () async -> Void in
+                            await ChatExecutionContext.$currentAgentId.withValue(turnAgentId) {
+                                [self] () async -> Void in
+                                await ChatExecutionContext.$currentProjectId.withValue(self.projectId) {
+                                    [self] () async -> Void in
+                                    await ChatExecutionContext.$currentUserRequest.withValue(
+                                        trimmed.isEmpty ? nil : trimmed
+                                    ) { [self] () async -> Void in
+                                        await ChatExecutionContext.$currentModelName.withValue(
+                                            turnModelId
+                                        ) { [self] () async -> Void in
+                                            await ChatExecutionContext.$currentEnableThinking.withValue(
+                                                turnGenerationControls.effectiveEnableThinking
+                                            ) { [self] () async -> Void in
+                                                await ChatExecutionContext.$currentReasoningEffort.withValue(
+                                                    turnGenerationControls.reasoningEffort
+                                                ) { [self] () async -> Void in
+                                                    await ChatExecutionContext.$currentSpeculativeDecoding.withValue(
+                                                        turnGenerationControls.agentSettings?.speculativeDecoding
+                                                    ) { [self] () async -> Void in
+                                                        await ChatExecutionContext.$currentKeepCacheInRAM.withValue(
+                                                            turnGenerationControls.agentSettings?.keepCacheInRAM
+                                                        ) { [self] () async -> Void in
+                                                            // Same flag `turnToMessage` uses to encode tool-turn images, so
+                                                            // `file_read` never stages an image the request would drop.
+                                                            await ChatExecutionContext.$toolResultImagesEnabled
+                                                                .withValue(
+                                                                    turnSupportsImages
+                                                                ) { [self] () async -> Void in
+                                                                    await runTurn()
+                                                                }  // ChatExecutionContext.$toolResultImagesEnabled.withValue
+                                                        }  // ChatExecutionContext.$currentKeepCacheInRAM.withValue
+                                                    }  // ChatExecutionContext.$currentSpeculativeDecoding.withValue
+                                                }  // ChatExecutionContext.$currentReasoningEffort.withValue
+                                            }  // ChatExecutionContext.$currentEnableThinking.withValue
+                                        }  // ChatExecutionContext.$currentModelName.withValue
+                                    }  // ChatExecutionContext.$currentUserRequest.withValue
+                                }  // ChatExecutionContext.$currentProjectId.withValue
+                            }  // ChatExecutionContext.$currentAgentId.withValue
+                        }  // ChatExecutionContext.$privacyScopeId.withValue
+                    }  // ChatExecutionContext.$currentChatSessionBox.withValue
+                }  // ChatExecutionContext.$currentSessionSource.withValue
             }  // folder.withScope
         }
     }
@@ -11173,7 +11333,8 @@ struct ChatView: View {
     private var blockingDetachedTaskId: UUID? {
         BackgroundTaskManager.shared.detachedTaskStreamingLocalModel(
             excludingSession: session,
-            forModel: session.selectedModel)
+            forModel: session.selectedModel
+        )
     }
 
     /// The sibling TAB in this window whose local-model run holds the slot,
@@ -11516,7 +11677,9 @@ struct ChatView: View {
                 String(
                     format: L(
                         "This agent's model (%@) isn't available. Repair it in the app that installed it, or change the model in the agent's settings."
-                    ), model)
+                    ),
+                    model
+                )
             )
             .textStyle(.caption, weight: 500)
             .foregroundColor(theme.text.primary)
@@ -11525,7 +11688,9 @@ struct ChatView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: {
                 AppDelegate.shared?.showManagementWindow(
-                    initialTab: .agents, deeplinkAgentId: observedSession.agentId)
+                    initialTab: .agents,
+                    deeplinkAgentId: observedSession.agentId
+                )
             }) {
                 Text("Open Agent Settings", bundle: .module)
             }
@@ -11663,7 +11828,10 @@ struct ChatView: View {
             case .connecting where observedSession.hasVisibleThreadMessages:
                 // With a transcript the empty-state badge isn't on screen, so
                 // the gated send needs its own explanation here.
-                RemoteAgentConnectionStatusNotice(phase: .connecting(windowState.selectedRelayAgent?.name ?? L("the remote agent")), baseTheme: theme)
+                RemoteAgentConnectionStatusNotice(
+                    phase: .connecting(windowState.selectedRelayAgent?.name ?? L("the remote agent")),
+                    baseTheme: theme
+                )
             case .idle, .connected, .connecting:
                 // On an empty thread the connecting affordance lives in the
                 // empty-state security badge ("Securing connection…" → lock).
@@ -11691,7 +11859,12 @@ struct ChatView: View {
                     SettingsSpinner()
                     Text(L("Still working — waiting on the model or a tool…"))
                         .textStyle(.caption, weight: 500)
-                        .foregroundColor(theme.assignedColor(NativeComponentInspectionStyle.key(40, "foreground"), fallback: theme.text.primary))
+                        .foregroundColor(
+                            theme.assignedColor(
+                                NativeComponentInspectionStyle.key(40, "foreground"),
+                                fallback: theme.text.primary
+                            )
+                        )
                 }
             case .stalled:
                 remoteAgentNoticeRow(tone: theme.status.warning) {
@@ -11700,7 +11873,12 @@ struct ChatView: View {
                         .foregroundColor(theme.status.warning.foreground)
                     Text(L("No response for a while — this run may be stuck."))
                         .textStyle(.caption, weight: 500)
-                        .foregroundColor(theme.assignedColor(NativeComponentInspectionStyle.key(40, "foreground"), fallback: theme.text.primary))
+                        .foregroundColor(
+                            theme.assignedColor(
+                                NativeComponentInspectionStyle.key(40, "foreground"),
+                                fallback: theme.text.primary
+                            )
+                        )
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     Button(action: { observedSession.stop() }) {
@@ -11730,7 +11908,11 @@ struct ChatView: View {
                     .foregroundColor(theme.text.primary)
                     .lineLimit(1)
             }
-            .help(L("This Mac is running this chat for another of your devices. Its approvals and questions go to that device."))
+            .help(
+                L(
+                    "This Mac is running this chat for another of your devices. Its approvals and questions go to that device."
+                )
+            )
         } else if let reply = observedSession.remoteReply {
             remoteAgentNoticeRow(tone: theme.status.info) {
                 SettingsSpinner()
@@ -11831,7 +12013,11 @@ struct ChatView: View {
     /// Connection-failure chip: the error message plus a Retry that re-runs the
     /// connect + model-pin flow.
     private func connectionFailedNotice(_ message: String) -> some View {
-        RemoteAgentConnectionStatusNotice(phase: .failed(message), baseTheme: theme, retry: { retryRemoteAgentConnection() })
+        RemoteAgentConnectionStatusNotice(
+            phase: .failed(message),
+            baseTheme: theme,
+            retry: { retryRemoteAgentConnection() }
+        )
     }
 
     /// Shared chip chrome for the Mode 2 status rows (connecting / error): a
@@ -12051,7 +12237,8 @@ struct ChatView: View {
                     WorkflowDialogPromptOverlay(state: w)
                 case .workflowSave(let w):
                     WorkflowSavePromptOverlay(
-                        state: w, onSend: { session.send($0) },
+                        state: w,
+                        onSend: { session.send($0) },
                         onShowHome: { session.windowState?.selectSpace(.home) }
                     ) {
                         session.promptQueue.advance()
@@ -12078,7 +12265,7 @@ struct ChatView: View {
     /// controls usable; the ceiling stops the sidebar from crowding out the
     /// chat on narrow windows.
     private static let sidebarWidthRange: ClosedRange<Double> =
-        Double(ChatShellLayout.sidebarWidthRange.lowerBound)...Double(ChatShellLayout.sidebarWidthRange.upperBound)
+        Double(ChatShellLayout.sidebarWidthRange.lowerBound) ... Double(ChatShellLayout.sidebarWidthRange.upperBound)
 
     /// Clamp a raw width to the allowed range.
     private func clampSidebarWidth(_ raw: Double) -> Double {
@@ -12123,11 +12310,12 @@ struct ChatView: View {
         let stored = storedCreationChatWidth
         return ColumnResizeHandle(
             edge: .trailing,
-            range: Double(range.lowerBound)...Double(range.upperBound),
+            range: Double(range.lowerBound) ... Double(range.upperBound),
             storedWidth: Binding(get: { Double(width) }, set: { stored.wrappedValue = $0 }),
             liveWidth: $liveCreationChatWidth,
             accessibilityLabel: L("Resize chat"),
-            onReset: { stored.wrappedValue = 0 })
+            onReset: { stored.wrappedValue = 0 }
+        )
         .offset(x: theme.space.s24 / 2)
     }
 
@@ -12135,7 +12323,7 @@ struct ChatView: View {
     /// inspector's squeeze limit; the ceiling keeps the chat column
     /// readable.
     static let inspectorWidthRange: ClosedRange<Double> =
-        Double(ChatShellLayout.contextWidthRange.lowerBound)...Double(ChatShellLayout.contextWidthRange.upperBound)
+        Double(ChatShellLayout.contextWidthRange.lowerBound) ... Double(ChatShellLayout.contextWidthRange.upperBound)
     /// Design width the inspector opens at before the user resizes it.
     static let defaultInspectorWidth = Double(ChatShellLayout.defaultContextWidth)
     /// Chat column kept readable beside the inspector.
@@ -12179,7 +12367,8 @@ struct ChatView: View {
         let isChat = windowState.mainSurface == .chat
         let railWidth = ChatShellLayout.railWidth
         let breakpoint = ChatShellLayout.breakpoint(forAvailableWidth: windowWidth - railWidth)
-        let sidebarRequested = isChat && !windowState.agentCreationHidesSidebar
+        let sidebarRequested =
+            isChat && !windowState.agentCreationHidesSidebar
             && (breakpoint == .compact ? windowState.isCompactSidebarPresented : windowState.showSidebar)
         return ChatShellLayout(
             windowWidth: windowWidth,
@@ -12205,7 +12394,10 @@ struct ChatView: View {
     private var contextPane: ChatInspectorPane? { windowState.contextPane }
 
     private func contextPanel(
-        pane: ChatInspectorPane, width: CGFloat, maxHeight: CGFloat, isDocked: Bool
+        pane: ChatInspectorPane,
+        width: CGFloat,
+        maxHeight: CGFloat,
+        isDocked: Bool
     ) -> some View {
         ChatInspectorPanel(
             windowState: windowState,
@@ -12245,7 +12437,10 @@ struct ChatView: View {
     private func floatingContextCard(contentWidth: CGFloat, reservedWidth: CGFloat, height: CGFloat) -> some View {
         let pane = windowState.mainSurface == .chat && reservedWidth == 0 ? contextPane : nil
         let size = ChatShellLayout.floatingContextSize(
-            contentWidth: contentWidth, height: height, headerHeight: Self.headerHeight(theme))
+            contentWidth: contentWidth,
+            height: height,
+            headerHeight: Self.headerHeight(theme)
+        )
         return ZStack(alignment: .topTrailing) {
             if let pane {
                 contextPanel(pane: pane, width: size.width, maxHeight: size.height, isDocked: false)
@@ -12303,7 +12498,9 @@ struct ChatView: View {
                     .init(.chat, L("Chat"), verbatim: true),
                     .init(.workflow, isAgentCreation ? L("Agent") : L("Workflow"), verbatim: true),
                 ],
-                size: .compact, minimumOptionWidth: theme.space.s48 * 2)
+                size: .compact,
+                minimumOptionWidth: theme.space.s48 * 2
+            )
         }
         .accessibilityLabel(Text("Workflow creation view", bundle: .module))
         .frame(maxWidth: .infinity)
@@ -12332,7 +12529,9 @@ struct ChatView: View {
             activeSessionId: session.sessionId,
             activeOpenTabId: windowState.activeTabId,
             openChats: windowState.tabs,
-            onSelectOpenChat: { windowState.selectTab(id: $0); closeCompactDrawer() },
+            onSelectOpenChat: {
+                windowState.selectTab(id: $0); closeCompactDrawer()
+            },
             onCloseOpenChat: { windowState.closeTab(id: $0) },
             chatSelection: $windowState.chatSelection,
             showsBatchBar: !windowState.chatPage.isAllChats,
@@ -12403,15 +12602,25 @@ struct ChatView: View {
             let agentBlank = agentCreatorStartsBlank
             let workflowSplit = (isWorkflowCreation && !architectBlank) || (isAgentCreation && !agentBlank)
             let creationContentWidth = layout.contentWidth - 2 * theme.space.s16
-            let workflowChatWidth = !workflowSplit ? nil
+            let workflowChatWidth =
+                !workflowSplit
+                ? nil
                 : ChatShellLayout.workflowCreationChatWidth(
-                    contentWidth: creationContentWidth, spacing: theme.space.s24,
-                    preferred: preferredCreationChatWidth)
+                    contentWidth: creationContentWidth,
+                    spacing: theme.space.s24,
+                    preferred: preferredCreationChatWidth
+                )
             let workflowStacked = workflowSplit && workflowChatWidth == nil
             let promptPlacement = PromptOverlayPlacement.forLayout(isSplit: workflowSplit, isStacked: workflowStacked)
-            let workflowChatRange = !workflowSplit ? nil
-                : ChatShellLayout.workflowCreationChatRange(contentWidth: creationContentWidth, spacing: theme.space.s24)
-            let effectiveContentWidth = isCreationLayout
+            let workflowChatRange =
+                !workflowSplit
+                ? nil
+                : ChatShellLayout.workflowCreationChatRange(
+                    contentWidth: creationContentWidth,
+                    spacing: theme.space.s24
+                )
+            let effectiveContentWidth =
+                isCreationLayout
                 ? (workflowChatWidth ?? layout.contentWidth - 2 * theme.space.s16) - 2 * theme.space.s16
                 : layout.threadContentWidth
 
@@ -12419,592 +12628,654 @@ struct ChatView: View {
                 MainNavigationRail(windowState: windowState)
                     .padding(.top, topInset)
                 HStack(alignment: .top, spacing: theme.space.s0) {
-                // Sidebar, docked beside the content (regular and wide).
-                // Stays mounted at its own width while hidden: opening and
-                // closing only animates the clipped column it slides through,
-                // so the rail is neither rebuilt nor re-laid out per frame.
-                let keepsSidebarMounted = layout.breakpoint != .compact && windowState.mainSurface == .chat
-                let railWidth = sidebarDocked ? sidebarWidth : clampedSidebarWidth
-                VStack(alignment: .leading, spacing: theme.space.s0) {
-                    if sidebarDocked || keepsSidebarMounted {
-                        navigatorRail(width: railWidth)
-                            .padding(.top, topInset)
-                            .frame(width: railWidth)
-                    }
-                }
-                .frame(width: sidebarWidth, alignment: .topTrailing)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .clipped()
-                .allowsHitTesting(sidebarDocked)
-                .disabled(!sidebarDocked)
-                .accessibilityHidden(!sidebarDocked)
-                .overlay(alignment: .trailing) {
-                    if sidebarDocked {
-                        sidebarResizeHandle.padding(.top, topInset)
-                    }
-                }
-                .zIndex(1)
-
-                // Main chat area
-                ZStack {
-                    // Keep the titlebar over the window material, outside the chat canvas.
-                    // A docked File Changes pane gets the same rounded
-                    // corner the canvas shows the sidebar.
-                    Group {
-                        if windowState.workflowsShowsGrid || isAgentCreation { WorkflowCanvasGrid() }
-                        else {
-                            UnevenRoundedRectangle(
-                                topTrailingRadius: min(theme.radius.xlarge, inspectorWidth), style: .continuous
-                            )
-                            .fill(theme.surface.canvas)
+                    // Sidebar, docked beside the content (regular and wide).
+                    // Stays mounted at its own width while hidden: opening and
+                    // closing only animates the clipped column it slides through,
+                    // so the rail is neither rebuilt nor re-laid out per frame.
+                    let keepsSidebarMounted = layout.breakpoint != .compact && windowState.mainSurface == .chat
+                    let railWidth = sidebarDocked ? sidebarWidth : clampedSidebarWidth
+                    VStack(alignment: .leading, spacing: theme.space.s0) {
+                        if sidebarDocked || keepsSidebarMounted {
+                            navigatorRail(width: railWidth)
+                                .padding(.top, topInset)
+                                .frame(width: railWidth)
                         }
                     }
+                    .frame(width: sidebarWidth, alignment: .topTrailing)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .clipped()
+                    .allowsHitTesting(sidebarDocked)
+                    .disabled(!sidebarDocked)
+                    .accessibilityHidden(!sidebarDocked)
+                    .overlay(alignment: .trailing) {
+                        if sidebarDocked {
+                            sidebarResizeHandle.padding(.top, topInset)
+                        }
+                    }
+                    .zIndex(1)
+
+                    // Main chat area
+                    ZStack {
+                        // Keep the titlebar over the window material, outside the chat canvas.
+                        // A docked File Changes pane gets the same rounded
+                        // corner the canvas shows the sidebar.
+                        Group {
+                            if windowState.workflowsShowsGrid || isAgentCreation {
+                                WorkflowCanvasGrid()
+                            } else {
+                                UnevenRoundedRectangle(
+                                    topTrailingRadius: min(theme.radius.xlarge, inspectorWidth),
+                                    style: .continuous
+                                )
+                                .fill(theme.surface.canvas)
+                            }
+                        }
                         .padding(.top, topInset)
 
-                    // Seasonal snow behind the new-chat greeting; winds down
-                    // once the chat has messages.
-                    if WrappedWindow.isInSeason {
-                        WrappedChatSnowfall(isActive: showsSeasonalSnow, isColorful: !theme.isDark)
-                            .padding(.top, topInset)
-                    }
-
-                    // Paper's creation split reuses the same live thread and
-                    // composer, with the existing draft editor to its right.
-                    VStack(spacing: theme.space.s12) {
-                    if workflowStacked {
-                        workflowCreationPanePicker
-                    }
-                    HStack(alignment: .top, spacing: isCreationLayout ? theme.space.s24 : 0) {
-                    if !workflowStacked || workflowCreationPane == .chat {
-                    VStack(spacing: theme.space.s0) {
-                        // Header
-                        if !isCreationLayout {
-                            chatHeader(contentLeadingX: ChatShellLayout.railWidth + sidebarWidth,
-                                       trailingPaneWidth: inspectorWidth)
+                        // Seasonal snow behind the new-chat greeting; winds down
+                        // once the chat has messages.
+                        if WrappedWindow.isInSeason {
+                            WrappedChatSnowfall(isActive: showsSeasonalSnow, isColorful: !theme.isDark)
+                                .padding(.top, topInset)
                         }
 
-
-                        if let workflowTab = activeWorkflowTab {
-                            WorkflowRunTabView(
-                                windowState: windowState, tabId: workflowTab.tabId,
-                                workflowID: workflowTab.workflowID, runID: workflowTab.runID
-                            )
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            // The header spacer above holds the tab strip;
-                            // scrolled form content must not draw under it.
-                            .clipped()
-                        } else if isCreationLayout || session.hasAnyModel || session.isDiscoveringModels || session.isHarnessAgentActive {
-                            // Content area (show immediately, model discovery is async)
-                            // New Agent opens like New Workflow (the shared
-                            // CreationLanding parts): the question, the
-                            // message box, then ideas under it, centered on
-                            // the page together. The box settles at the foot
-                            // once the chat starts.
-                            if agentBlank {
-                                Spacer(minLength: theme.space.s0)
-                                agentCreatorIntroLead
-                                    .creationLandingColumn(theme, within: theme.space.s16)
-                                    .padding(.bottom, CreationLandingLayout.titleGap(theme))
-                                    .transition(.opacity)
-                            } else if !session.hasVisibleThreadMessages {
-                                if session.isHydratingTranscript {
-                                    // A hibernated tab being woken: its
-                                    // transcript is on its way, so don't
-                                    // flash the new-chat greeting.
-                                    SettingsSpinner()
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                } else if isWorkflowCreation {
-                                    architectChatEmptyState
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                        .transition(.opacity)
-                                } else {
-                                    emptyStateView
-                                }
-                            } else {
-                                PendingLocalSetupStrip(
-                                    session: session, ownsFirstRun: OnboardingFirstRun.shared.ownsSession(session))
-                                // Message thread. While a prompt
-                                // overlay is mounted, blur the thread
-                                // and stop hit-testing so the prompt
-                                // visibly takes the foreground without
-                                // letting taps leak through.
-                                messageThread(effectiveContentWidth)
-                                    .blur(radius: promptOverlayObscuresConversation ? 1.5 : 0)
-                                    .allowsHitTesting(!isPromptOverlayActive)
-                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                                    .animation(theme.motion.springAnimation, value: promptOverlayObscuresConversation)
+                        // Paper's creation split reuses the same live thread and
+                        // composer, with the existing draft editor to its right.
+                        VStack(spacing: theme.space.s12) {
+                            if workflowStacked {
+                                workflowCreationPanePicker
                             }
-
-                            // Mode 2 connection status (connecting / error +
-                            // Retry) shown directly above the composer so the
-                            // gated send has a visible explanation.
-                            // Every notice above the composer shares the input
-                            // card's 20 pt horizontal inset (see
-                            // `FloatingInputCard.inputCard`) so they read as
-                            // one stacked group with the same left/right edges.
-                            remoteAgentConnectionNotice
-                                .readableColumnRow()
-                                .animation(theme.motion.springAnimation, value: windowState.remoteAgentConnectionPhase)
-
-                            // Workspace team agent offline / unpaired /
-                            // connecting, or a read-only teammate
-                            // conversation: explains the locked composer and
-                            // offers Retry / Connect.
-                            if observedSession.workspaceContext?.isServedForTeammate == false {
-                                Text("The agent owner can review this conversation and its history.", bundle: .module)
-                                    .textStyle(.micro)
-                                    .foregroundStyle(theme.text.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .readableColumnRow()
-                            }
-
-                            ChatPersistenceNotice(sessionId: observedSession.sessionId)
-                                .readableColumnRow()
-
-                            // Spaced from the notice above (the repair banner),
-                            // and from the window edge when there is no input
-                            // card below it to do that.
-                            if composerLock != nil {
-                                composerLockNotice
-                                    .padding(.top, theme.space.s8)
-                                    .padding(.bottom, isReadOnlyConversation ? theme.space.s12 : theme.space.s0)
-                                    .readableColumnRow()
-                                    .animation(theme.motion.springAnimation, value: composerLock)
-                            }
-
-                            if let locked = lockedModelUnavailable {
-                                lockedModelUnavailableNotice(locked)
-                                    .padding(.top, theme.space.s8)
-                                    .readableColumnRow()
-                            }
-
-                            ArchitectModelGuidanceNotice(session: observedSession)
-                                .readableColumnRow()
-
-                            // Run-liveness notice (slow / stalled) so a run
-                            // with no visible progress reads as a knowable
-                            // state with a recovery action, not a hang.
-                            runProgressNotice
-                                .readableColumnRow()
-                                .animation(
-                                    theme.motion.springAnimation,
-                                    value: observedSession.runProgress.state
-                                )
-
-                            syncNotice
-                                .readableColumnRow()
-                                .animation(theme.motion.springAnimation, value: observedSession.remoteReply == nil)
-                                .animation(theme.motion.springAnimation, value: observedSession.hostApprovals)
-                                .animation(theme.motion.springAnimation, value: observedSession.hostPrompts)
-                                .task(id: hostedWatchKey) { await watchHostedRun() }
-
-                            // Follow-up suggestions render as a thread row
-                            // beneath the assistant message (see
-                            // `insertFollowUpSuggestionsIfNeeded`), not here.
-
-                            // Floating input card. Dimmed and
-                            // hit-test-disabled while a prompt overlay
-                            // is mounted so the prompt's embedded
-                            // input is the obvious place to type, and
-                            // accidental sends here can't race the
-                            // prompt resolution.
-                            // Hidden on a read-only conversation (a teammate's, or one
-                            // from the paired iPhone): nothing can be sent there, and the
-                            // notice above says where it continues.
-                            if !isReadOnlyConversation {
-                                if let error = observedSession.composerNotice {
-                                    Text(error).textStyle(.caption).foregroundStyle(theme.status.error.foreground)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .readableColumnRow()
-                                }
-                                FloatingInputCard(
-                                    text: $observedSession.input,
-                                    selectedModel: $observedSession.selectedModel,
-                                    pendingAttachments: $observedSession.pendingAttachments,
-                                    isContinuousVoiceMode: $observedSession.isContinuousVoiceMode,
-                                    voiceInputState: $observedSession.voiceInputState,
-                                    showVoiceOverlay: $observedSession.showVoiceOverlay,
-                                    pickerItems: filteredPickerItems,
-                                    activeModelOptions: $observedSession.activeModelOptions,
-                                    modelControls: Binding(
-                                        get: { observedSession.modelControls },
-                                        set: { observedSession.updateModelControls($0) }
-                                    ),
-                                    turnOverrides: $observedSession.nextTurnOverrides,
-                                    isStreaming: observedSession.isSendActiveForComposer
-                                        || observedSession.isWaitingOnHost,
-                                    // Hide Stop ONLY while the redaction review
-                                    // sheet is actually on screen (the sheet owns
-                                    // its own Cancel and the streaming Task is
-                                    // suspended in its continuation). Crucially
-                                    // this is NOT gated on the broader
-                                    // "before first token" window, so Stop stays
-                                    // available during model load / prefill — the
-                                    // long pause a big model spends loading from
-                                    // disk while the typing-indicator shimmer is up.
-                                    isPrivacyReviewSheetVisible: pendingRedactionReview != nil,
-                                    supportsImages: observedSession.composerSupportsImages,
-                                    estimatedContextTokens: observedSession.estimatedContextTokens,
-                                    appliesAgentReasoningDefault: observedSession.appliesAgentReasoningDefault,
-                                    contextBreakdown: observedSession.estimatedContextBreakdown,
-                                    sessionSpendMicro: observedSession.sessionRouterSpendMicro,
-                                    sessionCachedInputLabel: {
-                                        let stats = observedSession.sessionRouterCacheStats
-                                        return OsaurusRouter.formatCachedInputLabel(
-                                            cachedTokens: stats.cachedInputTokens,
-                                            inputTokens: stats.inputTokens
-                                        )
-                                    }(),
-                                    isRouterBilledSession: observedSession.isOsaurusRouterSession,
-                                    workspacePoolLabel: workspacePoolLabel,
-                                    workspacePoolId: poolBillingWorkspaceId,
-                                    imageComposerSettings: $observedSession.imageComposerSettings,
-                                    onSend: { manualText in
-                                        guard windowState.showsConversation, !isPromptOverlayActive,
-                                            observedSession === windowState.session else { return }
-                                        if let manualText = manualText {
-                                            observedSession.input = manualText
-                                        }
-                                        if observedSession.isSendActiveForComposer {
-                                            observedSession.enqueueSend(
-                                                observedSession.input,
-                                                attachments: observedSession.pendingAttachments
+                            HStack(alignment: .top, spacing: isCreationLayout ? theme.space.s24 : 0) {
+                                if !workflowStacked || workflowCreationPane == .chat {
+                                    VStack(spacing: theme.space.s0) {
+                                        // Header
+                                        if !isCreationLayout {
+                                            chatHeader(
+                                                contentLeadingX: ChatShellLayout.railWidth + sidebarWidth,
+                                                trailingPaneWidth: inspectorWidth
                                             )
+                                        }
+
+                                        if let workflowTab = activeWorkflowTab {
+                                            WorkflowRunTabView(
+                                                windowState: windowState,
+                                                tabId: workflowTab.tabId,
+                                                workflowID: workflowTab.workflowID,
+                                                runID: workflowTab.runID
+                                            )
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                            // The header spacer above holds the tab strip;
+                                            // scrolled form content must not draw under it.
+                                            .clipped()
+                                        } else if isCreationLayout || session.hasAnyModel || session.isDiscoveringModels
+                                            || session.isHarnessAgentActive
+                                        {
+                                            // Content area (show immediately, model discovery is async)
+                                            // New Agent opens like New Workflow (the shared
+                                            // CreationLanding parts): the question, the
+                                            // message box, then ideas under it, centered on
+                                            // the page together. The box settles at the foot
+                                            // once the chat starts.
+                                            if agentBlank {
+                                                Spacer(minLength: theme.space.s0)
+                                                agentCreatorIntroLead
+                                                    .creationLandingColumn(theme, within: theme.space.s16)
+                                                    .padding(.bottom, CreationLandingLayout.titleGap(theme))
+                                                    .transition(.opacity)
+                                            } else if !session.hasVisibleThreadMessages {
+                                                if session.isHydratingTranscript {
+                                                    // A hibernated tab being woken: its
+                                                    // transcript is on its way, so don't
+                                                    // flash the new-chat greeting.
+                                                    SettingsSpinner()
+                                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                                } else if isWorkflowCreation {
+                                                    architectChatEmptyState
+                                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                                        .transition(.opacity)
+                                                } else {
+                                                    emptyStateView
+                                                }
+                                            } else {
+                                                PendingLocalSetupStrip(
+                                                    session: session,
+                                                    ownsFirstRun: OnboardingFirstRun.shared.ownsSession(session)
+                                                )
+                                                // Message thread. While a prompt
+                                                // overlay is mounted, blur the thread
+                                                // and stop hit-testing so the prompt
+                                                // visibly takes the foreground without
+                                                // letting taps leak through.
+                                                messageThread(effectiveContentWidth)
+                                                    .blur(radius: promptOverlayObscuresConversation ? 1.5 : 0)
+                                                    .allowsHitTesting(!isPromptOverlayActive)
+                                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                                                    .animation(
+                                                        theme.motion.springAnimation,
+                                                        value: promptOverlayObscuresConversation
+                                                    )
+                                            }
+
+                                            // Mode 2 connection status (connecting / error +
+                                            // Retry) shown directly above the composer so the
+                                            // gated send has a visible explanation.
+                                            // Every notice above the composer shares the input
+                                            // card's 20 pt horizontal inset (see
+                                            // `FloatingInputCard.inputCard`) so they read as
+                                            // one stacked group with the same left/right edges.
+                                            remoteAgentConnectionNotice
+                                                .readableColumnRow()
+                                                .animation(
+                                                    theme.motion.springAnimation,
+                                                    value: windowState.remoteAgentConnectionPhase
+                                                )
+
+                                            // Workspace team agent offline / unpaired /
+                                            // connecting, or a read-only teammate
+                                            // conversation: explains the locked composer and
+                                            // offers Retry / Connect.
+                                            if observedSession.workspaceContext?.isServedForTeammate == false {
+                                                Text(
+                                                    "The agent owner can review this conversation and its history.",
+                                                    bundle: .module
+                                                )
+                                                .textStyle(.micro)
+                                                .foregroundStyle(theme.text.secondary)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .readableColumnRow()
+                                            }
+
+                                            ChatPersistenceNotice(sessionId: observedSession.sessionId)
+                                                .readableColumnRow()
+
+                                            // Spaced from the notice above (the repair banner),
+                                            // and from the window edge when there is no input
+                                            // card below it to do that.
+                                            if composerLock != nil {
+                                                composerLockNotice
+                                                    .padding(.top, theme.space.s8)
+                                                    .padding(
+                                                        .bottom,
+                                                        isReadOnlyConversation ? theme.space.s12 : theme.space.s0
+                                                    )
+                                                    .readableColumnRow()
+                                                    .animation(theme.motion.springAnimation, value: composerLock)
+                                            }
+
+                                            if let locked = lockedModelUnavailable {
+                                                lockedModelUnavailableNotice(locked)
+                                                    .padding(.top, theme.space.s8)
+                                                    .readableColumnRow()
+                                            }
+
+                                            ArchitectModelGuidanceNotice(session: observedSession)
+                                                .readableColumnRow()
+
+                                            // Run-liveness notice (slow / stalled) so a run
+                                            // with no visible progress reads as a knowable
+                                            // state with a recovery action, not a hang.
+                                            runProgressNotice
+                                                .readableColumnRow()
+                                                .animation(
+                                                    theme.motion.springAnimation,
+                                                    value: observedSession.runProgress.state
+                                                )
+
+                                            syncNotice
+                                                .readableColumnRow()
+                                                .animation(
+                                                    theme.motion.springAnimation,
+                                                    value: observedSession.remoteReply == nil
+                                                )
+                                                .animation(
+                                                    theme.motion.springAnimation,
+                                                    value: observedSession.hostApprovals
+                                                )
+                                                .animation(
+                                                    theme.motion.springAnimation,
+                                                    value: observedSession.hostPrompts
+                                                )
+                                                .task(id: hostedWatchKey) { await watchHostedRun() }
+
+                                            // Follow-up suggestions render as a thread row
+                                            // beneath the assistant message (see
+                                            // `insertFollowUpSuggestionsIfNeeded`), not here.
+
+                                            // Floating input card. Dimmed and
+                                            // hit-test-disabled while a prompt overlay
+                                            // is mounted so the prompt's embedded
+                                            // input is the obvious place to type, and
+                                            // accidental sends here can't race the
+                                            // prompt resolution.
+                                            // Hidden on a read-only conversation (a teammate's, or one
+                                            // from the paired iPhone): nothing can be sent there, and the
+                                            // notice above says where it continues.
+                                            if !isReadOnlyConversation {
+                                                if let error = observedSession.composerNotice {
+                                                    Text(error).textStyle(.caption).foregroundStyle(
+                                                        theme.status.error.foreground
+                                                    )
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                    .readableColumnRow()
+                                                }
+                                                FloatingInputCard(
+                                                    text: $observedSession.input,
+                                                    selectedModel: $observedSession.selectedModel,
+                                                    pendingAttachments: $observedSession.pendingAttachments,
+                                                    isContinuousVoiceMode: $observedSession.isContinuousVoiceMode,
+                                                    voiceInputState: $observedSession.voiceInputState,
+                                                    showVoiceOverlay: $observedSession.showVoiceOverlay,
+                                                    pickerItems: filteredPickerItems,
+                                                    activeModelOptions: $observedSession.activeModelOptions,
+                                                    modelControls: Binding(
+                                                        get: { observedSession.modelControls },
+                                                        set: { observedSession.updateModelControls($0) }
+                                                    ),
+                                                    turnOverrides: $observedSession.nextTurnOverrides,
+                                                    isStreaming: observedSession.isSendActiveForComposer
+                                                        || observedSession.isWaitingOnHost,
+                                                    // Hide Stop ONLY while the redaction review
+                                                    // sheet is actually on screen (the sheet owns
+                                                    // its own Cancel and the streaming Task is
+                                                    // suspended in its continuation). Crucially
+                                                    // this is NOT gated on the broader
+                                                    // "before first token" window, so Stop stays
+                                                    // available during model load / prefill — the
+                                                    // long pause a big model spends loading from
+                                                    // disk while the typing-indicator shimmer is up.
+                                                    isPrivacyReviewSheetVisible: pendingRedactionReview != nil,
+                                                    supportsImages: observedSession.composerSupportsImages,
+                                                    estimatedContextTokens: observedSession.estimatedContextTokens,
+                                                    appliesAgentReasoningDefault: observedSession
+                                                        .appliesAgentReasoningDefault,
+                                                    contextBreakdown: observedSession.estimatedContextBreakdown,
+                                                    sessionSpendMicro: observedSession.sessionRouterSpendMicro,
+                                                    sessionCachedInputLabel: {
+                                                        let stats = observedSession.sessionRouterCacheStats
+                                                        return OsaurusRouter.formatCachedInputLabel(
+                                                            cachedTokens: stats.cachedInputTokens,
+                                                            inputTokens: stats.inputTokens
+                                                        )
+                                                    }(),
+                                                    isRouterBilledSession: observedSession.isOsaurusRouterSession,
+                                                    workspacePoolLabel: workspacePoolLabel,
+                                                    workspacePoolId: poolBillingWorkspaceId,
+                                                    imageComposerSettings: $observedSession.imageComposerSettings,
+                                                    onSend: { manualText in
+                                                        guard windowState.showsConversation, !isPromptOverlayActive,
+                                                            observedSession === windowState.session
+                                                        else { return }
+                                                        if let manualText = manualText {
+                                                            observedSession.input = manualText
+                                                        }
+                                                        if observedSession.isSendActiveForComposer {
+                                                            observedSession.enqueueSend(
+                                                                observedSession.input,
+                                                                attachments: observedSession.pendingAttachments
+                                                            )
+                                                        } else {
+                                                            observedSession.sendCurrent(directUserSend: true)
+                                                        }
+                                                    },
+                                                    onStop: {
+                                                        windowState.stopActiveRun()
+                                                    },
+                                                    focusTrigger: focusTrigger,
+                                                    focusController: composerController,
+                                                    agentId: windowState.agentId,
+                                                    windowId: windowState.windowId,
+                                                    isCompact: layout.usesCompactComposer || isCreationLayout,
+                                                    isEmptyChat: !observedSession.hasVisibleThreadMessages,
+                                                    onClearChat: { observedSession.reset() },
+                                                    onDraftChange: { observedSession.noteComposerDraft($0) },
+                                                    onWillRehydrate: { observedSession.promoteComposerDraft() },
+                                                    modelSwitchContinuityWarning:
+                                                        observedSession.modelSwitchContinuityWarning,
+                                                    onDismissModelSwitchContinuityWarning: {
+                                                        observedSession.modelSwitchContinuityWarning = nil
+                                                    },
+                                                    onCaptureScreenshot: {
+                                                        observedSession.captureScreenshotFromSlashCommand()
+                                                    },
+                                                    onGenerateTitle: {
+                                                        observedSession.generateTitleFromSlashCommand()
+                                                    },
+                                                    onSkillSelected: { skillId in
+                                                        observedSession.pendingOneOffSkillId = skillId
+                                                    },
+                                                    pendingSkillId: $observedSession.pendingOneOffSkillId,
+                                                    autoSpeakAssistant: $observedSession.autoSpeakAssistant,
+                                                    queuedSend: $observedSession.queuedSend,
+                                                    onSendNow: { observedSession.sendNowInterrupting() },
+                                                    onCancelQueued: { observedSession.cancelQueuedSend() },
+                                                    onAddCredits: { showTopUpSheet = true },
+                                                    modelPin: composerModelPin,
+                                                    isPinnedModelUnavailable: lockedModelUnavailable != nil,
+                                                    pinnedModelLabel: pinnedModelChipLabel,
+                                                    remoteConnectionPending: windowState.remoteAgentConnectionPhase
+                                                        == .connecting,
+                                                    composerLock: composerLock,
+                                                    sendBlocked: composerSendBlocked,
+                                                    isRemoteAgentRun: isRemoteAgentChrome,
+                                                    inputHistoryProvider: { [weak observedSession] in
+                                                        guard let observedSession else { return [] }
+                                                        return ChatInputHistory.entries(from: observedSession.turns)
+                                                    },
+                                                    inputHistoryKey: observedSession.sessionId,
+                                                    compactionState: observedSession.compactionState,
+                                                    canCompactConversation: observedSession
+                                                        .canManuallyCompactConversation,
+                                                    onCompactConversation: {
+                                                        observedSession.requestManualCompaction()
+                                                    },
+                                                    warmupController: observedSession.warmupController,
+                                                    folderState: observedSession.folderState,
+                                                    placeholderIdeas: composerPlaceholderIdeas,
+                                                    minimumEditorHeight: isCreationLayout ? 48 : 52,
+                                                    minimumCardHeight: 104
+                                                )
+                                                // Passed through the environment rather than as
+                                                // an init argument: the initializer above is at
+                                                // the type-checker's limit already.
+                                                .composerSessionEnvironment(observedSession)
+                                                .environment(
+                                                    \.composerAllowsWorkflowSelection,
+                                                    windowState.mainSurface != .workflows
+                                                )
+                                                .environment(
+                                                    \.privacyComposerContext,
+                                                    observedSession.privacyComposerContext
+                                                )
+                                                .modifier(WorkflowCreationComposerFrame(isActive: isCreationLayout))
+                                                .frame(maxWidth: landingComposerWidth ?? layout.composerFrameWidth)
+                                                .padding(.horizontal, landingComposerInset)
+                                                .frame(maxWidth: .infinity)
+                                                .opacity(isPromptOverlayActive ? 0.55 : 1.0)
+                                                .allowsHitTesting(!isPromptOverlayActive)
+                                                .disabled(isPromptOverlayActive)
+                                                .animation(theme.motion.springAnimation, value: isPromptOverlayActive)
+                                            }
+                                            if agentBlank {
+                                                agentCreatorIntroTrail
+                                                    .creationLandingColumn(theme, within: theme.space.s16)
+                                                    .padding(.top, CreationLandingLayout.rowGap(theme))
+                                                    .transition(.opacity)
+                                                Spacer(minLength: theme.space.s0)
+                                            }
                                         } else {
-                                            observedSession.sendCurrent(directUserSend: true)
+                                            // No models empty state
+                                            ChatEmptyState(
+                                                hasModels: false,
+                                                selectedModel: nil,
+                                                agents: windowState.agents,
+                                                activeAgentId: windowState.agentId,
+                                                quickActions: emptyStateQuickActions,
+                                                onOpenModelManager: {
+                                                    AppDelegate.shared?.showManagementWindow(initialTab: .models)
+                                                },
+                                                onUseFoundation: windowState.foundationModelAvailable
+                                                    && lockedAgentModel == nil
+                                                    ? {
+                                                        session.selectedModel =
+                                                            session.pickerItems.firstChatCapable?.id ?? "foundation"
+                                                    } : nil,
+                                                onQuickAction: { _ in },
+                                                onOpenOnboarding: {
+                                                    // If onboarding was already completed, just refresh models
+                                                    // Don't reset onboarding - the user just finished it
+                                                    if !OnboardingService.shared.shouldShowOnboarding {
+                                                        Task { @MainActor in
+                                                            await session.refreshPickerItems()
+                                                        }
+                                                        return
+                                                    }
+                                                    // Only reset for users who never completed onboarding
+                                                    OnboardingService.shared.resetOnboarding()
+                                                    // Close this window so user can focus on onboarding
+                                                    ChatWindowManager.shared.closeWindow(id: windowState.windowId)
+                                                    // Show onboarding window
+                                                    AppDelegate.shared?.showOnboardingWindow()
+                                                },
+                                                onRetryConnection: {
+                                                    // Reconnect the managed Osaurus Router and any
+                                                    // enabled providers, then re-resolve the picker.
+                                                    await RemoteProviderManager.shared.connectEnabledProviders()
+                                                    await session.refreshPickerItems()
+                                                },
+                                                onOpenProviders: {
+                                                    AppDelegate.shared?.showManagementWindow(initialTab: .providers)
+                                                },
+                                            )
                                         }
-                                    },
-                                    onStop: {
-                                        windowState.stopActiveRun()
-                                    },
-                                    focusTrigger: focusTrigger,
-                                    focusController: composerController,
-                                    agentId: windowState.agentId,
-                                    windowId: windowState.windowId,
-                                    isCompact: layout.usesCompactComposer || isCreationLayout,
-                                    isEmptyChat: !observedSession.hasVisibleThreadMessages,
-                                    onClearChat: { observedSession.reset() },
-                                    onDraftChange: { observedSession.noteComposerDraft($0) },
-                                    onWillRehydrate: { observedSession.promoteComposerDraft() },
-                                    modelSwitchContinuityWarning:
-                                        observedSession.modelSwitchContinuityWarning,
-                                    onDismissModelSwitchContinuityWarning: {
-                                        observedSession.modelSwitchContinuityWarning = nil
-                                    },
-                                    onCaptureScreenshot: { observedSession.captureScreenshotFromSlashCommand() },
-                                    onGenerateTitle: { observedSession.generateTitleFromSlashCommand() },
-                                    onSkillSelected: { skillId in
-                                        observedSession.pendingOneOffSkillId = skillId
-                                    },
-                                    pendingSkillId: $observedSession.pendingOneOffSkillId,
-                                    autoSpeakAssistant: $observedSession.autoSpeakAssistant,
-                                    queuedSend: $observedSession.queuedSend,
-                                    onSendNow: { observedSession.sendNowInterrupting() },
-                                    onCancelQueued: { observedSession.cancelQueuedSend() },
-                                    onAddCredits: { showTopUpSheet = true },
-                                    modelPin: composerModelPin,
-                                    isPinnedModelUnavailable: lockedModelUnavailable != nil,
-                                    pinnedModelLabel: pinnedModelChipLabel,
-                                    remoteConnectionPending: windowState.remoteAgentConnectionPhase
-                                        == .connecting,
-                                    composerLock: composerLock,
-                                    sendBlocked: composerSendBlocked,
-                                    isRemoteAgentRun: isRemoteAgentChrome,
-                                    inputHistoryProvider: { [weak observedSession] in
-                                        guard let observedSession else { return [] }
-                                        return ChatInputHistory.entries(from: observedSession.turns)
-                                    },
-                                    inputHistoryKey: observedSession.sessionId,
-                                    compactionState: observedSession.compactionState,
-                                    canCompactConversation: observedSession
-                                        .canManuallyCompactConversation,
-                                    onCompactConversation: {
-                                        observedSession.requestManualCompaction()
-                                    },
-                                    warmupController: observedSession.warmupController,
-                                    folderState: observedSession.folderState,
-                                    placeholderIdeas: composerPlaceholderIdeas,
-                                    minimumEditorHeight: isCreationLayout ? 48 : 52,
-                                    minimumCardHeight: 104
-                                )
-                                // Passed through the environment rather than as
-                                // an init argument: the initializer above is at
-                                // the type-checker's limit already.
-                                .composerSessionEnvironment(observedSession)
-                                .environment(\.composerAllowsWorkflowSelection, windowState.mainSurface != .workflows)
-                                .environment(\.privacyComposerContext, observedSession.privacyComposerContext)
-                                .modifier(WorkflowCreationComposerFrame(isActive: isCreationLayout))
-                                .frame(maxWidth: landingComposerWidth ?? layout.composerFrameWidth)
-                                .padding(.horizontal, landingComposerInset)
-                                .frame(maxWidth: .infinity)
-                                .opacity(isPromptOverlayActive ? 0.55 : 1.0)
-                                .allowsHitTesting(!isPromptOverlayActive)
-                                .disabled(isPromptOverlayActive)
-                                .animation(theme.motion.springAnimation, value: isPromptOverlayActive)
-                            }
-                            if agentBlank {
-                                agentCreatorIntroTrail
-                                    .creationLandingColumn(theme, within: theme.space.s16)
-                                    .padding(.top, CreationLandingLayout.rowGap(theme))
-                                    .transition(.opacity)
-                                Spacer(minLength: theme.space.s0)
-                            }
-                        } else {
-                            // No models empty state
-                            ChatEmptyState(
-                                hasModels: false,
-                                selectedModel: nil,
-                                agents: windowState.agents,
-                                activeAgentId: windowState.agentId,
-                                quickActions: emptyStateQuickActions,
-                                onOpenModelManager: {
-                                    AppDelegate.shared?.showManagementWindow(initialTab: .models)
-                                },
-                                onUseFoundation: windowState.foundationModelAvailable && lockedAgentModel == nil
-                                    ? {
-                                        session.selectedModel = session.pickerItems.firstChatCapable?.id ?? "foundation"
-                                    } : nil,
-                                onQuickAction: { _ in },
-                                onOpenOnboarding: {
-                                    // If onboarding was already completed, just refresh models
-                                    // Don't reset onboarding - the user just finished it
-                                    if !OnboardingService.shared.shouldShowOnboarding {
-                                        Task { @MainActor in
-                                            await session.refreshPickerItems()
-                                        }
-                                        return
                                     }
-                                    // Only reset for users who never completed onboarding
-                                    OnboardingService.shared.resetOnboarding()
-                                    // Close this window so user can focus on onboarding
-                                    ChatWindowManager.shared.closeWindow(id: windowState.windowId)
-                                    // Show onboarding window
-                                    AppDelegate.shared?.showOnboardingWindow()
-                                },
-                                onRetryConnection: {
-                                    // Reconnect the managed Osaurus Router and any
-                                    // enabled providers, then re-resolve the picker.
-                                    await RemoteProviderManager.shared.connectEnabledProviders()
-                                    await session.refreshPickerItems()
-                                },
-                                onOpenProviders: {
-                                    AppDelegate.shared?.showManagementWindow(initialTab: .providers)
-                                },
-                            )
-                        }
-                    }
-                    .animation(
-                        theme.motion.springAnimation(responseMultiplier: 0.9),
-                        value: session.hasVisibleThreadMessages
-                    )
-                    .modifier(
-                        WorkflowCreationChatFrame(isActive: isCreationLayout && !agentBlank, width: workflowChatWidth))
-                    // Prompt cards belong to the conversation they ask about:
-                    // scoped to this column, never over the sidebar. Beside a
-                    // draft they cover the whole split instead (below).
-                    .overlay {
-                        if promptPlacement == .composer { promptOverlayLayer }
-                    }
-                    .overlay(alignment: .trailing) {
-                        if let width = workflowChatWidth, let range = workflowChatRange {
-                            creationChatResizeHandle(width: width, range: range)
-                        }
-                    }
-                    }
-                    if workflowSplit && (!workflowStacked || workflowCreationPane == .workflow) {
-                        // A centered prompt card overlaps the draft. Its
-                        // scroll view is AppKit-backed and would take the
-                        // card's clicks, like the thread's (see above).
-                        Group {
-                        if isAgentCreation {
-                            AgentDraftPanel(
-                                sessionId: session.sessionId,
-                                isGenerating: session.isStreaming,
-                                onStopGenerating: { session.stop() },
-                                userMessageCount: session.turns.filter { $0.role == .user && $0.origin != .authored }.count,
-                                onStartChat: { windowState.startNewChat(with: $0) },
-                                onCreated: { windowState.finishAgentCreation(createdAgentId: $0) },
-                                startsEditing: windowState.agentCreatorFillingIn,
-                                isAsking: session.promptQueue.current != nil,
-                                onDiscard: { windowState.discardAgentCreation() })
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                                .transition(.opacity.combined(with: .move(edge: .trailing)))
-                        } else {
-                            ArchitectSidebarPanel(
-                                sessionId: session.sessionId,
-                                isGenerating: session.isStreaming,
-                                onAsk: { session.input = $0 },
-                                onSend: { session.send($0) },
-                                onBrowse: { windowState.showWorkflowsHome(tab: .all) },
-                                onDelete: { draft in
-                                    ArchitectLauncher.delete(draft, stopping: session)
-                                    windowState.showWorkflowsHome()
-                                })
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .transition(.opacity.combined(with: .move(edge: .trailing)))
-                        }
-                        }
-                        .allowsHitTesting(!(promptPlacement == .centered && isPromptOverlayActive))
-                    }
-                    }
-                    }
-                    // A question while the chat sits beside its draft pauses
-                    // both: one scrim over the split, the card centered on it.
-                    .overlay {
-                        if promptPlacement == .centered {
-                            promptOverlayLayer
-                                .environment(\.promptOverlayPlacement, .centered)
-                                .clipShape(RoundedRectangle(cornerRadius: theme.radius.xlarge, style: .continuous))
-                        }
-                    }
-                    .padding(.horizontal, isCreationLayout ? theme.space.s16 : 0)
-                    .padding(.top, isCreationLayout ? topInset + theme.space.s16 : 0)
-                    .padding(.bottom, isCreationLayout ? theme.space.s16 : 0)
-                    .animation(animatesShellLayout ? theme.motion.standard : nil, value: isCreationLayout)
-                    .animation(animatesShellLayout ? theme.motion.springAnimation : nil, value: architectBlank)
-                    .animation(animatesShellLayout ? theme.motion.springAnimation : nil, value: agentBlank)
-                    .opacity(isChatContentCovered ? 0 : 1)
-                    .animation(isChatContentCovered ? nil : theme.motion.quick, value: isChatContentCovered)
-                    .allowsHitTesting(!isChatContentCovered)
-                    .disabled(isChatContentCovered)
-                    .accessibilityHidden(isChatContentCovered)
-                    .lessonCoachCovered(isChatContentCovered)
-
-                    ZStack {
-                        if windowState.mainSurface == .workflows && windowState.showsWorkflowLibrary {
-                            let workflowsLayout = ChatShellLayout.sidebarDestination(
-                                windowWidth: proxy.size.width,
-                                showsSidebar: windowState.showWorkflowsSidebar,
-                                isDrawerPresented: windowState.isWorkflowsDrawerPresented,
-                                preferredSidebarWidth: clampedSidebarWidth,
-                                railWidth: ChatShellLayout.railWidth)
-                            WorkflowMainDestination(
-                                windowState: windowState,
-                                sidebarMode: workflowsLayout.sidebarMode,
-                                sidebarWidth: workflowsLayout.sidebarWidth,
-                                sidebarWidthRange: Self.sidebarWidthRange,
-                                storedSidebarWidth: $storedSidebarWidth,
-                                liveSidebarWidth: $liveSidebarWidth
-                            )
-                            .equatable()
-                            .pageArrival(backdrop: false)
-                                .padding(.top, Self.headerHeight(theme))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .transition(pageTransition)
-                        } else if windowState.mainSurface == .chat, case .allChats(let request) = windowState.chatPage {
-                            // Like Insights and Settings: the titlebar strip
-                            // stays window material and the page names itself.
-                            VStack(spacing: theme.space.s0) {
-                                Color.clear.frame(height: Self.headerHeight(theme))
-                                AllChatsPage(
-                                    windowState: windowState,
-                                    request: request,
-                                    scope: .chat(windowState.windowId),
-                                    onSelect: { data in
-                                        windowState.loadSession(data)
-                                        isPinnedToBottom = true
-                                    },
-                                    onOpenInNewTab: { windowState.openSessionInNewTab($0) }
-                                )
-                                .background(theme.surface.canvas)
-                                .pageArrival()
+                                    .animation(
+                                        theme.motion.springAnimation(responseMultiplier: 0.9),
+                                        value: session.hasVisibleThreadMessages
+                                    )
+                                    .modifier(
+                                        WorkflowCreationChatFrame(
+                                            isActive: isCreationLayout && !agentBlank,
+                                            width: workflowChatWidth
+                                        )
+                                    )
+                                    // Prompt cards belong to the conversation they ask about:
+                                    // scoped to this column, never over the sidebar. Beside a
+                                    // draft they cover the whole split instead (below).
+                                    .overlay {
+                                        if promptPlacement == .composer { promptOverlayLayer }
+                                    }
+                                    .overlay(alignment: .trailing) {
+                                        if let width = workflowChatWidth, let range = workflowChatRange {
+                                            creationChatResizeHandle(width: width, range: range)
+                                        }
+                                    }
+                                }
+                                if workflowSplit && (!workflowStacked || workflowCreationPane == .workflow) {
+                                    // A centered prompt card overlaps the draft. Its
+                                    // scroll view is AppKit-backed and would take the
+                                    // card's clicks, like the thread's (see above).
+                                    Group {
+                                        if isAgentCreation {
+                                            AgentDraftPanel(
+                                                sessionId: session.sessionId,
+                                                isGenerating: session.isStreaming,
+                                                onStopGenerating: { session.stop() },
+                                                userMessageCount: session.turns.filter {
+                                                    $0.role == .user && $0.origin != .authored
+                                                }.count,
+                                                onStartChat: { windowState.startNewChat(with: $0) },
+                                                onCreated: { windowState.finishAgentCreation(createdAgentId: $0) },
+                                                startsEditing: windowState.agentCreatorFillingIn,
+                                                isAsking: session.promptQueue.current != nil,
+                                                onDiscard: { windowState.discardAgentCreation() }
+                                            )
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                                            .transition(.opacity.combined(with: .move(edge: .trailing)))
+                                        } else {
+                                            ArchitectSidebarPanel(
+                                                sessionId: session.sessionId,
+                                                isGenerating: session.isStreaming,
+                                                onAsk: { session.input = $0 },
+                                                onSend: { session.send($0) },
+                                                onBrowse: { windowState.showWorkflowsHome(tab: .all) },
+                                                onDelete: { draft in
+                                                    ArchitectLauncher.delete(draft, stopping: session)
+                                                    windowState.showWorkflowsHome()
+                                                }
+                                            )
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                            .transition(.opacity.combined(with: .move(edge: .trailing)))
+                                        }
+                                    }
+                                    .allowsHitTesting(!(promptPlacement == .centered && isPromptOverlayActive))
+                                }
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .settingsTitleBarBack(
-                                SettingsBackDestination(title: "Chat") { windowState.showConversation() })
-                            .transition(pageTransition)
-                        } else if windowState.mainSurface == .home {
-                            let spacesLayout = ChatShellLayout.sidebarDestination(
-                                windowWidth: proxy.size.width,
-                                showsSidebar: windowState.showSpacesSidebar,
-                                isDrawerPresented: windowState.isSpacesDrawerPresented,
-                                preferredSidebarWidth: clampedSidebarWidth,
-                                railWidth: ChatShellLayout.railWidth)
-                            SpacesMainDestination(
-                                windowState: windowState,
-                                sidebarMode: spacesLayout.sidebarMode,
-                                sidebarWidth: spacesLayout.sidebarWidth,
-                                sidebarWidthRange: Self.sidebarWidthRange,
-                                storedSidebarWidth: $storedSidebarWidth,
-                                liveSidebarWidth: $liveSidebarWidth
-                            )
-                            .equatable()
-                            .pageArrival()
-                            .padding(.top, Self.headerHeight(theme))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .transition(pageTransition)
-                        } else if windowState.mainSurface == .insights {
-                            InsightsView()
-                                .pageArrival()
-                                .padding(.top, Self.headerHeight(theme))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .transition(pageTransition)
-                        } else if windowState.mainSurface == .help {
-                            HelpView()
-                                .pageArrival()
-                                .padding(.top, Self.headerHeight(theme))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .transition(pageTransition)
-                        } else if windowState.mainSurface == .settings {
-                            SettingsMainDestination(
-                                topInset: topInset,
-                                sidebarWidth: clampedSidebarWidth,
-                                isSidebarCollapsed: windowState.isSettingsSidebarCollapsed,
-                                sidebarWidthRange: Self.sidebarWidthRange,
-                                storedSidebarWidth: $storedSidebarWidth,
-                                liveSidebarWidth: $liveSidebarWidth,
-                                searchFocusRequest: windowState.settingsSearchFocusRequestID,
-                                onPageBack: { windowState.setPageBack($0) }
-                            )
-                            .equatable()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .transition(pageTransition)
                         }
-                    }
-                    .collectsSettingsBackInTitleBar { windowState.setPageBack($0) }
-                    .zIndex(2)
-                }
-                .environment(\.workflowSharedGrid, windowState.workflowsShowsGrid)
-                // Seasonal snow settling on the composer's top edge; it
-                // winds down with the background snow.
-                .wrappedSnowPile(
-                    isActive: showsSeasonalSnow,
-                    isShown: isChatSurfaceShown,
-                    isColorful: !theme.isDark,
-                    onShake: { snowShakenOff = true }
-                )
-                // Shaken-off snow stays off for this chat only: it returns once the
-                // chat gets messages or a different or new chat opens, but not
-                // when another page covers this one for a while.
-                .onChange(of: session.hasVisibleThreadMessages) { _, has in
-                    if has { snowShakenOff = false }
-                }
-                .onChange(of: session.sessionId) { _, _ in snowShakenOff = false }
-                .onChange(of: session.freshChatCount) { _, _ in snowShakenOff = false }
-                // Computer Use gated-action confirmations. Process-wide queue so
-                // the in-tool loop (which has no ChatSession handle) can park a
-                // request the user resolves; rendered above the input bar like the
-                // other prompt cards, inside the content column, only in the
-                // window of the chat that asked.
-                .overlay {
-                    ComputerUseConfirmOverlay(
-                        hostWindowId: windowState.windowId,
-                        activeSessionId: windowState.session.sessionId
-                    )
-                }
-                // Compact windows: the sidebar floats over the content
-                // instead of squeezing it.
-                .overlay { compactSidebarOverlay(layout: layout) }
+                        // A question while the chat sits beside its draft pauses
+                        // both: one scrim over the split, the card centered on it.
+                        .overlay {
+                            if promptPlacement == .centered {
+                                promptOverlayLayer
+                                    .environment(\.promptOverlayPlacement, .centered)
+                                    .clipShape(RoundedRectangle(cornerRadius: theme.radius.xlarge, style: .continuous))
+                            }
+                        }
+                        .padding(.horizontal, isCreationLayout ? theme.space.s16 : 0)
+                        .padding(.top, isCreationLayout ? topInset + theme.space.s16 : 0)
+                        .padding(.bottom, isCreationLayout ? theme.space.s16 : 0)
+                        .animation(animatesShellLayout ? theme.motion.standard : nil, value: isCreationLayout)
+                        .animation(animatesShellLayout ? theme.motion.springAnimation : nil, value: architectBlank)
+                        .animation(animatesShellLayout ? theme.motion.springAnimation : nil, value: agentBlank)
+                        .opacity(isChatContentCovered ? 0 : 1)
+                        .animation(isChatContentCovered ? nil : theme.motion.quick, value: isChatContentCovered)
+                        .allowsHitTesting(!isChatContentCovered)
+                        .disabled(isChatContentCovered)
+                        .accessibilityHidden(isChatContentCovered)
+                        .lessonCoachCovered(isChatContentCovered)
 
-                // The column a wide window sets aside for File Changes,
-                // on the window material like the sidebar.
-                dockedContextColumn(
-                    width: inspectorWidth,
-                    paneWidth: ChatShellLayout.dockedContextWidth(
-                        available: max(0, proxy.size.width - ChatShellLayout.railWidth),
-                        sidebarWidth: sidebarWidth, preferred: ChatShellLayout.reservedContextWidth),
-                    mounted: windowState.mainSurface == .chat && windowState.hasContextPanel
-                        && ChatShellLayout.contextReservesColumn(layout.breakpoint))
+                        ZStack {
+                            if windowState.mainSurface == .workflows && windowState.showsWorkflowLibrary {
+                                let workflowsLayout = ChatShellLayout.sidebarDestination(
+                                    windowWidth: proxy.size.width,
+                                    showsSidebar: windowState.showWorkflowsSidebar,
+                                    isDrawerPresented: windowState.isWorkflowsDrawerPresented,
+                                    preferredSidebarWidth: clampedSidebarWidth,
+                                    railWidth: ChatShellLayout.railWidth
+                                )
+                                WorkflowMainDestination(
+                                    windowState: windowState,
+                                    sidebarMode: workflowsLayout.sidebarMode,
+                                    sidebarWidth: workflowsLayout.sidebarWidth,
+                                    sidebarWidthRange: Self.sidebarWidthRange,
+                                    storedSidebarWidth: $storedSidebarWidth,
+                                    liveSidebarWidth: $liveSidebarWidth
+                                )
+                                .equatable()
+                                .pageArrival(backdrop: false)
+                                .padding(.top, Self.headerHeight(theme))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .transition(pageTransition)
+                            } else if windowState.mainSurface == .chat,
+                                case .allChats(let request) = windowState.chatPage
+                            {
+                                // Like Insights and Settings: the titlebar strip
+                                // stays window material and the page names itself.
+                                VStack(spacing: theme.space.s0) {
+                                    Color.clear.frame(height: Self.headerHeight(theme))
+                                    AllChatsPage(
+                                        windowState: windowState,
+                                        request: request,
+                                        scope: .chat(windowState.windowId),
+                                        onSelect: { data in
+                                            windowState.loadSession(data)
+                                            isPinnedToBottom = true
+                                        },
+                                        onOpenInNewTab: { windowState.openSessionInNewTab($0) }
+                                    )
+                                    .background(theme.surface.canvas)
+                                    .pageArrival()
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .settingsTitleBarBack(
+                                    SettingsBackDestination(title: "Chat") { windowState.showConversation() }
+                                )
+                                .transition(pageTransition)
+                            } else if windowState.mainSurface == .home {
+                                let spacesLayout = ChatShellLayout.sidebarDestination(
+                                    windowWidth: proxy.size.width,
+                                    showsSidebar: windowState.showSpacesSidebar,
+                                    isDrawerPresented: windowState.isSpacesDrawerPresented,
+                                    preferredSidebarWidth: clampedSidebarWidth,
+                                    railWidth: ChatShellLayout.railWidth
+                                )
+                                SpacesMainDestination(
+                                    windowState: windowState,
+                                    sidebarMode: spacesLayout.sidebarMode,
+                                    sidebarWidth: spacesLayout.sidebarWidth,
+                                    sidebarWidthRange: Self.sidebarWidthRange,
+                                    storedSidebarWidth: $storedSidebarWidth,
+                                    liveSidebarWidth: $liveSidebarWidth
+                                )
+                                .equatable()
+                                .pageArrival()
+                                .padding(.top, Self.headerHeight(theme))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .transition(pageTransition)
+                            } else if windowState.mainSurface == .insights {
+                                InsightsView()
+                                    .pageArrival()
+                                    .padding(.top, Self.headerHeight(theme))
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .transition(pageTransition)
+                            } else if windowState.mainSurface == .help {
+                                HelpView()
+                                    .pageArrival()
+                                    .padding(.top, Self.headerHeight(theme))
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .transition(pageTransition)
+                            } else if windowState.mainSurface == .settings {
+                                SettingsMainDestination(
+                                    topInset: topInset,
+                                    sidebarWidth: clampedSidebarWidth,
+                                    isSidebarCollapsed: windowState.isSettingsSidebarCollapsed,
+                                    sidebarWidthRange: Self.sidebarWidthRange,
+                                    storedSidebarWidth: $storedSidebarWidth,
+                                    liveSidebarWidth: $liveSidebarWidth,
+                                    searchFocusRequest: windowState.settingsSearchFocusRequestID,
+                                    onPageBack: { windowState.setPageBack($0) }
+                                )
+                                .equatable()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .transition(pageTransition)
+                            }
+                        }
+                        .collectsSettingsBackInTitleBar { windowState.setPageBack($0) }
+                        .zIndex(2)
+                    }
+                    .environment(\.workflowSharedGrid, windowState.workflowsShowsGrid)
+                    // Seasonal snow settling on the composer's top edge; it
+                    // winds down with the background snow.
+                    .wrappedSnowPile(
+                        isActive: showsSeasonalSnow,
+                        isShown: isChatSurfaceShown,
+                        isColorful: !theme.isDark,
+                        onShake: { snowShakenOff = true }
+                    )
+                    // Shaken-off snow stays off for this chat only: it returns once the
+                    // chat gets messages or a different or new chat opens, but not
+                    // when another page covers this one for a while.
+                    .onChange(of: session.hasVisibleThreadMessages) { _, has in
+                        if has { snowShakenOff = false }
+                    }
+                    .onChange(of: session.sessionId) { _, _ in snowShakenOff = false }
+                    .onChange(of: session.freshChatCount) { _, _ in snowShakenOff = false }
+                    // Computer Use gated-action confirmations. Process-wide queue so
+                    // the in-tool loop (which has no ChatSession handle) can park a
+                    // request the user resolves; rendered above the input bar like the
+                    // other prompt cards, inside the content column, only in the
+                    // window of the chat that asked.
+                    .overlay {
+                        ComputerUseConfirmOverlay(
+                            hostWindowId: windowState.windowId,
+                            activeSessionId: windowState.session.sessionId
+                        )
+                    }
+                    // Compact windows: the sidebar floats over the content
+                    // instead of squeezing it.
+                    .overlay { compactSidebarOverlay(layout: layout) }
+
+                    // The column a wide window sets aside for File Changes,
+                    // on the window material like the sidebar.
+                    dockedContextColumn(
+                        width: inspectorWidth,
+                        paneWidth: ChatShellLayout.dockedContextWidth(
+                            available: max(0, proxy.size.width - ChatShellLayout.railWidth),
+                            sidebarWidth: sidebarWidth,
+                            preferred: ChatShellLayout.reservedContextWidth
+                        ),
+                        mounted: windowState.mainSurface == .chat && windowState.hasContextPanel
+                            && ChatShellLayout.contextReservesColumn(layout.breakpoint)
+                    )
                 }
                 // Everything beside the rail meets it with one rounded
                 // corner, whichever surface or sidebar is first. Leave the
@@ -13020,7 +13291,10 @@ struct ChatView: View {
             // the content's trailing edge.
             .overlay {
                 floatingContextCard(
-                    contentWidth: layout.contentWidth, reservedWidth: inspectorWidth, height: proxy.size.height)
+                    contentWidth: layout.contentWidth,
+                    reservedWidth: inspectorWidth,
+                    height: proxy.size.height
+                )
             }
             .animation(animatesShellLayout ? theme.motion.standard : nil, value: inspectorWidth)
             .animation(animatesShellLayout ? theme.motion.standard : nil, value: windowState.agentCreationHidesSidebar)
@@ -13049,7 +13323,8 @@ struct ChatView: View {
             .onChange(of: session.sessionId, initial: true) { _, _ in
                 workflowCreationPane = .opening(
                     hasChat: session.hasVisibleThreadMessages,
-                    hasSteps: !(architectDraft?.definition.nodes.isEmpty ?? true))
+                    hasSteps: !(architectDraft?.definition.nodes.isEmpty ?? true)
+                )
             }
             // The rails' on-screen widths: the strip insets its leading and
             // trailing edges by them so the tabs span exactly the chat
@@ -13532,7 +13807,8 @@ struct ChatView: View {
     private var agentCreatorIntroLead: some View {
         AgentCreatorIntroLead(
             canDraft: session.hasAnyModel || session.isDiscoveringModels,
-            onChooseModel: { AppDelegate.shared?.showManagementWindow(initialTab: .models) })
+            onChooseModel: { AppDelegate.shared?.showManagementWindow(initialTab: .models) }
+        )
     }
 
     private var agentCreatorIntroTrail: some View {
@@ -13547,7 +13823,8 @@ struct ChatView: View {
                     windowState.agentCreatorFillingIn = true
                     workflowCreationPane = .workflow
                 }
-            })
+            }
+        )
     }
 
     private var architectChatEmptyState: some View {
@@ -13555,16 +13832,21 @@ struct ChatView: View {
         let actions: [AgentQuickAction]
         if let draft = architectDraft, !draft.definition.nodes.isEmpty {
             mode = .edit(
-                workflowName: draft.name, stepCount: draft.definition.nodes.count, isSaved: draft.baseVersion != nil)
+                workflowName: draft.name,
+                stepCount: draft.definition.nodes.count,
+                isSaved: draft.baseVersion != nil
+            )
             actions = AgentQuickAction.architectEditQuickActions(workflowName: draft.name)
         } else {
             mode = .start
             actions = windowState.activeAgent.actionBarQuickActions(defaults: AgentQuickAction.architectQuickActions)
         }
         return ArchitectChatEmptyState(
-            mode: mode, quickActions: actions,
+            mode: mode,
+            quickActions: actions,
             onPick: { session.input = $0 },
-            onBrowse: { windowState.showWorkflowsHome(tab: .all) })
+            onBrowse: { windowState.showWorkflowsHome(tab: .all) }
+        )
     }
 
     private var activeWorkflowTab: (tabId: UUID, workflowID: UUID, runID: UUID?)? {
@@ -13584,7 +13866,8 @@ struct ChatView: View {
         return windowState.activeAgent.actionBarQuickActions(
             defaults: windowState.agentId == Agent.defaultId
                 ? AgentQuickAction.defaultConfigurationQuickActions
-                : AgentQuickAction.defaultChatQuickActions)
+                : AgentQuickAction.defaultChatQuickActions
+        )
     }
 
     /// Description shown beneath the remote agent's name in the empty state.
@@ -13677,7 +13960,8 @@ struct ChatView: View {
         let sideInset = max(
             ChatShellLayout.columnInset,
             ChatShellLayout.toolbarLeadingChromeWidth - contentLeadingX,
-            ChatShellLayout.toolbarTrailingChromeWidth - trailingPaneWidth)
+            ChatShellLayout.toolbarTrailingChromeWidth - trailingPaneWidth
+        )
         return HStack(spacing: theme.space.s6) {
             if showsTitle {
                 Text(chatHeaderTitle)
@@ -13709,8 +13993,11 @@ struct ChatView: View {
     /// The strip at the top of the chat that holds the window controls and
     /// tab strip. Prompt cards stay below it.
     static func headerHeight(_ theme: any ThemeProtocol) -> CGFloat {
-        max(44, theme.assignedMetric("component.button.size.small.height", fallback: theme.controlSize.compactHeight)
-            + 2 * theme.space.s8)
+        max(
+            44,
+            theme.assignedMetric("component.button.size.small.height", fallback: theme.controlSize.compactHeight)
+                + 2 * theme.space.s8
+        )
     }
 
     // MARK: - Message Thread
@@ -13808,17 +14095,22 @@ struct ChatView: View {
             // overlay. Lives in the ZStack as a sibling to the thread
             // so it doesn't consume vertical space; pills compact, cards
             // expand on hover/pin (see `AgentInlineBlocks.swift`).
-            VStack(spacing: theme.catalogLayoutMetric("component.library.35.elements.layout.chatView.messageThread.verticalGap", inheriting: AgentProgressInspectionStyle.metric("gap", AgentInlineBlockMetrics.stackSpacing, theme))) {
+            VStack(
+                spacing: theme.catalogLayoutMetric(
+                    "component.library.35.elements.layout.chatView.messageThread.verticalGap",
+                    inheriting: AgentProgressInspectionStyle.metric("gap", AgentInlineBlockMetrics.stackSpacing, theme)
+                )
+            ) {
                 agentInlineBlocks
             }.catalogLayoutTarget("component.library.35.elements.layout.chatView.messageThread.verticalGap")
-            // Match the thread's centered content width so the blocks align
-            // with the message column instead of stretching across the full
-            // chat area on wide windows.
-            .padding(.horizontal, isCreationLayout ? 0 : CenteredMessageScrollView.minimumSideInset)
-            .frame(maxWidth: CenteredMessageScrollView.defaultMaxContentWidth)
-            .padding(.top, 4 + findBarReservedHeight)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .allowsHitTesting(session.lastCompletionSummary != nil || session.currentTodo != nil)
+                // Match the thread's centered content width so the blocks align
+                // with the message column instead of stretching across the full
+                // chat area on wide windows.
+                .padding(.horizontal, isCreationLayout ? 0 : CenteredMessageScrollView.minimumSideInset)
+                .frame(maxWidth: CenteredMessageScrollView.defaultMaxContentWidth)
+                .padding(.top, 4 + findBarReservedHeight)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(session.lastCompletionSummary != nil || session.currentTodo != nil)
 
             // Find bar (Cmd+F): docked at the top-trailing edge of the
             // readable column. The thread's top inset grows by its height
@@ -13836,7 +14128,9 @@ struct ChatView: View {
                     onClose: { windowState.isFindBarVisible = false }
                 )
                 .frame(maxWidth: min(ChatShellLayout.findBarMaxWidth, max(0, width)))
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: { height in
                     if abs(findBarHeight - height) > 0.5 { findBarHeight = height }
                 }
                 .frame(maxWidth: max(0, width), alignment: .trailing)
@@ -14287,7 +14581,9 @@ extension ChatView {
         var lines: [String] = []
         if session.selectedModelIsLocal {
             lines.append(
-                L("Deleting from the middle of the conversation may make the next reply take a little longer to start, since everything after this point has to be reprocessed.")
+                L(
+                    "Deleting from the middle of the conversation may make the next reply take a little longer to start, since everything after this point has to be reprocessed."
+                )
             )
         } else {
             lines.append(
@@ -14301,7 +14597,9 @@ extension ChatView {
         }
         if isSummarized {
             lines.append(
-                L("This response is part of a conversation summary, so deleting it may affect the meaning of later turns.")
+                L(
+                    "This response is part of a conversation summary, so deleting it may affect the meaning of later turns."
+                )
             )
         }
         deleteAssistantMessageWarning = lines.joined(separator: "\n\n")
@@ -14638,7 +14936,6 @@ extension ChatView {
 
 // MARK: - Shared Header Components
 // HeaderActionButton, CloseButton, PinButton are now in SharedHeaderComponents.swift
-
 
 /// Main destinations stay separate from the agent/conversation navigator.
 private struct MainNavigationRail: View {

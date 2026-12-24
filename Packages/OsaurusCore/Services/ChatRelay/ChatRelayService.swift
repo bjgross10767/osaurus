@@ -294,7 +294,7 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
         let turnId = offered[chatId].flatMap { $0.text == text ? $0.turnId : nil } ?? UUID()
         offered[chatId] = (text, turnId)
         HostTurnDelivery.offer(text, turnId: turnId, to: chatId) { [weak self] outcome in
-            if outcome != .busy { self?.offered[chatId] = nil }
+            if outcome == .accepted || outcome == .gone { self?.offered[chatId] = nil }
             done(outcome)
         }
     }

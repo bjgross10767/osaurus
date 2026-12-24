@@ -501,6 +501,73 @@ struct HarnessOwnTurnSessionTests {
         await bench.close()
     }
 
+    // MARK: - Messages wait for the reply under way
+
+    /// Another copy of the chat can send while a reply runs. Each message
+    /// waits, and they go in the order they came.
+    @Test func sendsDuringAReplyWaitAndGoInOrder() async throws {
+        let bench = try Bench()
+        let first = try await bench.open("one")
+        let one = try await bench.claude.message()
+        let second = Task { try await bench.open("two").value }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let third = Task { try await bench.open("three").value }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(bench.claude.messageIds() == [one])
+
+        try bench.claude.emit(Frame.initFrame, Frame.text("1"), Frame.result([one]))
+        #expect(try await first.value.visibleText == "1")
+        let two = try await bench.claude.message(2)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(bench.claude.messageIds() == [one, two])
+        try bench.claude.emit(Frame.initFrame, Frame.text("2"), Frame.result([two]))
+        #expect(try await second.value.visibleText == "2")
+        let three = try await bench.claude.message(3)
+        try bench.claude.emit(Frame.initFrame, Frame.text("3"), Frame.result([three]))
+        #expect(try await third.value.visibleText == "3")
+        await bench.close()
+    }
+
+    /// Stop on a waiting message ends that message only.
+    @Test func aStoppedWaitingMessageNeverRuns() async throws {
+        let bench = try Bench()
+        let first = try await bench.open("one")
+        let one = try await bench.claude.message()
+        let stopped = Task { try await bench.open("two").value }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let third = Task { try await bench.open("three").value }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        stopped.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await stopped.value }
+
+        try bench.claude.emit(Frame.initFrame, Frame.text("1"), Frame.result([one]))
+        #expect(try await first.value.visibleText == "1")
+        let three = try await bench.claude.message(2)
+        try bench.claude.emit(Frame.initFrame, Frame.text("3"), Frame.result([three]))
+        #expect(try await third.value.visibleText == "3")
+        #expect(bench.claude.messageIds() == [one, three])
+        await bench.close()
+    }
+
+    @Test func aWaitingMessageSurvivesTheProcess() async throws {
+        let bench = try Bench()
+        let first = try await bench.open("one")
+        let one = try await bench.claude.message()
+        let second = Task { try await bench.open("two").value }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        try bench.claude.emit(
+            Frame.initFrame,
+            Frame.text("1"),
+            Frame.result([one]).replacingOccurrences(of: one, with: "x")
+        )
+        try bench.claude.emit(Frame.exit)
+        _ = try? await first.value
+        let two = try await bench.claude.message(process: 2)
+        try bench.claude.emit(Frame.initFrame, Frame.text("2"), Frame.result([two]), process: 2)
+        #expect(try await second.value.visibleText == "2")
+        await bench.close()
+    }
+
     /// Output of a turn of its own is no sign that the CLI has the message.
     @Test func aMessageCountsAsTakenOnceTheCLINamesIt() async throws {
         let bench = try Bench()

@@ -74,17 +74,23 @@ final class HostContinuationInbox {
         state = Store.load()
         observers.append(
             NotificationCenter.default.addObserver(
-                forName: SyncService.didOpenNotification, object: nil, queue: .main
+                forName: SyncService.didOpenNotification,
+                object: nil,
+                queue: .main
             ) { _ in
                 MainActor.assumeIsolated { HostContinuationInbox.shared.drain() }
-            })
+            }
+        )
         observers.append(
             NotificationCenter.default.addObserver(
-                forName: .workflowRunFinished, object: nil, queue: .main
+                forName: .workflowRunFinished,
+                object: nil,
+                queue: .main
             ) { note in
                 guard let runID = note.userInfo?["runID"] as? UUID else { return }
                 MainActor.assumeIsolated { HostContinuationInbox.shared.workflowRunEnded(runID) }
-            })
+            }
+        )
         drain()
     }
 
@@ -106,7 +112,8 @@ final class HostContinuationInbox {
                 createdMs: Self.nowMs(),
                 chain: 0,
                 resumesRun: runID
-            ))
+            )
+        )
         Store.save(state)
         drain()
     }
@@ -219,7 +226,7 @@ final class HostContinuationInbox {
                 }
             }
             switch outcome {
-            case .busy: return false
+            case .busy, .failed: return false
             case .gone:
                 // Kept where a person can read it when the chat is still there.
                 let recorded = ChatRelayLiveSink().record(chatId: entry.sessionId, text: entry.text)
@@ -261,7 +268,10 @@ final class HostContinuationInbox {
                 !WorkflowRunService.shared.isActive(call.runID)
             else { continue }
             let result = WorkflowToolCall.envelope(
-                WorkflowCallResult(run: run), workflow: run.workflowName, tool: call.toolName)
+                WorkflowCallResult(run: run),
+                workflow: run.workflowName,
+                tool: call.toolName
+            )
             if let i = session.turns.lastIndex(where: { $0.role == .tool && $0.toolCallId == call.callId }) {
                 session.turns[i].content = result
             }
@@ -280,7 +290,10 @@ final class HostContinuationInbox {
         guard session.parkedWorkflowRuns.isEmpty, session.turns.last?.role == .tool,
             WorkflowRunStore.shared.run(id: runID)?.status != .cancelled
         else { return true }
-        return await HostTurnDelivery.continueStored(session, text: "", turnId: nil) != .busy
+        switch await HostTurnDelivery.continueStored(session, text: "", turnId: nil) {
+        case .accepted, .gone: return true
+        case .busy, .failed: return false
+        }
     }
 
     private func scheduleRetry() {
@@ -354,7 +367,8 @@ final class HostContinuationInbox {
                 return try JSONDecoder().decode(State.self, from: EncryptedFileStore.readPolicyAware(plaintextURL: url))
             } catch {
                 HostContinuationInbox.log.error(
-                    "saved state is unreadable: \(String(describing: error), privacy: .public)")
+                    "saved state is unreadable: \(String(describing: error), privacy: .public)"
+                )
                 setAside(url)
                 return State()
             }

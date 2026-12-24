@@ -282,8 +282,7 @@ public final class ExecutionContext: ObservableObject {
         generationOverrides: ChatTurnOverrides? = nil,
         attachments: [Attachment] = []
     ) async -> String? {
-        do { try generationOverrides?.validate(forWorkspaceAgent: workspaceTarget != nil) }
-        catch {
+        do { try generationOverrides?.validate(forWorkspaceAgent: workspaceTarget != nil) } catch {
             let message = error.localizedDescription
             chatSession.lastStreamError = message
             return message
@@ -324,7 +323,9 @@ public final class ExecutionContext: ObservableObject {
         if let turnId = ticket.turnId {
             switch chatSession.takeHostTurn(text, turnId: turnId) {
             case .taken: taken = true
-            case .settling: taken = await chatSession.hostTurnSettled(turnId)
+            case .settling:
+                taken = await chatSession.hostTurnSettled(turnId)
+                ticket.failed = !taken
             case .refused: taken = false
             }
         } else if let ownTurn = ticket.ownTurn {

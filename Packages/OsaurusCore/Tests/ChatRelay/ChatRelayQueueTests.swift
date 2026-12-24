@@ -14,6 +14,8 @@ private final class QueueSink: ChatRelayDeliverySink {
     var recorded: [(chatId: UUID, text: String)] = []
     var busy: Set<UUID> = []
     var gone: Set<UUID> = []
+    /// Chats that begin a turn and lose it.
+    var failing: Set<UUID> = []
     /// Chats that stay free after taking a turn.
     var alwaysFree = false
     var savesTurns = true
@@ -33,6 +35,7 @@ private final class QueueSink: ChatRelayDeliverySink {
         }
         if gone.contains(chatId) { return done(.gone) }
         guard !busy.contains(chatId) else { return done(.busy) }
+        if failing.contains(chatId) { return done(.failed) }
         take(chatId, text)
         done(.accepted)
     }
@@ -226,10 +229,91 @@ struct ChatRelayQueueTests {
         sink.gone = [c]
         let relay = engine(sink)
         let sent = try submit(relay, a, c, "anyone?")
-        #expect(sink.recorded.map(\.chatId) == [a])
-        #expect(sink.recorded[0].text.contains(sent.message.id.uuidString.lowercased()))
-        #expect(sink.recorded[0].text.contains("could not be delivered"))
+        let returned = try #require(sink.turns[a]?.first)
+        #expect(returned.contains(sent.message.id.uuidString.lowercased()))
+        #expect(returned.contains("could not be delivered") && returned.contains("anyone?"))
         #expect(relay.state.queued.isEmpty && relay.state.pendingReplies.isEmpty)
+    }
+
+    @Test("a message whose deliveries keep failing goes back to its sender with its text")
+    func failedMessageIsReturned() throws {
+        let sink = QueueSink()
+        sink.failing = [c]
+        let relay = engine(sink)
+        let sent = try submit(relay, a, c, "please build it")
+        for attempt in 1 ..< ChatRelayEngine.maxFailedAttempts {
+            #expect(relay.queuedMessages(for: c).map(\.failedAttempts) == [attempt])
+            #expect(sink.turns[a] == nil)
+            relay.drainQueues()
+        }
+        #expect(sink.turns[a]?.count == 1)
+        let returned = try #require(sink.turns[a]?.first)
+        #expect(returned.contains(sent.message.id.uuidString.lowercased()))
+        #expect(returned.contains("4 tries failed") && returned.contains("please build it"))
+        #expect(sink.turns[c] == nil)
+        #expect(relay.state.queued.isEmpty && relay.state.pendingReplies.isEmpty)
+    }
+
+    @Test("waiting for a busy chat never counts as a failed delivery")
+    func waitingIsNotFailing() throws {
+        let sink = QueueSink()
+        sink.busy = [c]
+        let relay = engine(sink)
+        let sent = try submit(relay, a, c, "later")
+        for _ in 0 ..< 50 { relay.drainQueues() }
+        #expect(relay.queuedMessages(for: c).map(\.failedAttempts) == [0])
+        endTurn(relay, sink, c)
+        #expect(sink.turns[c] == [text(sent)])
+    }
+
+    @Test("only the messages that used up their tries go back; a newer one keeps its own count")
+    func eachMessageHasItsOwnCount() throws {
+        let sink = QueueSink()
+        sink.failing = [c]
+        let relay = engine(sink)
+        try submit(relay, a, c, "old")
+        relay.drainQueues()
+        let newer = try submit(relay, b, c, "new")
+        relay.drainQueues()
+        #expect(sink.turns[a]?.count == 1)
+        #expect(relay.queuedMessages(for: c).map(\.message.id) == [newer.message.id])
+        sink.failing = []
+        relay.drainQueues()
+        #expect(sink.turns[c] == [text(newer)])
+        #expect(sink.turns[b] == nil)
+    }
+
+    @Test("the count of failed deliveries survives a relaunch")
+    func failedCountSurvivesRelaunch() throws {
+        let sink = QueueSink()
+        sink.failing = [c]
+        let relay = engine(sink)
+        try submit(relay, a, c, "hello")
+        relay.drainQueues()
+        let data = try JSONEncoder().encode(relay.state)
+        let restored = try JSONDecoder().decode(ChatRelayState.self, from: data)
+        #expect(restored.queued.map(\.failedAttempts) == [2])
+        let next = engine(sink, state: restored)
+        next.drainQueues()
+        #expect(sink.turns[a] == nil)
+        next.drainQueues()
+        #expect(sink.turns[a]?.count == 1)
+    }
+
+    @Test("a returned message its sender can't take is written into the sender's chat")
+    func returnedMessageIsNeverLost() throws {
+        let sink = QueueSink()
+        sink.gone = [c]
+        sink.busy = [a]
+        let relay = engine(sink)
+        try submit(relay, a, c, "keep me")
+        #expect(relay.queuedMessages(for: a).count == 1)
+        sink.failing = [a]
+        sink.busy = []
+        for _ in 0 ..< 10 { relay.drainQueues() }
+        #expect(sink.recorded.map(\.chatId) == [a])
+        #expect(sink.recorded[0].text.contains("keep me"))
+        #expect(relay.state.queued.isEmpty)
     }
 
     @Test("a queued message never expires, and keeps its bookkeeping")

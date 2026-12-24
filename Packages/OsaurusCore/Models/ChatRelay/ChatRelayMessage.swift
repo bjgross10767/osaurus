@@ -49,6 +49,9 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
     public let createdAt: Date
     /// Set on a non-waking note that is not a plain acknowledgement.
     public let notice: ChatRelayNotice?
+    /// On an `undeliverable` notice: how many deliveries failed before the
+    /// message was given up on. Nil when its receiver is gone.
+    public let failedAttempts: Int?
     /// Set on a pending message its receiver has promised to answer later.
     public var hold: ChatRelayHold?
 
@@ -64,6 +67,7 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         isAutoAck: Bool = false,
         createdAt: Date = Date(),
         notice: ChatRelayNotice? = nil,
+        failedAttempts: Int? = nil,
         hold: ChatRelayHold? = nil
     ) {
         self.id = id
@@ -77,6 +81,7 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         self.isAutoAck = isAutoAck
         self.createdAt = createdAt
         self.notice = notice
+        self.failedAttempts = failedAttempts
         self.hold = hold
     }
 
@@ -95,6 +100,7 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         isAutoAck = try container.decode(Bool.self, forKey: .isAutoAck)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         notice = try container.decodeIfPresent(ChatRelayNotice.self, forKey: .notice)
+        failedAttempts = try container.decodeIfPresent(Int.self, forKey: .failedAttempts)
         hold = try container.decodeIfPresent(ChatRelayHold.self, forKey: .hold)
     }
 
