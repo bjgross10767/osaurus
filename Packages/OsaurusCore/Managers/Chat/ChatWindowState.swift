@@ -1771,6 +1771,7 @@ final class ChatWindowState: ObservableObject {
         // schedule a fresh warm-up for a session that is being torn down.
         session.warmupController.shutdown()
         session.stop()
+        ChatDraftStore.shared.releaseQueue(of: session)
         session.closeHarnessSession()
         session.onSessionChanged = nil
     }
@@ -3088,6 +3089,7 @@ final class ChatWindowState: ObservableObject {
         if !closingSession.turns.isEmpty { closingSession.save() }
         closingSession.warmupController.shutdown()
         closingSession.stop()
+        ChatDraftStore.shared.releaseQueue(of: closingSession)
         closingSession.closeHarnessSession()
         closingSession.onSessionChanged = nil
         closingSession.windowState = nil

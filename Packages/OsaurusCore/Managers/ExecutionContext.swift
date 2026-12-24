@@ -190,7 +190,10 @@ public final class ExecutionContext: ObservableObject {
         // workspace mode: the first turn's mode is the conversation's
         // contract, so a `continue:` passing another mode (or none) keeps it
         // and the tool surface and cached prefix stay the same.
-        if liveSession == nil { session.load(from: existing) }
+        if liveSession == nil {
+            session.hasComposer = false
+            session.load(from: existing)
+        }
         if existing.source == .delegation, session.delegationWorkspaceMode == nil, existing.turns.isEmpty {
             session.delegationWorkspaceMode = delegationWorkspaceMode
         }
@@ -282,8 +285,7 @@ public final class ExecutionContext: ObservableObject {
         generationOverrides: ChatTurnOverrides? = nil,
         attachments: [Attachment] = []
     ) async -> String? {
-        do { try generationOverrides?.validate(forWorkspaceAgent: workspaceTarget != nil) }
-        catch {
+        do { try generationOverrides?.validate(forWorkspaceAgent: workspaceTarget != nil) } catch {
             let message = error.localizedDescription
             chatSession.lastStreamError = message
             return message
@@ -324,7 +326,9 @@ public final class ExecutionContext: ObservableObject {
         if let turnId = ticket.turnId {
             switch chatSession.takeHostTurn(text, turnId: turnId) {
             case .taken: taken = true
-            case .settling: taken = await chatSession.hostTurnSettled(turnId)
+            case .settling:
+                taken = await chatSession.hostTurnSettled(turnId)
+                ticket.failed = !taken && chatSession.failedHostTurn == turnId
             case .refused: taken = false
             }
         } else if let ownTurn = ticket.ownTurn {

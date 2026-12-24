@@ -25,6 +25,15 @@ public enum HarnessError: LocalizedError, Sendable, Equatable {
     /// (HTTP agent runs, delegation, Computer Use).
     case unsupportedPath(agentName: String)
 
+    /// The process failed around the message, so one it never got can be
+    /// sent again. The rest needs the person first, or did run.
+    var canResend: Bool {
+        switch self {
+        case .messageNotTaken, .exited, .launchFailed: return true
+        default: return false
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .runtimeMissing:

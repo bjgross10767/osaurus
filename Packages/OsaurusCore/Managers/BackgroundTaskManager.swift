@@ -744,7 +744,10 @@ public final class BackgroundTaskManager: ObservableObject {
     /// The task is over: a host turn it never started goes back to its
     /// sender, and whatever waited for this chat is offered again.
     private func settleHostTurn(of state: BackgroundTaskState) {
-        if let ticket = state.executionContext?.hostTurn {
+        // One the harness may still have is settled by `startHostTurn`, once
+        // that is known: calling it taken here could lose it.
+        if let ticket = state.executionContext?.hostTurn, state.chatSession?.isHostTurnOpen(ticket.turnId) != true {
+            if let turnId = ticket.turnId, state.chatSession?.failedHostTurn == turnId { ticket.failed = true }
             ticket.settle(state.chatSession?.turns.contains { $0.id == ticket.turnId } ?? false)
         }
         HostTurnDelivery.nudge()
