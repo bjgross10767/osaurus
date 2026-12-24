@@ -189,6 +189,47 @@ struct HarnessLiveTests {
         await session.close(grace: 5)
     }
 
+    /// Claude Code answers a finished background command in a turn it starts
+    /// itself. Its text must reach the chat, and a message sent during such a
+    /// turn must be taken and answered.
+    @Test func claudeOwnTurnsAreKeptAndTakeAMessage() async throws {
+        let directory = try HarnessFixtures.temporaryDirectory("live-claude-own-turn")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let context = HarnessFixtures.context(
+            runtime: claudeRuntime,
+            workingDirectory: directory,
+            claudeCode: ClaudeCodeAgentConfig(allowShell: true, model: "haiku")
+        )
+        let (turns, sink) = AsyncStream<HarnessOwnTurn>.makeStream()
+        let session = HarnessSession(chatId: context.chatId, ownTurnSink: { sink.yield($0) })
+        var ownTurns = turns.makeAsyncIterator()
+
+        let first = try await run(
+            "Use Bash with run_in_background true to run `sleep 3`. Then end your turn with only the word STARTED. "
+                + "Later, when it is reported finished, reply with only the word PELICAN.",
+            on: session,
+            context: context
+        )
+        #expect(first.contains(.messageTaken))
+        #expect(first.visibleText.contains("STARTED"), "got: \(first.visibleText)")
+        let own = try #require(await ownTurns.next())
+        let shown = try await HarnessFixtures.collect(#require(await session.claim(own.id)))
+        #expect(shown.visibleText.contains("PELICAN"), "got: \(shown.visibleText)")
+
+        _ = try await run(
+            "Again run `sleep 3` with run_in_background true and end your turn with only the word STARTED. Later, when "
+                + "it is reported finished, run `sleep 5` in the foreground first, then reply with only the word HERON.",
+            on: session,
+            context: context
+        )
+        _ = try #require(await ownTurns.next())
+        let answer = try await run("Also say the word MAGPIE.", on: session, context: context)
+        #expect(answer.contains(.messageTaken))
+        #expect(answer.visibleText.contains("MAGPIE"), "got: \(answer.visibleText)")
+        #expect(await !session.isBusy)
+        await session.close(grace: 5)
+    }
+
     /// Writes are scoped to the chat folder, so a write elsewhere is still
     /// refused — and the card must name the setting, not say "failed".
     @Test func claudeRefusedWriteNamesTheSetting() async throws {
