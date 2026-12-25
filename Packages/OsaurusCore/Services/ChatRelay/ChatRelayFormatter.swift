@@ -83,8 +83,17 @@ public enum ChatRelayFormatter {
             return "📨 \"\(t)\" did not reply to your message \(r ?? m) within 24 hours "
                 + "(automatic acknowledgement). No reply needed."
         case .undeliverable:
-            return "📨 Your message \(r ?? m) to \"\(t)\" (chat id \(f)) could not be delivered: "
-                + "that chat was deleted or its agent is no longer on this Mac. No reply will come."
+            let why =
+                message.failedAttempts.map {
+                    "\($0) tries failed because that chat could not start its reply. It got no reply and will not "
+                        + "be tried again. Tell the person, and send it again only if they ask."
+                } ?? "that chat was deleted or its agent is no longer on this Mac. No reply will come."
+            let heading = "📨 Your message \(r ?? m) to \"\(t)\" (chat id \(f)) could not be delivered: \(why)"
+            guard !message.body.isEmpty else { return heading }
+            return [
+                heading, "", "Your message was:", "", message.body, "", "---", "Returned message (notice id \(m)).",
+            ]
+            .joined(separator: "\n")
         case nil:
             break
         }

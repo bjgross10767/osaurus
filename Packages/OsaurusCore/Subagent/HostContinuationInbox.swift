@@ -40,6 +40,8 @@ final class HostContinuationInbox {
         /// call's row, and the chat continues once none of its runs is left.
         /// `text` is empty then.
         var resumesRun: UUID?
+        /// Deliveries the chat began and lost.
+        var failures: Int?
     }
 
     struct State: Codable, Equatable, Sendable {
@@ -220,7 +222,8 @@ final class HostContinuationInbox {
             }
             switch outcome {
             case .busy: return false
-            case .gone:
+            case .failed where !givesUp(on: entry): return false
+            case .gone, .failed:
                 // Kept where a person can read it when the chat is still there.
                 let recorded = ChatRelayLiveSink().record(chatId: entry.sessionId, text: entry.text)
                 Self.log.notice(
@@ -280,7 +283,22 @@ final class HostContinuationInbox {
         guard session.parkedWorkflowRuns.isEmpty, session.turns.last?.role == .tool,
             WorkflowRunStore.shared.run(id: runID)?.status != .cancelled
         else { return true }
-        return await HostTurnDelivery.continueStored(session, text: "", turnId: nil) != .busy
+        switch await HostTurnDelivery.continueStored(session, text: "", turnId: nil) {
+        case .accepted, .gone: return true
+        case .busy: return false
+        // Its results are in the chat; it goes on with the next message.
+        case .failed: return givesUp(on: entry)
+        }
+    }
+
+    /// Counts a failed delivery. True once the entry has had as many as a
+    /// relay message gets: messages behind it must not wait for ever.
+    private func givesUp(on entry: Entry) -> Bool {
+        guard let index = state.entries.firstIndex(where: { $0.id == entry.id }) else { return true }
+        let failures = (state.entries[index].failures ?? 0) + 1
+        state.entries[index].failures = failures
+        Store.save(state)
+        return failures >= ChatRelayEngine.maxFailedAttempts
     }
 
     private func scheduleRetry() {

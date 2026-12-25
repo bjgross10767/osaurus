@@ -44,7 +44,12 @@ struct HarnessSessionLifecycleTests {
         }
 
         func context(chatId: UUID, agentId: UUID = UUID(), folder: URL? = nil) -> HarnessLaunchContext {
-            HarnessFixtures.context(runtime: runtime, chatId: chatId, agentId: agentId, workingDirectory: folder ?? directory)
+            HarnessFixtures.context(
+                runtime: runtime,
+                chatId: chatId,
+                agentId: agentId,
+                workingDirectory: folder ?? directory
+            )
         }
     }
 
@@ -402,7 +407,7 @@ struct HarnessSessionLifecycleTests {
         await session.close(grace: 2)
     }
 
-    @Test func aSecondSendWhileBusyIsRefused() async throws {
+    @Test func aSecondSendWhileBusyWaitsForTheReply() async throws {
         let fixture = try Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let chatId = UUID()
@@ -410,11 +415,14 @@ struct HarnessSessionLifecycleTests {
         let context = fixture.context(chatId: chatId)
 
         let stream = try await session.send(HarnessUserMessage(text: "hang"), context: context)
-        await #expect(throws: HarnessError.self) {
-            _ = try await session.send(HarnessUserMessage(text: "again"), context: context)
-        }
+        let pid = await session.processId
+        let second = Task { try await send("env", on: session, context: context).visibleText }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(await session.isBusy)
         await session.interrupt()
         _ = try await HarnessFixtures.collect(stream)
+        #expect(try await second.value.contains("chat=\(chatId.uuidString.lowercased()) "))
+        #expect(await session.processId == pid)
         await session.close(grace: 2)
     }
 

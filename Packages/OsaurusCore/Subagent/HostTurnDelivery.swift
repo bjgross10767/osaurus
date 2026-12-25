@@ -51,6 +51,10 @@ final class HostTurnTicket {
         return await withCheckedContinuation { waiters.append($0) }
     }
 
+    /// The chat began the turn and lost it, unlike one that could not take it
+    /// yet. Set before `settle`.
+    var failed = false
+
     /// The run shows this turn of the chat's harness instead of sending text.
     var ownTurn: HarnessOwnTurn?
 }
@@ -61,6 +65,10 @@ enum HostTurnOutcome: Equatable, Sendable {
     case accepted
     /// The chat can't take it now. Nothing changed: offer it again later.
     case busy
+    /// The chat began the turn, but its run ended without taking the text:
+    /// the harness could not start, quit or refused it. The text is still the
+    /// caller's, to offer again or give up on.
+    case failed
     /// The chat was deleted, or its agent can't run on this Mac any more.
     case gone
 }
@@ -115,7 +123,9 @@ enum HostTurnDelivery {
         if openResting.contains(sessionId), isResting(sessionId) { return done(.busy) }
         if let live = openSession(sessionId) ?? askingSession(sessionId, for: ticket) {
             switch live.take(ticket, text: text) {
-            case .taken: return done(.accepted)
+            case .taken:
+                clearRest(sessionId)
+                return done(.accepted)
             case .refused: return done(.busy)
             case .settling: break
             }
@@ -123,11 +133,14 @@ enum HostTurnDelivery {
             Task { @MainActor in
                 let taken = await live.settled(ticket)
                 offering.remove(sessionId)
-                if !taken, live.returnedHostTurn == turnId {
+                let failed = ticket.failed
+                if taken {
+                    clearRest(sessionId)
+                } else if failed || live.returnedHostTurn == turnId {
                     openResting.insert(sessionId)
                     _ = answer(false, from: sessionId)
                 }
-                done(taken ? .accepted : .busy)
+                done(taken ? .accepted : failed ? .failed : .busy)
             }
             return
         }
@@ -186,6 +199,7 @@ enum HostTurnDelivery {
             // Another Mac answers this chat: the turn is written as a
             // request to it, and nothing runs here.
             let copy = ChatSession()
+            copy.hasComposer = false
             copy.load(from: session)
             return answer(copy.takeHostTurn(text, turnId: turnId) == .taken, from: sessionId)
         }
@@ -206,7 +220,9 @@ enum HostTurnDelivery {
         let ticket = HostTurnTicket(turnId: turnId)
         ticket.ownTurn = ownTurn
         switch await SyncHostRunner.shared.continueWithHostText(text, sessionId: session.id, hostTurn: ticket) {
-        case .started: return answer(await ticket.wasTaken(), from: session.id)
+        case .started:
+            let taken = await ticket.wasTaken()
+            return answer(taken, failed: ticket.failed, from: session.id)
         case .busy: return .busy
         case .refused: return .gone
         case .notSynced: break
@@ -222,7 +238,8 @@ enum HostTurnDelivery {
         )
         request.hostTurn = ticket
         guard await BackgroundTaskManager.shared.dispatchChat(request) != nil else { return .busy }
-        return answer(await ticket.wasTaken(), from: session.id)
+        let taken = await ticket.wasTaken()
+        return answer(taken, failed: ticket.failed, from: session.id)
     }
 
     /// Continues a closed chat with the owner's next message, the way a
@@ -248,7 +265,7 @@ enum HostTurnDelivery {
         guard handle != nil else { return .busy }
         let taken = await ticket.wasTaken()
         guard !ticket.isWithdrawn, ticket.rejection == nil else { return .busy }
-        return answer(taken, from: session.id)
+        return answer(taken, failed: ticket.failed, from: session.id)
     }
 
     /// Shows a turn the chat's harness started itself as a reply in the
@@ -271,7 +288,7 @@ enum HostTurnDelivery {
         }
     }
 
-    private static func answer(_ taken: Bool, from sessionId: UUID) -> HostTurnOutcome {
+    private static func answer(_ taken: Bool, failed: Bool = false, from sessionId: UUID) -> HostTurnOutcome {
         if taken {
             clearRest(sessionId)
         } else {
@@ -279,7 +296,7 @@ enum HostTurnDelivery {
             refusals[sessionId] = count + 1
             resting[sessionId] = Date().addingTimeInterval(min(restAfterRefusal * pow(2, Double(count)), maxRest))
         }
-        return taken ? .accepted : .busy
+        return taken ? .accepted : failed ? .failed : .busy
     }
 
     /// The chat takes turns again, or the owner asked to try now.

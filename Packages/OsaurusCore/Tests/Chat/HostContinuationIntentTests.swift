@@ -155,8 +155,14 @@ struct HostContinuationIntentTests {
 
                 // A held/queued callback must retain its explicit origin when
                 // the regular send path resumes it later.
-                session.queuedSend = .init(text: report, attachments: [], oneOffSkillId: nil,
-                    taskIntent: .hostContinuation)
+                session.queuedSends = [
+                    .init(
+                        text: report,
+                        attachments: [],
+                        oneOffSkillId: nil,
+                        taskIntent: .hostContinuation
+                    )
+                ]
                 session.sendNowInterrupting()
                 if let task = session.currentSendTaskForTesting { await task.value }
                 entries = await capture.entries

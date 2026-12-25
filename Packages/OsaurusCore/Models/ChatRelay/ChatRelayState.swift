@@ -57,19 +57,24 @@ public struct ChatRelayQueuedMessage: Codable, Equatable, Sendable {
     /// The receiver has taken the message in a turn that is not known to be
     /// saved yet. It is not offered again unless a relaunch finds it missing.
     public var handedOver: Bool
+    /// Deliveries the receiver began and lost. Waiting for a busy chat does
+    /// not count.
+    public var failedAttempts: Int
 
     public init(
         message: ChatRelayMessage,
         text: String,
         queuedAt: Date,
         reason: ChatRelayQueueReason? = nil,
-        handedOver: Bool = false
+        handedOver: Bool = false,
+        failedAttempts: Int = 0
     ) {
         self.message = message
         self.text = text
         self.queuedAt = queuedAt
         self.reason = reason
         self.handedOver = handedOver
+        self.failedAttempts = failedAttempts
     }
 
     /// Reads entries of earlier formats: a reason that no longer exists is
@@ -84,6 +89,7 @@ public struct ChatRelayQueuedMessage: Codable, Equatable, Sendable {
         reason = (try? container.decodeIfPresent(String.self, forKey: .reason))
             .flatMap { $0 }.flatMap(ChatRelayQueueReason.init(rawValue:))
         handedOver = try container.decodeIfPresent(Bool.self, forKey: .handedOver) ?? false
+        failedAttempts = try container.decodeIfPresent(Int.self, forKey: .failedAttempts) ?? 0
     }
 
     func isHandedOver(to chatId: UUID) -> Bool { handedOver && message.toChatId == chatId }

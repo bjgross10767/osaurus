@@ -3526,7 +3526,7 @@ struct RuntimePolicySourceTests {
                 && evaluator.contains("ChatExecutionContext.$currentSessionSource.withValue(")
                 && dispatch.contains("request.inferenceSourceOverride = ChatExecutionContext.inferenceSourceOverride")
                 && background.contains(unwrapped("ChatExecutionContext.$inferenceSourceOverride.withValue(request.inferenceSourceOverride)"))
-                && background.contains(unwrapped("await context.start(prompt: request.prompt, taskIntent: request.taskIntent, generationOverrides: request.generationOverrides)"))
+                && background.contains(unwrapped("await context.start(prompt: request.prompt, taskIntent: request.taskIntent, generationOverrides: request.generationOverrides, attachments: request.attachments)"))
                 && execution.contains("source == .chatUI && inferenceSourceOverride == .evaluation ? .evaluation : source")
                 && engine.contains("ChatExecutionContext.resolvedInferenceSource(baseInferenceSource)"),
             "The whole evaluation conversation and detached delegated start must carry scoped headless ownership without rewriting persisted Chat/Agent provenance, borrowing HTTP protection or leaving a reused engine sticky."

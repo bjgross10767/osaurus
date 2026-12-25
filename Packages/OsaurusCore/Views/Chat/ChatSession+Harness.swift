@@ -30,6 +30,9 @@ extension ChatSession {
         return content.hasSuffix("\n") ? "\n" : "\n\n"
     }
 
+    /// Waits before a message its harness never got is sent again.
+    static var resendDelays: [Duration] = [.seconds(1), .seconds(5), .seconds(15)]
+
     /// Run one turn on the agent's harness, streaming into `turn`. With
     /// `ownTurn` nothing is sent: the harness started that turn itself, and
     /// only its output is shown.
@@ -52,7 +55,9 @@ extension ChatSession {
         guard let chatId = sessionId else {
             failHarnessTurn(
                 HarnessError.launchFailed(
-                    runtime: runtime?.displayName ?? L("The harness"), detail: L("This chat has no id yet.")),
+                    runtime: runtime?.displayName ?? L("The harness"),
+                    detail: L("This chat has no id yet.")
+                ),
                 on: turn
             )
             return
@@ -104,108 +109,132 @@ extension ChatSession {
             processor.receiveDelta("\(lead)\(quoted)\n\n")
         }
 
-        do {
-            let session: HarnessSession
-            let stream: AsyncThrowingStream<HarnessEvent, Error>
-            if let ownTurn {
-                // Nil when a message sent meanwhile was taken into it.
-                guard let claimed = await ownTurn.session.claim(ownTurn.id) else { return }
-                session = ownTurn.session
-                stream = claimed
-                ConversationEventLog.shared.record(
-                    sessionId: chatId,
-                    text: L("Continued after a background task"),
-                    icon: "arrow.turn.down.right",
-                    at: turn.createdAt.addingTimeInterval(-0.001)
-                )
-            } else if let runtime {
-                let context = try await HarnessTurnDriver.launchContext(
-                    runtime: runtime,
-                    chatId: chatId,
-                    agentId: agentId,
-                    folderRoot: folderRoot
-                )
-                guard isRunActive(runId) else { return }
+        var messageTaken = false
+        var resends = 0
+        while true {
+            do {
+                let session: HarnessSession
+                let stream: AsyncThrowingStream<HarnessEvent, Error>
+                if let ownTurn {
+                    // Nil when a message sent meanwhile was taken into it.
+                    guard let claimed = await ownTurn.session.claim(ownTurn.id) else { return }
+                    session = ownTurn.session
+                    stream = claimed
+                    ConversationEventLog.shared.record(
+                        sessionId: chatId,
+                        text: L("Continued after a background task"),
+                        icon: "arrow.turn.down.right",
+                        at: turn.createdAt.addingTimeInterval(-0.001)
+                    )
+                } else if let runtime {
+                    let context = try await HarnessTurnDriver.launchContext(
+                        runtime: runtime,
+                        chatId: chatId,
+                        agentId: agentId,
+                        folderRoot: folderRoot
+                    )
+                    guard isRunActive(runId) else { return }
 
-                session = await HarnessSessionManager.shared.session(for: chatId)
-                let previousFolder = await session.launchedWorkingDirectory
-                let message = HarnessTurnDriver.userMessage(text: prompt, attachments: attachments)
-                stream = try await session.send(message, context: context)
-                if isRunActive(runId) { hostTurnSession = session }
+                    session = await HarnessSessionManager.shared.session(for: chatId)
+                    let previousFolder = await session.launchedWorkingDirectory
+                    let message = HarnessTurnDriver.userMessage(text: prompt, attachments: attachments)
+                    stream = try await session.send(message, context: context)
+                    if isRunActive(runId) { hostTurnSession = session }
 
-                let newFolder = context.workingDirectory.standardizedFileURL.path
-                if let previousFolder, previousFolder != newFolder {
-                    appendNotice(
-                        String(
-                            format: L("Working folder changed to %@. Restarted %@."),
-                            context.isUserFolder ? newFolder : L("this chat's scratch folder"),
-                            runtime.displayName
+                    let newFolder = context.workingDirectory.standardizedFileURL.path
+                    if let previousFolder, previousFolder != newFolder {
+                        appendNotice(
+                            String(
+                                format: L("Working folder changed to %@. Restarted %@."),
+                                context.isUserFolder ? newFolder : L("this chat's scratch folder"),
+                                runtime.displayName
+                            )
                         )
-                    )
+                    }
+                } else {
+                    return
                 }
-            } else {
-                return
-            }
 
-            for try await event in stream {
-                noteRunProgress(.stream)
+                for try await event in stream {
+                    noteRunProgress(.stream)
+                    guard isRunActive(runId) else { break }
+                    switch event {
+                    case .text(let text):
+                        noteOutput(text)
+                        let lead = Self.harnessTextLead(resumingAfterTool: textFollowsTool, content: turn.content)
+                        textFollowsTool = false
+                        processor.receiveDelta(lead + text)
+                    case .reasoning(let text):
+                        noteOutput(text)
+                        processor.receiveReasoning(text)
+                    case .toolStarted(let callId, let name):
+                        textFollowsTool = true
+                        harnessReplyHasOutput = true
+                        await processor.finalize()
+                        turn.noteRemoteToolStarted(callId: callId ?? name, name: name)
+                        rebuildVisibleBlocks()
+                    case .toolFinished(let callId, let name, let isError, let message):
+                        turn.noteRemoteToolFinished(
+                            callId: callId ?? name,
+                            name: name,
+                            isError: isError,
+                            failureMessage: message
+                        )
+                        if let callId,
+                            let record = await HarnessBridgeCalls.shared.record(chatId: chatId, toolCallId: callId)
+                        {
+                            turn.noteRemoteToolDetail(
+                                callId: callId,
+                                arguments: record.arguments,
+                                result: record.result
+                            )
+                        }
+                        rebuildVisibleBlocks()
+                    case .notice(let text, _):
+                        appendNotice(text)
+                    case .fastModeUnavailable:
+                        if ClaudeCodeFastModeStore.shared.turnOffForMissingCredits(chatId: chatId) {
+                            appendNotice(ClaudeCodeFastMode.creditsUnavailableNotice())
+                        }
+                    case .dialog(let request):
+                        if let state = presentHarnessDialog(request, session: session) {
+                            openDialogs[request.id] = state
+                        }
+                    case .stats(let outputTokens, let tokensPerSecond, let stopReason, _):
+                        if outputTokens > 0 { turn.generationTokenCount = outputTokens }
+                        if tokensPerSecond.isFinite, tokensPerSecond > 0 { authoritativeRate = tokensPerSecond }
+                        if let stopReason { turn.terminalStopReason = stopReason }
+                    case .contextUsage(let usage):
+                        // Live in memory while the turn runs; written once below.
+                        sawContextUsage = true
+                        HarnessContextUsageStore.shared.update(chatId: chatId, reading: usage, persist: false)
+                    case .messageTaken:
+                        messageTaken = true
+                        noteHostTurnTaken()
+                    case .turnCompleted, .turnFailed, .ownTurnEnded:
+                        // The session ends the stream for these.
+                        break
+                    }
+                }
+                break
+            } catch is CancellationError {
+                break
+            } catch {
                 guard isRunActive(runId) else { break }
-                switch event {
-                case .text(let text):
-                    noteOutput(text)
-                    let lead = Self.harnessTextLead(resumingAfterTool: textFollowsTool, content: turn.content)
-                    textFollowsTool = false
-                    processor.receiveDelta(lead + text)
-                case .reasoning(let text):
-                    noteOutput(text)
-                    processor.receiveReasoning(text)
-                case .toolStarted(let callId, let name):
-                    textFollowsTool = true
-                    harnessReplyHasOutput = true
-                    await processor.finalize()
-                    turn.noteRemoteToolStarted(callId: callId ?? name, name: name)
-                    rebuildVisibleBlocks()
-                case .toolFinished(let callId, let name, let isError, let message):
-                    turn.noteRemoteToolFinished(
-                        callId: callId ?? name,
-                        name: name,
-                        isError: isError,
-                        failureMessage: message
-                    )
-                    if let callId, let record = await HarnessBridgeCalls.shared.record(chatId: chatId, toolCallId: callId) {
-                        turn.noteRemoteToolDetail(callId: callId, arguments: record.arguments, result: record.result)
-                    }
-                    rebuildVisibleBlocks()
-                case .notice(let text, _):
-                    appendNotice(text)
-                case .fastModeUnavailable:
-                    if ClaudeCodeFastModeStore.shared.turnOffForMissingCredits(chatId: chatId) {
-                        appendNotice(ClaudeCodeFastMode.creditsUnavailableNotice())
-                    }
-                case .dialog(let request):
-                    if let state = presentHarnessDialog(request, session: session) {
-                        openDialogs[request.id] = state
-                    }
-                case .stats(let outputTokens, let tokensPerSecond, let stopReason, _):
-                    if outputTokens > 0 { turn.generationTokenCount = outputTokens }
-                    if tokensPerSecond.isFinite, tokensPerSecond > 0 { authoritativeRate = tokensPerSecond }
-                    if let stopReason { turn.terminalStopReason = stopReason }
-                case .contextUsage(let usage):
-                    // Live in memory while the turn runs; written once below.
-                    sawContextUsage = true
-                    HarnessContextUsageStore.shared.update(chatId: chatId, reading: usage, persist: false)
-                case .messageTaken:
-                    noteHostTurnTaken()
-                case .turnCompleted, .turnFailed, .ownTurnEnded:
-                    // The session ends the stream for these.
+                // The harness never got the person's message: send it again
+                // rather than leave it behind. Host text goes back to its sender.
+                if ownTurn == nil, !isHostTurnRun, !messageTaken, !harnessReplyHasOutput,
+                    resends < Self.resendDelays.count,
+                    (error as? HarnessError)?.canResend == true
+                {
+                    try? await Task.sleep(for: Self.resendDelays[resends])
+                    resends += 1
+                    if isRunActive(runId) { continue }
                     break
                 }
-            }
-        } catch is CancellationError {
-        } catch {
-            if isRunActive(runId) {
                 await processor.finalize()
                 failHarnessTurn(error, on: turn)
+                break
             }
         }
 
@@ -234,7 +263,10 @@ extension ChatSession {
                         version: proposal.version,
                         changelog: proposal.changelog,
                         updates: proposal.updates,
-                        trigger: WorkflowDraftTrigger.proposed(for: proposal.draftID))))
+                        trigger: WorkflowDraftTrigger.proposed(for: proposal.draftID)
+                    )
+                )
+            )
         }
 
         if let firstOutputAt, ownTurn == nil {

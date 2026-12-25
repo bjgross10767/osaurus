@@ -197,6 +197,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         ToolRegistry.prewarmBuiltInToolsInBackground()
         // Before any chat window exists, so the first `restoreDraft` sees them.
         ChatDraftStore.shared.restorePersisted()
+        ChatDraftStore.shared.restoreQueues()
 
         // Before any window can become key, so the Dock reopen knows which
         // window was in use last.
