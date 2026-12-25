@@ -304,11 +304,11 @@ The owner's chats for the owner's own devices and tools (a phone on the LAN or b
 | `DELETE /chats/{id}` | `ChatWindowManager.deleteSession`, the sidebar's Delete. `204`; `409` while it replies. |
 | `POST /chats/{id}/truncate` | `{"from_turn_id": ...}` drops that turn and the rest (an open chat through `ChatSession.deleteTurn`). Returns `{"chat": row, "removed": n}`; `409` while it replies. |
 | `GET /chats/{id}/context` | The Sync `ai.osaurus.context-usage/1` record (`SyncContextUsage.Record`), unchanged. |
-| `/chats/{id}/messages`, `/events`, `/stop` | Queue a message, follow the chat live, stop its reply: [CHAT_MESSAGES.md](CHAT_MESSAGES.md). |
+| `/chats/{id}/messages`, `/events`, `/stop` | Queue a message, follow the chat live, stop its reply: [CHAT_MESSAGES.md](CHAT_MESSAGES.md). `404` until released. |
 
 **Auth.** `/chats` is in `ownerChannelRoutes`, so a remote owner key goes through the Secure Channel: in plain HTTP from another machine, or through the relay, `426 secure_channel_required`, reads and writes alike. Every per-chat route (`/chats/{id}` and below) takes only the all-agents key, on loopback (including a reverse proxy on this Mac forwarding to `127.0.0.1`) or inside the Secure Channel, with no browser `Origin` (`callerMayReadChatContent`: `callerAccessKeyIsMaster`, no `hasBrowserOrigin`, `isSecureChannel` or `isLoopbackConnection`). The approved `osaurus` CLI token, the in-app token and the key from a browser page (a listed origin included) get `403 owner_key_required`: the CLI token is a file any process running as the user can read, an agent's shell included. `GET /chats` still takes the owner callers `callerOwnsThisMac` allows, the CLI and in-app tokens on physical loopback included, but for those two `q` matches titles only, so the list cannot probe message text. Agent-scoped keys are refused at the gate (`403 agent_scope_denied`): legacy keys by the owner-only roots in `legacyAgentScopedKeyMayReach`, workspace keys by their allowlist. Unlisted browser origins get `403 browser_origin_refused`. The routes reach only chats `GET /chats` lists. `DELETE` and `truncate` answer `409` while the chat is replying.
 
-**The chat row** adds `model` (`selectedModel`, `null` when none) and, for an agent whose effective runtime is a Claude Code harness, `coder_model` (`ClaudeCodeAgentConfig.resolvedModel`) and `effort` (`resolvedEffort`, `null` when unset); both `null` for other agents. They are the agent's settings now (`AgentManager.effectiveClaudeCodeConfig`), not a record of the run. `replying` and `reply_id` say whether a reply is being written now, wherever it began (`ChatReplies`).
+**The chat row** adds `model` (`selectedModel`, `null` when none) and, for an agent whose effective runtime is a Claude Code harness, `coder_model` (`ClaudeCodeAgentConfig.resolvedModel`) and `effort` (`resolvedEffort`, `null` when unset); both `null` for other agents. They are the agent's settings now (`AgentManager.effectiveClaudeCodeConfig`), not a record of the run. Once the phone queue is released ([CHAT_MESSAGES.md](CHAT_MESSAGES.md)), `replying` and `reply_id` say whether a reply is being written now, wherever it began (`ChatReplies`), to callers who may read the chat: the CLI and in-app tokens never get them.
 
 **Search.** `GET /chats?q=` (trimmed, at most 200 characters, else `400`; blank means no filter) keeps a chat when its title contains `q` (case and diacritic insensitive) or, for an all-agents key caller only (`callerMayReadChatContent`), when `ChatSessionStore.sessionIds(withContentContaining:)` finds it: the Sync store's full-text index the All chats page uses, so message matching follows that index's tokenization (which can differ from a plain substring match) and reads at most 1000 hits, so a very common word can miss chats. It combines with `updated_since`, `include_archived` and `limit`. Cost: one indexed query plus the metadata load `GET /chats` already does; no transcript is loaded.
 
@@ -320,8 +320,7 @@ Example `GET /chats/{id}?limit=1`:
 {"chat": {"id": "9BBCC2DE-0F7A-4C1B-9E55-2D0C8B1A7E10", "title": "Trip plan",
   "agent_id": "00000000-0000-0000-0000-000000000001", "agent_name": "Osaurus",
   "created_at": "2026-12-22T23:12:48.920Z", "updated_at": "2026-12-22T23:20:58.921Z",
-  "archived": false, "pinned": false, "source": "chat", "project_id": null,
-  "replying": false, "reply_id": null},
+  "archived": false, "pinned": false, "source": "chat", "project_id": null},
  "turns": [{"id": "5C0E2F4A-...", "role": "assistant", "created_at": "2026-12-22T23:20:58.900Z",
   "text": "Here is the plan.", "tool_calls": [{"id": "call_1", "name": "web_search", "status": "ok"}], "images": []}],
  "next_before": "5C0E2F4A-..."}

@@ -3,6 +3,11 @@
 The owner's phone hands every message for a chat to this Mac at once, busy or not. The Mac saves it, answers `202`, and
 sends it when the chat is free. The phone follows along on an event stream and can stop a reply.
 
+**Not released.** `ChatMessagesAPI.phoneMessageQueueIsReleased` is the only switch. While it is `false` the routes
+answer `404` as unknown ones do, `features` doesn't list `chat_messages`, chat rows have no `replying` or `reply_id`, and
+no saved message is read or sent. Release: set it to `true` and turn the test `notReleased` (`ChatMessagesRouteTests`)
+around.
+
 | Route | Does |
 | --- | --- |
 | `POST /chats/{id}/messages` | Queues a message; `interrupt` also stops the running reply ("Send now") |
@@ -13,7 +18,9 @@ sends it when the chat is free. The phone follows along on an event stream and c
 
 Fields, codes and events are in the in-app guide, `Resources/Guide/guide-server-api.md` (Live chat). Callers pass the
 gate of the other per-chat routes (`callerMayReadChatContent`, see [OpenAI_API_GUIDE.md](OpenAI_API_GUIDE.md)). A Mac
-that has these routes lists `chat_messages` in `features`.
+that serves these routes lists `chat_messages` in `features`. `GET /chats` leaves `replying` and `reply_id` out for the
+CLI and in-app tokens: a shell of an agent has the first, and could follow what every chat does. An event stream ends
+when its key is revoked.
 
 ## Pieces
 
@@ -24,6 +31,7 @@ that has these routes lists `chat_messages` in `features`.
 | `Services/ChatMessages/ChatMessageQueue.swift` | Accepts, sends, confirms, forgets |
 | `Models/Chat/ChatMessageBatch.swift` | Which waiting messages share a turn |
 | `Services/ChatMessages/ChatMessageStore.swift` | The files |
+| `Services/ChatMessages/ChatMessageSeal.swift` | Proves a file was written by this app |
 | `Services/ChatMessages/ChatReplies.swift` | Is a chat replying, which reply, stop it |
 | `Services/ChatMessages/ChatEventWatcher.swift`, `ChatEventHub.swift`, `Networking/ChatEventConnection.swift` | The event stream |
 
@@ -36,8 +44,9 @@ read by `RequestAttachments`, shared with runs and dispatches.
   differ, around a text that begins with `/`, and at the limits of a single message (200,000 bytes of text, 8
   attachments, 4 pictures, 7 MB).
 - **An ordinary user turn.** No header, not `hostContinuation`, not paced. A turn that answers the phone doesn't count as
-  attended at the Mac, so a Claude Code turn started from the phone gets no Computer Use.
-- **Order.** The message in the Mac's composer slot, then the owner's messages, then relay messages and finished
+  attended at the Mac, so a Claude Code turn started from the phone gets no Computer Use. Neither does a message left
+  waiting in the composer that goes out because one from the phone came (`QueuedSend.isUnattended`).
+- **Order.** The messages waiting in the Mac's composer (`ChatSession.queuedSends`), then the owner's messages, then relay messages and finished
   processes: `HostTurnDelivery` refuses host text while a phone message waits.
 - **Closed chat.** Run in the background like a dispatch that names the chat.
 
@@ -46,12 +55,32 @@ read by `RequestAttachments`, shared with runs and dispatches.
 | Asks for an approval, or a Claude Code question is open | Messages wait. Stop or an interrupt cancels the question with its reply |
 | Ended its turn with a question of its own (native `clarify`) | The waiting messages are the answer |
 | Is compacting or loading its transcript | Messages wait and go by themselves |
-| Has a local model that answers another chat | Messages wait |
+| Has a local model that answers another chat | Messages wait. For a closed chat its stored model decides, so no background run is started only to be refused |
 | Is archived | Works; it stays archived |
 | Is deleted | Its messages and files are erased, its streams end |
 | Is answered by another Mac | Refused (`session_hosted_elsewhere`); messages already waiting fail |
 
 A failed or stopped reply fails its messages and the next ones go.
+
+One waiting list per sender, one way in. Messages typed at the Mac wait in `ChatSession.queuedSends`
+(`ChatDraftStore`), relay messages in `ChatRelayEngine`, the phone's here. All but the first go in through
+`HostTurnDelivery`, which offers a chat one turn at a time and says what came of it (`HostTurnOutcome`).
+
+## When Claude Code doesn't take it
+
+A turn written to a Claude Code process counts only once the process says it has it (`HarnessEvent.messageTaken`, see
+[HARNESS_RUNTIMES.md](HARNESS_RUNTIMES.md)). Until then it shows in the chat but isn't stored, and its messages are
+still `queued` on disk.
+
+- **Lost try.** The process could not start, quit or ignored the text: the turn leaves the chat, the reply ends with
+  `reason: not_taken`, and the messages are offered again with the same turn id, after a rest of 20 seconds that doubles
+  each time. A new message from the owner ends the rest. So does a run a closed chat refuses without a reason to wait.
+- **Four lost tries** (`ChatMessageQueue.maxAttempts`, the relay's number; the count is saved): `failed`,
+  `not_delivered`. It never goes again by itself.
+- **Stopped by the owner:** `failed`, `stopped`, whether the process had it or not. The turn stays in the chat.
+- **Osaurus quits:** the messages stay in line for the next launch.
+
+Waiting for a busy chat is not a try and has no limit.
 
 ## Never lost, never twice
 
@@ -62,16 +91,34 @@ A failed or stopped reply fails its messages and the next ones go.
 - The text and files of a message are kept until its turn is found in the stored transcript. After a relaunch every
   unfinished message is compared with the transcript first. Its turn is there: it is not sent again, and ends `done` when
   the reply was saved whole, else `failed` (`interrupted`). It is not there: it waits again, unless its reply had been
-  running for 2 seconds or more without being found, when tools may have run; then it is `interrupted` too.
+  running for 2 seconds or more without being found, when tools may have run; then it is `interrupted` too, and keeps
+  its text.
+- **A failed message the chat doesn't have keeps its text and files** (`ChatMessageRecord.isUndelivered`, `turn_id`
+  `null`), without a time limit, and counts toward the 50. The owner sends it again with the same id, which replaces the
+  record and starts its tries over, or takes it back.
+- A message's files are removed after the save that drops its text. That save flushes the drive's cache, and with it the
+  transcript written before.
+- A message whose attachments can't be read three times fails (`attachment_unreadable`) and the next ones go.
+- DELETE answers after its save. When that fails the message is back in line and the answer is `storage_failed`.
 - Finished ids are kept for 7 days, at most 2,000 per chat. A later resend is recognized by the transcript as long as its
   turn is there.
 
 ## Files
 
 `chat-history/messages/` (0700): `<chat>.json` with the records, and `<message>.files` with the attachments of a message
-until its turn is stored, both 0600 and encrypted when at-rest encryption is on. At most 50 messages wait per chat and
-256 MB of attachments in all; beyond that the request gets `429`. Text, files and names never reach a log: the activity
-log has the route and status only.
+until its turn is stored, both 0600. At most 50 messages wait per chat and 256 MB of attachments in all; beyond that the
+request gets `429`. Text, files and names never reach a log: the activity log has the route and status only.
+
+**Sealed.** What these files hold is sent to an agent as the owner's own words, and an agent with a shell can write here.
+Each file begins with an HMAC over its name (the chat's or message's id) and content, made with a key only the app reads
+from its Keychain (`ChatMessageSeal`). A file that fails is moved to `set-aside/` and never sent. An old genuine file put
+back sends nothing twice: its turns are in the transcript.
+
+**Encrypted** when at-rest encryption is on, and converted with the rest of the storage
+(`StorageDatabaseCatalog.policyAwareDirectories`). A plaintext file next to an encrypted one is set aside.
+
+**No key now** (a locked Keychain) says nothing about a file. It stays where it is and is tried again; until then the
+chat's queue answers `storage_failed`, takes nothing in and sends nothing.
 
 ## Replies and stopping
 
@@ -81,6 +128,8 @@ starts). `stop(in:replyId:)` compares and stops in one step on the main actor, s
 It uses the way each kind of reply is stopped already: `cancelTask`, `ChatSession.stop()`, or the run's own Stop. Partial
 text stays. A Claude Code turn is interrupted; its background jobs go on unless Claude Code ignores the interrupt for 8
 seconds and its process is ended.
+
+A turn Claude Code starts by itself is a reply with an id of its own and no user turn (`turn_id` `null`).
 
 ## The event stream
 

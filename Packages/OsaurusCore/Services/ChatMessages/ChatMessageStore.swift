@@ -104,7 +104,6 @@ final class ChatMessageStore: Sendable {
     private static func read(_ folder: URL, only wanted: Set<UUID>?) -> Saved {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         var saved = Saved()
-        var setAsideAny = false
         for name in Set(names.map { $0.hasSuffix(".osec") ? String($0.dropLast(5)) : $0 }) where name.hasSuffix(".json")
         {
             guard let chat = UUID(uuidString: String(name.dropLast(5))), wanted?.contains(chat) != false else {
@@ -113,16 +112,17 @@ final class ChatMessageStore: Sendable {
             let url = folder.appendingPathComponent(name)
             do {
                 saved.chats[chat] = try JSONDecoder().decode([ChatMessageRecord].self, from: contents(of: url))
-            } catch where isTemporary(error) {
+            } catch where isTemporary(error) || error is CocoaError {
                 log.error("saved messages of \(chat, privacy: .public) can't be read now")
                 saved.unavailable.insert(chat)
             } catch {
                 log.error("saved messages of \(chat, privacy: .public) are not this app's or damaged; set aside")
                 setAside(url)
-                setAsideAny = true
             }
         }
-        guard wanted == nil, !setAsideAny, saved.unavailable.isEmpty else { return saved }
+        // Nor while a set aside file may still name one of them.
+        let hasSetAside = FileManager.default.fileExists(atPath: folder.appendingPathComponent("set-aside").path)
+        guard wanted == nil, !hasSetAside, saved.unavailable.isEmpty else { return saved }
         let owned = Set(saved.chats.values.joined().filter { $0.fileBytes > 0 }.map(\.id))
         for name in names where name.contains(".files") || name.hasSuffix(".tmp") {
             let id = name.split(separator: ".").first.flatMap { UUID(uuidString: String($0)) }

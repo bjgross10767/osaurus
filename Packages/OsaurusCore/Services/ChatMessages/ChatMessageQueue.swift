@@ -607,6 +607,8 @@ final class ChatMessageQueue {
     /// The chat began the turn and lost it. Its messages stay in line and are
     /// offered again after a rest, until they have had their tries.
     private func lostTry(_ ids: [UUID], in chat: UUID) {
+        // Ended by the quit, not by the chat.
+        guard !isQuitting else { return }
         var spent: [UUID] = []
         // One the owner stopped has ended already.
         for id in ids where status(of: id, in: chat) == .queued {
