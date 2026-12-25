@@ -20,7 +20,7 @@ Fields, codes and events are in the in-app guide, `Resources/Guide/guide-server-
 gate of the other per-chat routes (`callerMayReadChatContent`, see [OpenAI_API_GUIDE.md](OpenAI_API_GUIDE.md)). A Mac
 that serves these routes lists `chat_messages` in `features`. `GET /chats` leaves `replying` and `reply_id` out for the
 CLI and in-app tokens: a shell of an agent has the first, and could follow what every chat does. An event stream ends
-when its key is revoked.
+when its key is revoked or expires, and none begins while the chat's queue can't be read.
 
 ## Pieces
 
@@ -32,6 +32,9 @@ when its key is revoked.
 | `Models/Chat/ChatMessageBatch.swift` | Which waiting messages share a turn |
 | `Services/ChatMessages/ChatMessageStore.swift` | The files |
 | `Services/ChatMessages/ChatMessageSeal.swift` | Proves a file was written by this app |
+| `Services/ChatMessages/ChatMessageKey.swift` | Which access key a message came with, and whether it still counts |
+| `Services/ChatMessages/ChatTranscriptFlush.swift` | Puts the stored transcript on the drive |
+| `Views/Chat/PhoneMessageChips.swift` | Waiting and failed messages over the Mac's composer, each with Remove |
 | `Services/ChatMessages/ChatReplies.swift` | Is a chat replying, which reply, stop it |
 | `Services/ChatMessages/ChatEventWatcher.swift`, `ChatEventHub.swift`, `Networking/ChatEventConnection.swift` | The event stream |
 
@@ -57,7 +60,8 @@ read by `RequestAttachments`, shared with runs and dispatches.
 | Is compacting or loading its transcript | Messages wait and go by themselves |
 | Has a local model that answers another chat | Messages wait. For a closed chat its stored model decides, so no background run is started only to be refused |
 | Is archived | Works; it stays archived |
-| Is deleted | Its messages and files are erased, its streams end |
+| Is deleted on this Mac | Its messages and files are erased, its streams end |
+| Can't be found (deleted elsewhere, a store that came up empty) | Nothing is erased. Once an open store and its chat list both say so, its messages fail (`chat_not_found`) and keep their text |
 | Is answered by another Mac | Refused (`session_hosted_elsewhere`); messages already waiting fail |
 
 A failed or stopped reply fails its messages and the next ones go.
@@ -82,13 +86,27 @@ still `queued` on disk.
 
 Waiting for a busy chat is not a try and has no limit.
 
+**The app ends during a try.** The record is marked (`handedOver`) and saved before the chat is offered the message, and
+the mark goes when the try is over. A mark still there at launch counts as a lost try, so a message that takes the app
+down with it stops after four. First the transcript is asked, then, for a Claude Code chat, its own session file
+(`ClaudeCodeSessionLocator.userMessages`): Claude Code runs what it has to the end without Osaurus. Written down there
+after the mark, the message is `done` and not sent again.
+
+## The key it came with
+
+A record holds the id of its access key (`ChatMessageKey`: nonce, issuer, counter, expiry; never the key). It is checked
+when the message's turn comes and again after the mark is saved, right before the offer. Revoked, deleted or expired: the
+message fails with its text. While the Mac's list of keys can't be read, it waits.
+
 ## Never lost, never twice
 
 - The answer is sent after the file is written, flushed to the disk (`F_FULLFSYNC`) and renamed into place.
 - A message's id is derived from the chat and the phone's id for it (`ChatMessageRecord.messageId`). The user turn of a
   batch has the id of its first message, and `ChatTurnData.phoneMessageIds` names them all. It is set before the turn is
   saved for the first time, so the stored transcript alone says which messages were sent.
-- The text and files of a message are kept until its turn is found in the stored transcript. After a relaunch every
+- The text and files of a message are kept until its turn is found in the stored transcript and that is on the drive. The
+  sync core's database runs in SQLite's WAL mode, where a commit can be read back and still be lost with the power, so
+  `ChatTranscriptFlush` flushes its log (and new attachments) with `F_FULLFSYNC` first. After a relaunch every
   unfinished message is compared with the transcript first. Its turn is there: it is not sent again, and ends `done` when
   the reply was saved whole, else `failed` (`interrupted`). It is not there: it waits again, unless its reply had been
   running for 2 seconds or more without being found, when tools may have run; then it is `interrupted` too, and keeps
@@ -96,8 +114,7 @@ Waiting for a busy chat is not a try and has no limit.
 - **A failed message the chat doesn't have keeps its text and files** (`ChatMessageRecord.isUndelivered`, `turn_id`
   `null`), without a time limit, and counts toward the 50. The owner sends it again with the same id, which replaces the
   record and starts its tries over, or takes it back.
-- A message's files are removed after the save that drops its text. That save flushes the drive's cache, and with it the
-  transcript written before.
+- A message's files are removed after the save that drops its text.
 - A message whose attachments can't be read three times fails (`attachment_unreadable`) and the next ones go.
 - DELETE answers after its save. When that fails the message is back in line and the answer is `storage_failed`.
 - Finished ids are kept for 7 days, at most 2,000 per chat. A later resend is recognized by the transcript as long as its
@@ -110,15 +127,23 @@ until its turn is stored, both 0600. At most 50 messages wait per chat and 256 M
 request gets `429`. Text, files and names never reach a log: the activity log has the route and status only.
 
 **Sealed.** What these files hold is sent to an agent as the owner's own words, and an agent with a shell can write here.
-Each file begins with an HMAC over its name (the chat's or message's id) and content, made with a key only the app reads
-from its Keychain (`ChatMessageSeal`). A file that fails is moved to `set-aside/` and never sent. An old genuine file put
-back sends nothing twice: its turns are in the transcript.
+Each file begins with a number and an HMAC over its name (the chat's or message's id), that number and its content, made
+with a key only the app reads from its Keychain (`ChatMessageSeal`). The newest number of each chat is kept in the
+Keychain too, so an old genuine copy is refused.
+
+**A file that can't be used stays where it is**: damaged, not this app's, an old copy, or its key is gone. It is never
+taken for an empty queue: the chat's queue answers `storage_failed`, takes nothing in and sends nothing, and a notice in
+that chat on the Mac says so. There the person can set it aside (moved to `set-aside/`, kept), after which the phone can
+send to the chat again. Reading never makes a key, and saving makes one only while there is no sealed file: a new key
+would make the old files unreadable for good. Until then no chat takes messages from the phone.
+
+**A locked Keychain** says nothing about a file. It is tried again by itself.
 
 **Encrypted** when at-rest encryption is on, and converted with the rest of the storage
 (`StorageDatabaseCatalog.policyAwareDirectories`). A plaintext file next to an encrypted one is set aside.
 
-**No key now** (a locked Keychain) says nothing about a file. It stays where it is and is tried again; until then the
-chat's queue answers `storage_failed`, takes nothing in and sends nothing.
+**Attachments nobody owns** (a crash between two writes) are removed at launch, once every chat's file can be read. Those
+older than the last file set aside are kept: they may belong to it.
 
 ## Replies and stopping
 

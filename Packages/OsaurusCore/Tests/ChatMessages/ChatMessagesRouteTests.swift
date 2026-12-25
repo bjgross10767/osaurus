@@ -343,7 +343,7 @@ struct ChatMessagesRouteTests {
         }
     }
 
-    @Test("while the queue can't be read a stream is refused like the list, never shown empty")
+    @Test("while the queue can't be read a stream is refused like the list, never shown empty", .timeLimit(.minutes(1)))
     func unreadableQueue() async throws {
         try await withServer { server, chat, owner in
             try FileManager.default.createDirectory(at: ChatMessageStore.folder, withIntermediateDirectories: true)
