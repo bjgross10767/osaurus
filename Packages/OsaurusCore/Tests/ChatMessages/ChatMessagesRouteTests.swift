@@ -325,9 +325,11 @@ struct ChatMessagesRouteTests {
             #expect(began.duration(to: .now) < .seconds(12))
             try await waitUntil { ChatEventHub.shared.openStreams == 0 }
         }
-        // Right after the key was let through.
+        // Right after the key was let through: the handler looks at its scope
+        // next, which is the validator's second use.
+        let uses = OSAllocatedUnfairLock(initialState: 0)
         try await withListedKey(onValidate: { info in
-            guard !RevocationStore.shared.isRevoked(address: info.iss, nonce: info.nonce, cnt: info.cnt) else { return }
+            guard uses.withLock({ $0 += 1; return $0 }) == 2 else { return }
             RevocationStore.shared.revokeKey(address: info.iss, nonce: info.nonce)
         }) { server, chat, phone, _ in
             let events = try await events(

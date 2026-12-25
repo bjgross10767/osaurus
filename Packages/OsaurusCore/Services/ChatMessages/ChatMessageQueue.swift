@@ -493,8 +493,9 @@ final class ChatMessageQueue: ObservableObject {
     private var attachmentBytes: Int { chats.values.joined().reduce(0) { $0 + $1.fileBytes } }
 
     /// A request ended without adding a message: one behind it may go.
-    func arrivalEnded(chat: UUID) {
+    func arrivalEnded(chat: UUID) async {
         drain(chat)
+        await handing[chat]?.value
     }
 
     // MARK: - Reading and taking back
