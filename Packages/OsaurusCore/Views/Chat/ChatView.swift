@@ -8193,9 +8193,12 @@ final class ChatSession: ObservableObject {
 
     /// Sends what the person left waiting in the composer because another
     /// message came for the chat. They may be long gone, for the messages
-    /// that follow it too.
+    /// that follow it too. Only once the phone can send here: until then such
+    /// a message goes out as it always did.
     private func sendParkedMessage() {
-        for index in queuedSends.indices { queuedSends[index].isUnattended = true }
+        if ChatMessagesAPI.isAvailable {
+            for index in queuedSends.indices { queuedSends[index].isUnattended = true }
+        }
         dispatchQueued()
     }
 
