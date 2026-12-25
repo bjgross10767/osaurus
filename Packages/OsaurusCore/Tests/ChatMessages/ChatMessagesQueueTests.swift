@@ -798,6 +798,8 @@ struct ChatMessagesQueueTests {
             let full = try await chat.post(UUID(), "one too many")
             #expect(full.status == 429 && full.code == "queue_full")
 
+            // The queue must not save the old ones over these.
+            await ChatMessageQueue.shared._reloadForTesting(empty: true)
             records = [record(chat, UUID(), "big", sequence: 1)]
             records[0].fileBytes = ChatMessageQueue.maxAttachmentBytes
             try await ChatMessageStore.shared.save(records, chat: chat.id)

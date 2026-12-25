@@ -185,7 +185,7 @@ struct ChatMessagesHarnessTests {
     func sendNowDuringTheLaunch() async throws {
         // The old process takes its time to end, and the launch waits for it.
         try await withClaude(exitDelay: 3) { chat, claude in
-            await HarnessSessionManager.shared.existing(for: chat.id)?.markStale()
+            await HarnessSessionManager.shared.markStale(chatId: chat.id)
             let (first, second) = (UUID(), UUID())
             try await chat.post(first, "STOPPED")
             let reply = try #require(ChatReplies.current(in: chat.id)?.id)
