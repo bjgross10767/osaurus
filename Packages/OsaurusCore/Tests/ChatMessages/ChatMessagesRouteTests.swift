@@ -210,7 +210,7 @@ struct ChatMessagesRouteTests {
     /// revocations, with a phone's key that is on the Mac's list.
     private func withListedKey(
         expiresIn: TimeInterval? = nil,
-        onValidate: @escaping @Sendable (AccessKeyInfo) -> Void = { _ in },
+        revocations: @escaping @Sendable (AccessKeyInfo) -> RevocationSnapshot = { _ in RevocationStore.shared.snapshot() },
         _ body:
             @MainActor @Sendable @escaping (ChatsRouteTestServer, PhoneChat, [String: String], AccessKeyInfo)
             async throws -> Void
@@ -252,15 +252,13 @@ struct ChatMessagesRouteTests {
                     validator: .forAlice(),
                     trustLoopback: true,
                     validatorProvider: {
-                        let validator = APIKeyValidator(
+                        APIKeyValidator(
                             agentAddresses: [],
                             masterAddress: TestKeys.aliceAddress,
                             effectiveWhitelist: [TestKeys.aliceAddress],
-                            revocationSnapshot: RevocationStore.shared.snapshot(),
+                            revocationSnapshot: revocations(info),
                             hasKeys: true
                         )
-                        onValidate(info)
-                        return validator
                     }
                 )
                 let result: Result<Void, any Error>
@@ -329,16 +327,12 @@ struct ChatMessagesRouteTests {
             #expect(began.duration(to: .now) < .seconds(12))
             try await waitUntil { ChatEventHub.shared.openStreams == 0 }
         }
-        // Right after the key was let through: the handler looks at its scope
-        // next, which is the validator's third use.
-        let uses = OSAllocatedUnfairLock(initialState: 0)
-        try await withListedKey(onValidate: { info in
-            guard
-                uses.withLock({
-                    $0 += 1; return $0
-                }) == 3
-            else { return }
+        // Revoked while the request is checked against what was true before,
+        // which its stream must not go by.
+        try await withListedKey(revocations: { info in
+            guard ChatEventHub.shared.openStreams == 0 else { return RevocationStore.shared.snapshot() }
             RevocationStore.shared.revokeKey(address: info.iss, nonce: info.nonce)
+            return RevocationSnapshot(revokedKeys: [], counterThresholds: [:])
         }) { server, chat, phone, _ in
             let events = try await events(
                 server,

@@ -232,6 +232,8 @@ struct ChatMessagesHarnessTests {
             #expect(record.status == .queued)
             let handedOver = try #require(record.handedOver)
             try claude.emit(Frame.exit)
+            // The live chat's own answer first, with the rest it brings.
+            try await waitUntil { ChatMessageQueue.shared.currentMessages(in: chat.id).last?.attempts == 1 }
             try await chat.idle()
             // As the disk was when the app ended.
             ChatMessageStore.shared.flushSync(timeout: 5)

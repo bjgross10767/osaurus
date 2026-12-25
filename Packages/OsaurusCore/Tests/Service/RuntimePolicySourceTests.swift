@@ -384,7 +384,7 @@ struct RuntimePolicySourceTests {
 
         let apiKeys = try Self.source("Identity/APIKeyManager.swift")
         // The metadata blob now loads through the shared non-interactive store.
-        #expect(apiKeys.contains("Keychain.read("))
+        #expect(apiKeys.contains("Keychain.readItem("))
         #expect(apiKeys.contains("private init() {}"))
         #expect(apiKeys.contains("private func ensureLoadedFromKeychain()"))
         #expect(!apiKeys.contains("private init() {\n        keys = Self.loadFromKeychain()"))
