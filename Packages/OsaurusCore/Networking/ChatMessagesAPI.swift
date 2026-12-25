@@ -332,8 +332,14 @@ enum ChatMessagesAPI {
     /// `number` is the request's place in line (`ChatMessageArrivals`), given
     /// back here however it ends. Runs off the main actor: a body can hold
     /// megabytes of files.
-    static func post(_ data: Data, to chat: UUID, number: Int64, external: Bool) async -> ChatsAPI.Reply {
-        let result = await accept(data, for: chat, number: number, external: external)
+    static func post(
+        _ data: Data,
+        to chat: UUID,
+        number: Int64,
+        external: Bool,
+        key: ChatMessageKey? = nil
+    ) async -> ChatsAPI.Reply {
+        let result = await accept(data, for: chat, number: number, external: external, key: key)
         ChatMessageArrivals.shared.finish(number, chat: chat)
         switch result {
         case .success(let reply): return reply
@@ -347,7 +353,8 @@ enum ChatMessagesAPI {
         _ data: Data,
         for chat: UUID,
         number: Int64,
-        external: Bool
+        external: Bool,
+        key: ChatMessageKey?
     ) async -> Result<ChatsAPI.Reply, Refusal> {
         let body: Body
         do { body = try parse(data) } catch { return .failure(error) }
@@ -362,7 +369,8 @@ enum ChatMessagesAPI {
             attachments: body.items.count,
             pictures: body.items.filter(\.isPicture).count,
             attachmentBytes: body.items.reduce(0) { $0 + $1.byteCount },
-            external: external
+            external: external,
+            key: key
         )
         let queue = await ChatMessageQueue.shared
         switch await queue.admit(submission) {
@@ -426,9 +434,16 @@ enum ChatMessagesAPI {
         return .json(body, status: .accepted)
     }
 
+    /// Also those of a chat that is gone, whose text is nowhere else.
+    @MainActor
+    private static func canShowMessages(of id: UUID) async -> Bool {
+        if await chat(id) != nil { return true }
+        return await ChatMessageQueue.shared.messages(in: id).contains(where: \.isUndelivered)
+    }
+
     @MainActor
     static func list(_ id: UUID) async -> ChatsAPI.Reply {
-        guard await chat(id) != nil else { return Refusal.chatNotFound.reply }
+        guard await canShowMessages(of: id) else { return Refusal.chatNotFound.reply }
         guard await ChatMessageQueue.shared.isReadable(id) else { return Refusal.unreadable.reply }
         _ = await ChatMessageQueue.shared.messages(in: id)
         let reply = ChatReplies.current(in: id)
@@ -440,7 +455,7 @@ enum ChatMessagesAPI {
     }
 
     static func delete(_ client: UUID, in id: UUID) async -> ChatsAPI.Reply {
-        guard await chat(id) != nil else { return Refusal.chatNotFound.reply }
+        guard await canShowMessages(of: id) else { return Refusal.chatNotFound.reply }
         switch await ChatMessageQueue.shared.delete(client: client, in: id) {
         case .deleted: return .json(["deleted": true])
         case .started: return Refusal.started.reply
@@ -506,7 +521,7 @@ enum ChatMessagesAPI {
             "detail": orNull(record.detail),
             "queue_position": orNull(place?.position),
             "queue_reason": orNull(place?.reason.rawValue),
-            "text": orNull(waits || record.isUndelivered ? record.text : nil),
+            "text": orNull(waits || record.turnId == nil ? record.text : nil),
             "attachments": record.attachmentCount,
             "created_at": ChatMetadataListing.formatDate(record.createdAt),
             "started_at": orNull(record.startedAt.map(ChatMetadataListing.formatDate)),

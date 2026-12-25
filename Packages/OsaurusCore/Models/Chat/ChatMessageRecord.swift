@@ -37,6 +37,12 @@ struct ChatMessageRecord: Codable, Equatable, Sendable {
         case attachmentUnreadable = "attachment_unreadable"
         /// Claude Code failed to take it several times in a row.
         case notDelivered = "not_delivered"
+        /// The access key it came with was revoked, or has ended, before the
+        /// message could be sent.
+        case keyRevoked = "key_revoked"
+        case keyExpired = "key_expired"
+        /// Its chat is not on this Mac any more.
+        case chatNotFound = "chat_not_found"
         /// Of a reply only (`turn_finished`): Claude Code ended it without
         /// having taken the message, which waits again.
         case notTaken = "not_taken"
@@ -73,6 +79,11 @@ struct ChatMessageRecord: Codable, Equatable, Sendable {
     /// Came through the Secure Channel: its run is an external surface, as a
     /// dispatch from there is.
     var external = false
+    /// The access key it came with; checked again before it is sent.
+    var key: ChatMessageKey?
+    /// Set, and saved, before the chat is offered the message, until the try
+    /// is over. Still set after a relaunch, the app ended during the try.
+    var handedOver: Date?
     /// The turn was seen in the stored transcript.
     var confirmed = false
     /// Tries the chat began and lost. The owner's resend starts over.
@@ -88,7 +99,7 @@ struct ChatMessageRecord: Codable, Equatable, Sendable {
     /// the owner sends it again or takes it back; it never goes by itself.
     var isUndelivered: Bool { status == .failed && turnId == nil && text != nil }
     /// It waits, runs, or isn't known to be in the stored transcript yet.
-    var isOpen: Bool { !status.isFinal || (text != nil && !isUndelivered) }
+    var isOpen: Bool { !status.isFinal || (text != nil && turnId != nil) }
 
     /// A name-based UUID (RFC 9562, version 8) of the chat and client ids.
     static func messageId(chatId: UUID, clientId: UUID) -> UUID {

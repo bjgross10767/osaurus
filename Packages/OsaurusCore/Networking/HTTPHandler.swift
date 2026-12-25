@@ -6854,8 +6854,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             // phone hangs up, and its run inherits nothing of the request.
             let number = ChatMessageArrivals.shared.take(chat: chat)
             let external = !isLoopbackConnection(context)
+            let key = ChatMessageKey(ofKey: Self.bearerKey(of: head))
             posting = Task.detached(priority: .userInitiated) { [body] in
-                await ChatMessagesAPI.post(body, to: chat, number: number, external: external)
+                await ChatMessagesAPI.post(body, to: chat, number: number, external: external, key: key)
             }
         }
         runRequestTask(priority: .userInitiated) { [posting] in
