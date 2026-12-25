@@ -134,7 +134,7 @@ final class ChatMessageQueue {
                 take(in: saved)
                 reloading = nil
                 for (chat, records) in saved.chats {
-                    ChatEventWatcher.shared.publish(records.filter { !$0.status.isFinal }, in: chat)
+                    ChatEventWatcher.shared.publish(records.filter { !$0.status.isFinal || $0.isUndelivered }, in: chat)
                 }
                 if !saved.chats.isEmpty { retry() }
             }

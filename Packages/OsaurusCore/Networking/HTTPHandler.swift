@@ -308,6 +308,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         /// The nonce of that verified key (its id in the access key list,
         /// never the key itself), for audit records.
         var callerAccessKeyNonce: String?
+        /// `APIKeyValidatorEpoch` before the request's key was looked at.
+        var keyEpoch: UInt64 = 0
         /// Set when the request arrived as an encrypted `/secure/call`
         /// envelope and was rewritten to its inner request. Routes that
         /// hard-require end-to-end encryption (`/agents/{id}/run`,
@@ -545,6 +547,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             stateRef.value.callerHasVerifiedAccessKey = false
             stateRef.value.callerAccessKeyIsMaster = false
             stateRef.value.callerAccessKeyNonce = nil
+            stateRef.value.keyEpoch = APIKeyValidatorEpoch.shared.current()
             stateRef.value.harnessGrant = nil
             stateRef.value.loopbackTrustWithdrawn = false
             stateRef.value.cliAccessGranted = false
@@ -6876,18 +6879,21 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         }
     }
 
+    private static func bearerKey(of head: HTTPRequestHead) -> String {
+        String((head.headers.first(name: "Authorization") ?? "").dropFirst("Bearer ".count))
+    }
+
     /// Whether the request's all-agents key still opens this Mac: looked up
     /// again when any key changed, for a stream that outlives its request.
-    private func ownerKeyCheck(head: HTTPRequestHead, since epoch: UInt64) -> () -> Bool {
+    private func ownerKeyCheck(_ key: String, since epoch: UInt64) -> () -> Bool {
         let provider = apiKeyValidatorProvider
-        let key = (head.headers.first(name: "Authorization") ?? "").dropFirst("Bearer ".count)
         var checkedAt = epoch
         return {
             let epoch = APIKeyValidatorEpoch.shared.current()
             guard epoch != checkedAt else { return true }
             checkedAt = epoch
             let validator = provider()
-            guard case .valid(_, let audience, _) = validator.validate(rawKey: String(key)) else { return false }
+            guard case .valid(_, let audience, _) = validator.validate(rawKey: key) else { return false }
             return validator.isMasterScoped(audience: audience)
         }
     }
@@ -6908,14 +6914,18 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let channel = context.channel
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: channel, loop: loop)
-        let keyEpoch = APIKeyValidatorEpoch.shared.current()
+        // From before the key was accepted: a revocation since then counts.
+        let keyEpoch = stateRef.value.keyEpoch
+        let key = Self.bearerKey(of: head)
         let lastEventId = head.headers.first(name: "Last-Event-ID") ?? Self.queryItems(from: head.uri)["last_event_id"]
         runRequestTask(priority: .userInitiated) {
             let session = await ChatMessagesAPI.chat(chat)
+            let isReadable = await ChatMessageQueue.shared.isReadable(chat)
             hop {
-                let token = session == nil ? nil : hub.reserve(chat)
+                let token = session == nil || !isReadable ? nil : hub.reserve(chat)
                 guard let session, let token else {
-                    let refusal = session == nil ? ChatMessagesAPI.Refusal.chatNotFound : .tooManyStreams
+                    let refusal: ChatMessagesAPI.Refusal =
+                        session == nil ? .chatNotFound : isReadable ? .tooManyStreams : .unreadable
                     self.sendChatsReply(
                         refusal.reply,
                         head: head,
@@ -6942,8 +6952,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                         },
                         close: { ctx.value.close(promise: nil) },
                         resync: { hub.resync(chat, token: token) },
-                        isAllowed: self.ownerKeyCheck(head: head, since: keyEpoch)
-                    )
+                        isAllowed: self.ownerKeyCheck(key, since: keyEpoch)
+                    ),
+                    expiresAt: AccessKeyPayload(ofKey: key)?.exp.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 )
                 channel.closeFuture.whenComplete { _ in
                     connection.stop()
