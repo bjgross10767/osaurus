@@ -354,7 +354,10 @@ public enum SubagentSession {
         guard activeKindId == nil else { return await host() }
         let taskId = SubagentTaskRecorder.record(
             title: prepared.kind.feedTitle, scope: prepared.scope, model: prepared.resolved.name)
-        let envelope = await ChatExecutionContext.$currentTaskId.withValue(taskId) { await host() }
+        let chatId = prepared.kind.countsAsAgent ? UUID(uuidString: prepared.scope.sessionId) : nil
+        let envelope = await RunningSubagentStore.counting(chatId: chatId) {
+            await ChatExecutionContext.$currentTaskId.withValue(taskId) { await host() }
+        }
         let interrupted = Task.isCancelled || suppliedPresentation?.interrupt.isInterrupted == true
         SubagentTaskRecorder.recordFinished(taskId, envelope: envelope, interrupted: interrupted)
         return envelope

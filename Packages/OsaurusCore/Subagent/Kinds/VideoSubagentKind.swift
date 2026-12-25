@@ -20,6 +20,8 @@ final class VideoSubagentKind: SubagentKind, @unchecked Sendable {
         self.argumentsJSON = argumentsJSON
     }
 
+    var countsAsAgent: Bool { false }
+
     var feedTitle: String {
         let value = params.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         return "video: \(value.count > 72 ? String(value.prefix(72)) + "…" : value)"

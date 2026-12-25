@@ -28,6 +28,10 @@ public protocol SubagentKind: Sendable {
     /// prompt). Defaults to the capability id.
     var feedTitle: String { get }
 
+    /// Whether a run shows in its chat's running-subagent count. False for
+    /// media generation jobs, which are not agents.
+    var countsAsAgent: Bool { get }
+
     /// Bounded request facts for RAM-admission pricing: the seed/input size
     /// and configured max output THIS run will actually ask the child model
     /// to hold. nil (the default) means "unknown" and admission falls back
@@ -113,6 +117,8 @@ protocol SubagentContextAdmission: SubagentKind {
 }
 
 extension SubagentKind {
+    public var countsAsAgent: Bool { true }
+
     func admissionRequestEstimate() -> SubagentChildRequestEstimate? { nil }
 
     public var feedTitle: String { capability.id }

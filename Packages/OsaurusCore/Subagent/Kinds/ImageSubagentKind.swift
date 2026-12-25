@@ -84,6 +84,8 @@ final class ImageSubagentKind: SubagentKind, @unchecked Sendable {
         self.argumentsJSON = argumentsJSON
     }
 
+    var countsAsAgent: Bool { false }
+
     var feedTitle: String {
         let trimmed = params.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = params.isEdit ? "image edit" : "image"
