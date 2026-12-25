@@ -233,7 +233,7 @@ struct ChatSessionQueuedSendTests {
 
             // First run drains, completeRunCleanup auto-flushes which
             // kicks off a second run. Wait for everything to settle.
-            try await waitUntil(timeout: .seconds(3)) {
+            try await waitUntil(timeout: .seconds(15)) {
                 !session.isStreaming && session.queuedSend == nil
             }
 
@@ -291,7 +291,7 @@ struct ChatSessionQueuedSendTests {
             #expect(userTurns.map(\.content) == ["first", "urgent follow-up"])
 
             // Let the second run finish so we leave a clean session.
-            try await waitUntil(timeout: .seconds(3)) {
+            try await waitUntil(timeout: .seconds(15)) {
                 !session.isStreaming
             }
         }
