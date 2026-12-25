@@ -336,13 +336,20 @@ struct ChatMessagesRouteTests {
             RevocationStore.shared.revokeKey(address: info.iss, nonce: info.nonce)
             return RevocationSnapshot(revokedKeys: [], counterThresholds: [:])
         }) { server, chat, phone, _ in
-            let events = try await events(
-                server,
-                "/chats/\(chat.id.uuidString)/events",
-                headers: phone,
-                until: { _ in true }
-            )
-            #expect(events.isEmpty)
+            var received: [StreamedEvent] = []
+            do {
+                received = try await events(
+                    server,
+                    "/chats/\(chat.id.uuidString)/events",
+                    headers: phone,
+                    until: { _ in true }
+                )
+            } catch let error as URLError
+                where error.code == .cannotParseResponse || error.code == .networkConnectionLost
+            {
+                // Hung up before the client had the head of the response.
+            }
+            #expect(received.isEmpty)
             try await waitUntil { ChatEventHub.shared.openStreams == 0 }
         }
     }
