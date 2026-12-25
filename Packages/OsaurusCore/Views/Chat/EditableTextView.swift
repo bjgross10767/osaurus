@@ -116,6 +116,10 @@ struct EditableTextView: NSViewRepresentable {
     var onArrowDown: (() -> Bool)? = nil
     /// Called on Escape key. Return true to consume the event.
     var onEscape: (() -> Bool)? = nil
+    /// Called with each keystroke's text before it is inserted (empty when an
+    /// input method starts composing, `ComposerShortcutsTrigger.backspace` for
+    /// Delete in an empty field). Never called for paste or dictation.
+    var onTypedText: ((String) -> ComposerShortcutsTrigger.Action)? = nil
     /// Called when the user pastes plain text (Cmd+V or menu Paste). Return
     /// true to consume the paste (e.g. routed elsewhere as an attachment);
     /// false to let NSTextView insert the text inline as normal.
@@ -171,6 +175,9 @@ struct EditableTextView: NSViewRepresentable {
         let coordinator = context.coordinator
         textView.onMarkedTextChanged = { [weak coordinator] in coordinator?.parent.isComposing = $0 }
         textView.onFocusChanged = { [weak coordinator] in coordinator?.parent.isFocused = $0 }
+        textView.onTypedText = { [weak coordinator] text in
+            coordinator?.parent.onTypedText?(text) ?? .passThrough
+        }
         textView.onPasteText = { [weak coordinator] text in
             coordinator?.parent.onPasteText?(text) ?? false
         }
@@ -439,6 +446,11 @@ final class CustomNSTextView: NSTextView {
     /// Called on Cmd+V / menu Paste with the pasteboard's plain-text string.
     /// Return true to consume the paste (skips the default insertion).
     var onPasteText: ((String) -> Bool)?
+    /// See `EditableTextView.onTypedText`.
+    var onTypedText: ((String) -> ComposerShortcutsTrigger.Action)?
+    /// True inside `keyDown`, which separates typing from dictation,
+    /// accessibility edits and other programmatic inserts.
+    private var isHandlingKeyDown = false
 
     /// While `Date() < focusLockUntil`, `resignFirstResponder` returns
     /// `false`. Set via `TextViewFocusController.lockFocus(for:)` to
@@ -498,13 +510,39 @@ final class CustomNSTextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         let wasComposing = hasMarkedText()
         suppressCancelOperationDuringKeyDown = wasComposing
-        defer { suppressCancelOperationDuringKeyDown = false }
+        isHandlingKeyDown = true
+        defer {
+            suppressCancelOperationDuringKeyDown = false
+            isHandlingKeyDown = false
+        }
         super.keyDown(with: event)
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        // With marked text this is an IME commit, which is never intercepted.
+        if isHandlingKeyDown, !hasMarkedText(),
+            let typed = (string as? String) ?? (string as? NSAttributedString)?.string,
+            let action = onTypedText?(typed)
+        {
+            switch action {
+            case .passThrough: break
+            case .open, .close: return
+            case .closeAndInsert(let text):
+                super.insertText(text, replacementRange: replacementRange)
+                return
+            }
+        }
+        super.insertText(string, replacementRange: replacementRange)
     }
 
     override func doCommand(by selector: Selector) {
         if suppressCancelOperationDuringKeyDown,
             selector == #selector(NSResponder.cancelOperation(_:))
+        {
+            return
+        }
+        if isHandlingKeyDown, string.isEmpty, selector == #selector(NSResponder.deleteBackward(_:)),
+            onTypedText?(ComposerShortcutsTrigger.backspace) == .close
         {
             return
         }
@@ -516,6 +554,10 @@ final class CustomNSTextView: NSTextView {
         selectedRange: NSRange,
         replacementRange: NSRange
     ) {
+        // A composition starting is typing too: the held "?" goes first.
+        if isHandlingKeyDown, !hasMarkedText(), case .closeAndInsert(let held) = onTypedText?("") {
+            super.insertText(held, replacementRange: replacementRange)
+        }
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         notifyMarkedTextChanged(hasMarkedText())
     }
