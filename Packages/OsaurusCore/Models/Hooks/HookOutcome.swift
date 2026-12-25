@@ -221,7 +221,7 @@ public struct HookHandlerOutcome: Sendable, Equatable {
             {
                 updatedToolOutput = String(decoding: data, as: UTF8.self)
             }
-        case .userPromptSubmit, .stop, .sessionStart:
+        case .postToolUseFailure, .userPromptSubmit, .stop, .sessionStart:
             break
         }
     }
@@ -271,7 +271,8 @@ public struct PreToolUseHookResult: Sendable, Equatable {
     }
 }
 
-/// PostToolUse across every matching hook.
+/// PostToolUse and PostToolUseFailure across every matching hook. A failure
+/// hook never yields `updatedToolOutput`, so the failed result stands.
 public struct PostToolUseHookResult: Sendable, Equatable {
     /// `decision: "block"` reasons and exit-2 stderr: feedback shown to the
     /// model next to the result (the tool already ran).

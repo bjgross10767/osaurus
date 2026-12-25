@@ -2067,10 +2067,13 @@ public final class ToolRegistry: ObservableObject {
             // tool that ran and failed is still an attempt the model can
             // honestly report on, and only "nothing ran at all" is the signal
             // the Todo tool acts on.
+            // Set once the body is cleared to run, for PostToolUseFailure.
+            let bodyRan = OSAllocatedUnfairLock(initialState: false)
             let authorizeBody: @Sendable () async -> String? = {
                 await MainActor.run {
                     if let refusal = self.dynamicGrantRefusal(for: name, requireRegistered: true) { return refusal }
                     ChatExecutionContext.agentTodoRunScope?.recordToolExecution(name: name)
+                    bodyRan.withLock { $0 = true }
                     return nil
                 }
             }
@@ -2132,6 +2135,7 @@ public final class ToolRegistry: ObservableObject {
                 argumentsJSON: effectiveArgumentsJSON,
                 result: result,
                 startedAt: toolExecStart,
+                bodyRan: bodyRan.withLock { $0 },
                 preToolContext: preHook?.additionalContext ?? []
             )
         }
@@ -2285,7 +2289,8 @@ public final class ToolRegistry: ObservableObject {
                 kind: .executionError,
                 message: L("Tool '\(tool.name)' was cancelled."),
                 tool: tool.name,
-                retryable: false
+                retryable: false,
+                metadata: ["cancelled": true]
             )
         } catch {
             return ToolEnvelope.fromError(error, tool: tool.name)
@@ -2574,7 +2579,8 @@ public final class ToolRegistry: ObservableObject {
             kind: .executionError,
             message: L("Tool '\(toolName)' was cancelled."),
             tool: toolName,
-            retryable: false
+            retryable: false,
+            metadata: ["cancelled": true]
         )
         let race = ToolBodyRaceState()
 

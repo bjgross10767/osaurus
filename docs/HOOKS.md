@@ -62,7 +62,7 @@ The `matcher` follows Claude Code's rules:
 | Only letters, digits, `_`, `-`, spaces, `,` and `\|` | Exact names, separated by `\|` or `,`. |
 | Anything else | Unanchored regular expression (`^mcp_` matches names starting with `mcp_`). |
 
-PreToolUse and PostToolUse match the Osaurus tool name (`shell_run`, `file_write`, an MCP tool's exposed name, ...). SessionStart matches the source, which is always `startup` in Osaurus. A matcher on UserPromptSubmit or Stop is ignored, as in Claude Code. The same command listed twice for one event runs once.
+PreToolUse, PostToolUse and PostToolUseFailure match the Osaurus tool name (`shell_run`, `file_write`, an MCP tool's exposed name, ...). SessionStart matches the source, which is always `startup` in Osaurus. A matcher on UserPromptSubmit or Stop is ignored, as in Claude Code. The same command listed twice for one event runs once.
 
 ## Events
 
@@ -70,15 +70,24 @@ PreToolUse and PostToolUse match the Osaurus tool name (`shell_run`, `file_write
 | :- | :- | :- |
 | `PreToolUse` | After a tool call's arguments pass validation, before the approval card and the tool body. | Yes |
 | `PostToolUse` | After a tool call succeeds. Not after a failed one. | No (feedback only) |
+| `PostToolUseFailure` | After a tool call that ran ends in failure (a thrown error or an error result). See [Failed calls](#failed-calls). | No (feedback only) |
 | `UserPromptSubmit` | When you send a typed message in a chat, before the model sees it. | Yes |
 | `SessionStart` | Before the first message of a new chat reaches the model (source `startup`). | No |
 | `Stop` | When a turn ends cleanly (not after you press Stop or on an error). | Yes (keeps the agent working) |
 
-PreToolUse and PostToolUse fire at the one tool check every surface shares (`ToolRegistry.execute`), so they cover in-app chats, subagents and workflow steps a chat starts, and Osaurus tools called by a Claude Code (or other harness) chat through the local bridge. They do not see the harness's own built-in tools (Claude Code's Bash, Edit, and so on): Claude Code runs its own `~/.claude/settings.json` hooks for those.
+PreToolUse, PostToolUse and PostToolUseFailure fire at the one tool check every surface shares (`ToolRegistry.execute`), so they cover in-app chats, subagents and workflow steps a chat starts, and Osaurus tools called by a Claude Code (or other harness) chat through the local bridge. They do not see the harness's own built-in tools (Claude Code's Bash, Edit, and so on): Claude Code runs its own `~/.claude/settings.json` hooks for those.
 
 UserPromptSubmit, SessionStart and Stop fire for Osaurus agent chats. They do not fire for a harness chat (the harness runs its own), a chat answered by another Mac, or a delegated subagent session. A Stop hook's continuation does not fire UserPromptSubmit.
 
 In a parallel tool batch, PreToolUse runs for each call while approvals are resolved, in model order, before any call executes; a block there stops the rest of the batch the same way a denied approval does.
+
+### Failed calls
+
+PostToolUseFailure fires once for a call whose tool body ran and came back as a failure. It does not fire when the call never ran or was refused: an unknown tool, arguments that fail validation before the tool starts, a PreToolUse deny, a Deny on the approval card or a policy refusal. A result of kind `rejected`, `user_denied` or `permission_denied` counts as a refusal even when the tool itself returns it. A cancelled call does not fire it either.
+
+A shell command that exits non-zero is a successful `shell_run` result in Osaurus (with `exit_code` in it), so it fires PostToolUse, not PostToolUseFailure. Claude Code treats that as a failure.
+
+The hook cannot block or change the result; the call stays failed.
 
 ## Input
 
@@ -101,6 +110,7 @@ Event fields:
 | :- | :- |
 | PreToolUse | `tool_name`, `tool_input` (the validated arguments), `tool_use_id` |
 | PostToolUse | `tool_name`, `tool_input`, `tool_response` (the tool's result envelope), `tool_use_id`, `duration_ms` |
+| PostToolUseFailure | `tool_name`, `tool_input`, `tool_use_id`, `error` (the failed result as the model receives it, usually the JSON envelope with `ok: false`, `kind` and `message`), `is_interrupt` (always `false`), `duration_ms` |
 | UserPromptSubmit | `prompt` |
 | SessionStart | `source` (`startup`) |
 | Stop | `stop_hook_active`, `last_assistant_message` |
@@ -112,7 +122,7 @@ Environment: the hook inherits Osaurus's environment plus `OSAURUS_HOOK_EVENT`, 
 Exit codes, as in Claude Code:
 
 - **0**: success. JSON on stdout (one object, nothing else) is applied. On UserPromptSubmit and SessionStart, plain stdout is added as context.
-- **2**: block. stderr is the reason (a blocking JSON decision's reason wins). On PreToolUse the call stays blocked even if the JSON says `allow`.
+- **2**: block. stderr is the reason (a blocking JSON decision's reason wins). On PreToolUse the call stays blocked even if the JSON says `allow`. On PostToolUse and PostToolUseFailure the tool already ran, so stderr is only shown to the model next to the result.
 - **Anything else**, a crash, a timeout, a command that will not start, or stdout that looks like JSON but cannot be read: a non-blocking error. The action goes ahead and the failure is logged (category `hooks`). A JSON object that validates still decides whatever the exit code.
 
 JSON fields Osaurus reads:
@@ -122,7 +132,7 @@ JSON fields Osaurus reads:
 | `hookSpecificOutput.permissionDecision` | PreToolUse | `deny` blocks the call with `permissionDecisionReason` shown to the model. `ask` shows the approval card for this call even where a setting would skip it (and refuses the call where no one can answer). `allow` skips the card where a setting could skip it; the tool row then reads "Allowed by hook" and the call's audit trail (chat history, Insights) records `hook_allow`. `defer` is read as no decision. Precedence: deny > ask > allow. |
 | `hookSpecificOutput.updatedInput` | PreToolUse | Replaces the arguments; validated again before the gate. |
 | `hookSpecificOutput.additionalContext` | all | Added for the model: next to the tool result (`hook_context` array in the result JSON), as a `hook-context.md` attachment on the message (UserPromptSubmit, SessionStart), or as the continuation (Stop). |
-| `decision: "block"` + `reason` | UserPromptSubmit, PostToolUse, Stop; PreToolUse (deprecated form of deny) | Blocks the prompt (reason shown above the composer, your draft is put back), adds the reason next to the tool result, or keeps the agent working with the reason as its next instruction. |
+| `decision: "block"` + `reason` | UserPromptSubmit, PostToolUse, PostToolUseFailure, Stop; PreToolUse (deprecated form of deny) | Blocks the prompt (reason shown above the composer, your draft is put back), adds the reason next to the tool result, or keeps the agent working with the reason as its next instruction. |
 | `hookSpecificOutput.updatedToolOutput` (or `updatedMCPToolOutput`) | PostToolUse | Replaces the result the model sees. |
 | `continue: false` + `stopReason` | UserPromptSubmit, Stop | Blocks the prompt; ends the turn on Stop (wins over a block). |
 | `systemMessage` | all | Logged only. |
@@ -142,7 +152,7 @@ Text fields are capped at 10,000 characters.
 
 ## Differences from Claude Code
 
-- Events not fired yet: PostToolUseFailure, PostToolBatch, PermissionRequest, PermissionDenied, Notification, SubagentStart, SubagentStop, SessionEnd, PreCompact, PostCompact, StopFailure, Interrupt and the rest. Entries for them are kept out with a warning.
+- Events not fired yet: PostToolBatch, PermissionRequest, PermissionDenied, Notification, SubagentStart, SubagentStop, SessionEnd, PreCompact, PostCompact, StopFailure, Interrupt and the rest. Entries for them are kept out with a warning.
 - Only `command` handlers. No `if`, `async`, `asyncRewake`, `onFailure`, `once`, `statusMessage` or PowerShell.
 - Default timeout is 60 seconds for every event (Claude Code: 600, and 30 for UserPromptSubmit).
 - One user file only: no project, local, managed, plugin, skill or agent hook locations, and no `/hooks` menu.
@@ -150,5 +160,5 @@ Text fields are capped at 10,000 characters.
 - UserPromptSubmit: `sessionTitle`, `suppressOriginalPrompt` and `attachments` are not supported. Context rides as a visible `hook-context.md` attachment rather than a hidden system reminder.
 - PreToolUse `ask` and `allow` apply to the Osaurus approval card (see above); `defer` has no meaning. Tool names are Osaurus's (`shell_run`, `file_write`, ...), not Claude Code's (`Bash`, `Write`).
 - Input fields not sent: `transcript_path` (chats live in a database, not a file), `prompt_id`, `permission_mode`, `effort`, `context_window`, `scratchpad_dir`, `agent_id`/`agent_type`, `mcp_server`, Stop's `background_tasks` and `session_crons`, SessionStart's resume fields.
-- `continue: false` is not honored on PreToolUse or PostToolUse; `systemMessage` is logged, not shown; `terminalSequence` and `classifierContext` are ignored.
+- `continue: false` is not honored on PreToolUse, PostToolUse or PostToolUseFailure; `systemMessage` is logged, not shown; `terminalSequence` and `classifierContext` are ignored.
 - Several hooks for one event run in parallel; when more than one returns `updatedInput` or `updatedToolOutput`, the last in file order wins.

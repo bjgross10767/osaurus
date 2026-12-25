@@ -260,6 +260,35 @@ enum HookService {
         return PostToolUseHookResult.combine(outcomes)
     }
 
+    /// PostToolUseFailure after a tool that ran ended in failure. `error` is
+    /// the failed result the model receives. `nil` when no hook ran.
+    static func postToolUseFailure(
+        toolName: String,
+        argumentsJSON: String,
+        error: String,
+        durationMs: Int
+    ) async -> PostToolUseHookResult? {
+        let origin = currentOrigin()
+        let handlers = handlers(for: .postToolUseFailure, matching: toolName, origin: origin)
+        guard !handlers.isEmpty else { return nil }
+        let directory = toolWorkingDirectory
+        var input = commonInput(
+            event: .postToolUseFailure,
+            sessionId: ChatExecutionContext.currentSessionId,
+            workingDirectory: directory,
+            origin: origin
+        )
+        input["tool_name"] = toolName
+        input["tool_input"] = jsonValue(argumentsJSON)
+        input["error"] = error
+        // A cancelled call never gets here, so no failure is an interrupt.
+        input["is_interrupt"] = false
+        input["tool_use_id"] = ChatExecutionContext.currentToolCallId ?? ""
+        input["duration_ms"] = durationMs
+        let outcomes = await run(.postToolUseFailure, handlers: handlers, input: input, workingDirectory: directory)
+        return PostToolUseHookResult.combine(outcomes)
+    }
+
     /// Key the model reads hook context and feedback under in a JSON result.
     static let resultContextKey = "hook_context"
 
@@ -274,6 +303,13 @@ enum HookService {
         {
             let existing = object[resultContextKey] as? [String] ?? []
             object[resultContextKey] = existing + notes
+            // A tool envelope keeps `ok` first: `isError`/`isSuccess` read only
+            // the head, and sorted keys would push `ok` past a long note.
+            if let ok = object["ok"] as? Bool,
+                let envelope = ToolEnvelope.canonicalJSONLeadingOK(object, ok: ok)
+            {
+                return envelope
+            }
             if let encoded = try? JSONSerialization.data(withJSONObject: object, options: .osaurusCanonical) {
                 return String(decoding: encoded, as: UTF8.self)
             }
