@@ -657,7 +657,7 @@ public enum ToolEnvelope {
     /// always sit in the first bytes, restoring detection regardless of size.
     /// The remaining keys keep their canonical sorted order, so output stays
     /// deterministic.
-    private static func canonicalJSONLeadingOK(_ dict: [String: Any], ok: Bool) -> String? {
+    static func canonicalJSONLeadingOK(_ dict: [String: Any], ok: Bool) -> String? {
         var rest = dict
         rest.removeValue(forKey: "ok")
         guard
