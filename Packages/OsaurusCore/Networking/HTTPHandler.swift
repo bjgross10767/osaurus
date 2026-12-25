@@ -5355,9 +5355,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// prompt into that chat (`DispatchSessionContinuation`).
     /// `run_attachments`, `dispatch_attachments`: those routes take
     /// `osaurus_attachments` from the owner (`RequestAttachments`).
+    /// `chat_activity_counts`: chat rows carry `waiting_messages` and `running_subagents`.
     static let connectFeatures = [
         "session_create", "host_history", "conversation_events", "caller_v2", "context_usage", "voice_call_context",
         HostedWorkflowHost.feature, "dispatch_continue", "run_attachments", "dispatch_attachments",
+        "chat_activity_counts",
     ]
 
     /// The Action Bar a client shows for `agent`: its own, else for the

@@ -420,6 +420,10 @@ struct ChatsRouteTests {
             #expect(harnessRow["model"] is NSNull)
             #expect(harnessRow["coder_model"] as? String == "opus")
             #expect(harnessRow["effort"] as? String == "xhigh")
+            for row in [plainRow, harnessRow] {
+                #expect(row["waiting_messages"] as? Int == 0)
+                #expect(row["running_subagents"] as? Int == 0)
+            }
 
             for (session, model, coderModel) in [
                 (plain, "gemma-4-12b-it-4bit" as String?, nil as String?), (harness, nil, "opus"),
@@ -430,6 +434,8 @@ struct ChatsRouteTests {
                 let chat = try #require(object["chat"] as? [String: Any])
                 #expect(chat["model"] as? String == model)
                 #expect(chat["coder_model"] as? String == coderModel)
+                #expect(chat["waiting_messages"] as? Int == 0)
+                #expect(chat["running_subagents"] as? Int == 0)
             }
         }
     }
