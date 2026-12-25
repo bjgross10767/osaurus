@@ -51,9 +51,14 @@ private struct ComposerShortcutsCardModifier: ViewModifier {
                     .frame(height: 1)
                     .allowsHitTesting(false)
                     .anchoredCard(
-                        isPresented: $isPresented, size: CGSize(width: 0, height: height),
-                        alignment: .leading, constrainToWindow: true, takesFocus: false,
-                        shadowPadding: 18, gap: 4, accessibilityLabel: L("Keyboard Shortcuts")
+                        isPresented: $isPresented,
+                        size: CGSize(width: 0, height: height),
+                        alignment: .leading,
+                        constrainToWindow: true,
+                        takesFocus: false,
+                        shadowPadding: 18,
+                        gap: 4,
+                        accessibilityLabel: L("Keyboard Shortcuts")
                     ) {
                         ComposerShortcutsPanel(
                             onShowAll: {
@@ -82,7 +87,11 @@ struct ComposerShortcutsPanel: View {
         // Scrolls only when the window is too short for the whole card.
         ScrollView(.vertical) {
             content
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onIdealHeightChange?($0) }
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    onIdealHeightChange?($0)
+                }
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxWidth: .infinity)
@@ -115,8 +124,12 @@ struct ComposerShortcutsPanel: View {
                 .suggestionInk("secondary", fallback: theme.text.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             PickerCardTextLink(
-                title: L("All Keyboard Shortcuts"), icon: "arrow.up.right", fillsWidth: false,
-                assignmentFamily: 25, action: onShowAll)
+                title: L("All Keyboard Shortcuts"),
+                icon: "arrow.up.right",
+                fillsWidth: false,
+                assignmentFamily: 25,
+                action: onShowAll
+            )
         }
         .padding(.horizontal, PickerCardMetrics.padding)
         .padding(.top, theme.space.s14)

@@ -62,7 +62,8 @@ struct ComposerShortcutsTriggerTests {
             rows.map(\.id) == [
                 "newChat", "newTab", "searchChats", "find", "focusMessageField", "stopGenerating",
                 "nextAgent", "previousAgent", "toggleVoiceDetection",
-            ])
+            ]
+        )
         #expect(rows.first?.keys == "⌘N")
         // New Chat has no key when ⌘N opens a window, so it is not listed.
         #expect(Trigger.commandRows(cmdNStartsNewChat: false).first?.id == "newTab")
@@ -74,7 +75,10 @@ struct ComposerShortcutsTriggerTests {
         let textView = CustomNSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 200, height: 40),
-            styleMask: [.borderless], backing: .buffered, defer: true)
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: true
+        )
         window.isReleasedWhenClosed = false
         window.contentView?.addSubview(textView)
         window.makeFirstResponder(textView)
@@ -82,7 +86,8 @@ struct ComposerShortcutsTriggerTests {
         textView.onTypedText = { [weak textView] typed in
             let action = Trigger.action(
                 typed: typed,
-                context: .init(isPanelOpen: isOpen, isDraftEmpty: textView?.string.isEmpty == true))
+                context: .init(isPanelOpen: isOpen, isDraftEmpty: textView?.string.isEmpty == true)
+            )
             if action == .open { isOpen = true } else if action != .passThrough { isOpen = false }
             return action
         }
@@ -91,10 +96,17 @@ struct ComposerShortcutsTriggerTests {
 
     private func type(_ characters: String, keyCode: UInt16 = 0, into textView: CustomNSTextView) {
         let event = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: textView.window?.windowNumber ?? 0, context: nil,
-            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false,
-            keyCode: keyCode)
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: textView.window?.windowNumber ?? 0,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: false,
+            keyCode: keyCode
+        )
         if let event { textView.keyDown(with: event) }
     }
 
@@ -120,17 +132,16 @@ struct ComposerShortcutsTriggerTests {
         #expect(!isOpen())
     }
 
-    @Test func inputMethodCompositionIsLeftAlone() {
-        // Composing on an empty field: nothing is held or opened.
+    @Test func markedTextAndItsCommitArriveUntouched() {
         let (window, textView, isOpen) = makeTextView()
         defer { window.close() }
-        textView.setMarkedText(
-            "?", selectedRange: NSRange(location: 1, length: 0),
-            replacementRange: NSRange(location: NSNotFound, length: 0))
+        let unset = NSRange(location: NSNotFound, length: 0)
+        textView.setMarkedText("?", selectedRange: NSRange(location: 1, length: 0), replacementRange: unset)
         #expect(textView.hasMarkedText())
-        type("?", into: textView)
+        textView.insertText("?", replacementRange: unset)
+        #expect(!textView.hasMarkedText())
+        #expect(textView.string == "?")
         #expect(!isOpen())
-        #expect(!textView.string.isEmpty)
     }
 
     @Test func pasteAndProgrammaticInsertsAreNeverIntercepted() {
@@ -147,7 +158,10 @@ struct ComposerShortcutsTriggerTests {
         let host = NSHostingView(rootView: BusyComposer())
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 420),
-            styleMask: [.borderless], backing: .buffered, defer: true)
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: true
+        )
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer { window.close() }

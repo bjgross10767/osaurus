@@ -952,14 +952,22 @@ struct FloatingInputCard: View {
         .animation(theme.motion.springAnimation, value: composerLock == nil)
     }
 
-    private var inputCardWithAnchoredMenus: some View {
+    private var inputCardWithShortcuts: some View {
         inputCard
-        .composerShortcutsCard(
-            isPresented: $showShortcutsPanel,
-            context: ComposerShortcutsCardContext(
-                conversation: inputHistoryKey, generation: composerGeneration,
-                attachmentCount: pendingAttachments.count, questionOpen: questionCardOpen,
-                locked: !composerEditable))
+            .composerShortcutsCard(
+                isPresented: $showShortcutsPanel,
+                context: ComposerShortcutsCardContext(
+                    conversation: inputHistoryKey,
+                    generation: composerGeneration,
+                    attachmentCount: pendingAttachments.count,
+                    questionOpen: questionCardOpen,
+                    locked: !composerEditable
+                )
+            )
+    }
+
+    private var inputCardWithAnchoredMenus: some View {
+        inputCardWithShortcuts
         // Seasonal snow settles on this card's top edge (see `WrappedSnowPile`).
         .wrappedSnowPileSurface(cornerRadius: composerRadius)
         .lessonAnchor("lessons.composer", radius: composerRadius)
@@ -1015,8 +1023,8 @@ struct FloatingInputCard: View {
         )
         .onChange(of: composerText.text) { _, newValue in
             onDraftChange?(newValue)
-            // Text that arrived some other way (paste, dictation, recall).
-            if !newValue.isEmpty { showShortcutsPanel = false }
+                // Text that arrived some other way (paste, dictation, recall).
+                if !newValue.isEmpty { showShortcutsPanel = false }
             // Reset popup selection whenever the typed query changes.
             // Attached here (inside the text observation scope) so the
             // change is detected on scope re-renders — the card itself
@@ -2270,9 +2278,13 @@ extension FloatingInputCard {
         let action = ComposerShortcutsTrigger.action(
             typed: typed,
             context: .init(
-                isPanelOpen: showShortcutsPanel, isDraftEmpty: localText.isEmpty,
-                hasAttachments: !pendingAttachments.isEmpty, isComposing: isComposing,
-                hasCompetingPopup: showSlashPopup || showAtPopup || showWorkflowPicker || questionCardOpen))
+                isPanelOpen: showShortcutsPanel,
+                isDraftEmpty: localText.isEmpty,
+                hasAttachments: !pendingAttachments.isEmpty,
+                isComposing: isComposing,
+                hasCompetingPopup: showSlashPopup || showAtPopup || showWorkflowPicker || questionCardOpen
+            )
+        )
         switch action {
         case .open: showShortcutsPanel = true
         case .close, .closeAndInsert: showShortcutsPanel = false
