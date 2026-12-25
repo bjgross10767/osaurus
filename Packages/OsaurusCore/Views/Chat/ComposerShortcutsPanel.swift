@@ -103,6 +103,13 @@ struct ComposerShortcutsPanel: View {
                     column(commandRows)
                 }
             }
+            VStack(alignment: .leading, spacing: theme.space.s4) {
+                Text("Commands", bundle: .module)
+                    .suggestionTextStyle(.footnote, property: "caption")
+                    .suggestionInk("secondary", fallback: theme.text.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                column(ComposerShortcutsTrigger.slashRows)
+            }
             Text("Keep typing to start a message with ?. Press ? or Esc to close.", bundle: .module)
                 .suggestionTextStyle(.footnote, property: "caption")
                 .suggestionInk("secondary", fallback: theme.text.secondary)

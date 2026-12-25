@@ -117,7 +117,8 @@ struct EditableTextView: NSViewRepresentable {
     /// Called on Escape key. Return true to consume the event.
     var onEscape: (() -> Bool)? = nil
     /// Called with each keystroke's text before it is inserted (empty when an
-    /// input method starts composing). Never called for paste or dictation.
+    /// input method starts composing, `ComposerShortcutsTrigger.backspace` for
+    /// Delete in an empty field). Never called for paste or dictation.
     var onTypedText: ((String) -> ComposerShortcutsTrigger.Action)? = nil
     /// Called when the user pastes plain text (Cmd+V or menu Paste). Return
     /// true to consume the paste (e.g. routed elsewhere as an attachment);
@@ -537,6 +538,11 @@ final class CustomNSTextView: NSTextView {
     override func doCommand(by selector: Selector) {
         if suppressCancelOperationDuringKeyDown,
             selector == #selector(NSResponder.cancelOperation(_:))
+        {
+            return
+        }
+        if isHandlingKeyDown, string.isEmpty, selector == #selector(NSResponder.deleteBackward(_:)),
+            onTypedText?(ComposerShortcutsTrigger.backspace) == .close
         {
             return
         }

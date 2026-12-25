@@ -7,6 +7,7 @@
 //
 
 import AppKit
+import SwiftUI
 import Testing
 
 @testable import OsaurusCore
@@ -41,8 +42,15 @@ struct ComposerShortcutsTriggerTests {
         #expect(Trigger.action(typed: "w", context: open) == .closeAndInsert("?w"))
         #expect(Trigger.action(typed: "/", context: open) == .closeAndInsert("?/"))
         #expect(Trigger.action(typed: " ", context: open) == .closeAndInsert("? "))
+        #expect(Trigger.action(typed: Trigger.backspace, context: open) == .close)
+        #expect(Trigger.action(typed: Trigger.backspace, context: .init()) == .passThrough)
         // An input method starting to compose: the "?" goes in first.
         #expect(Trigger.action(typed: "", context: open) == .closeAndInsert("?"))
+    }
+
+    @Test func cardListsEveryBuiltInSlashCommand() {
+        #expect(Trigger.slashRows.map(\.keys) == SlashCommand.builtIns.map { "/\($0.name)" })
+        #expect(Trigger.slashRows.allSatisfy { !$0.title.isEmpty })
     }
 
     @Test func cardListsComposerTriggersAndChatCommands() {
@@ -81,11 +89,12 @@ struct ComposerShortcutsTriggerTests {
         return (window, textView, { isOpen })
     }
 
-    private func type(_ characters: String, into textView: CustomNSTextView) {
+    private func type(_ characters: String, keyCode: UInt16 = 0, into textView: CustomNSTextView) {
         let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: textView.window?.windowNumber ?? 0, context: nil,
-            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 0)
+            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false,
+            keyCode: keyCode)
         if let event { textView.keyDown(with: event) }
     }
 
@@ -111,11 +120,113 @@ struct ComposerShortcutsTriggerTests {
         #expect(!isOpen())
     }
 
+    @Test func inputMethodCompositionIsLeftAlone() {
+        // Composing on an empty field: nothing is held or opened.
+        let (window, textView, isOpen) = makeTextView()
+        defer { window.close() }
+        textView.setMarkedText(
+            "?", selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(textView.hasMarkedText())
+        type("?", into: textView)
+        #expect(!isOpen())
+        #expect(!textView.string.isEmpty)
+    }
+
     @Test func pasteAndProgrammaticInsertsAreNeverIntercepted() {
         let (window, textView, isOpen) = makeTextView()
         defer { window.close() }
         textView.insertText("?", replacementRange: NSRange(location: 0, length: 0))
         #expect(textView.string == "?")
         #expect(!isOpen())
+    }
+
+    // MARK: - In the composer, while a reply runs with a message queued
+
+    private func withBusyComposer(_ body: (CustomNSTextView) async throws -> Void) async throws {
+        let host = NSHostingView(rootView: BusyComposer())
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 420),
+            styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        try await settle(window)
+        let textView = try #require(Self.composerTextView(in: host))
+        window.makeFirstResponder(textView)
+        try await body(textView)
+    }
+
+    /// Lets the composer's state reach the text view.
+    private func settle(_ window: NSWindow?) async throws {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(150))
+        window?.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private static func composerTextView(in view: NSView) -> CustomNSTextView? {
+        (view as? CustomNSTextView) ?? view.subviews.lazy.compactMap { composerTextView(in: $0) }.first
+    }
+
+    @Test func busyComposerHoldsTheQuestionMarkAndTypesItWithTheNextCharacter() async throws {
+        try await withBusyComposer { textView in
+            type("?", into: textView)
+            try await settle(textView.window)
+            #expect(textView.string.isEmpty)
+            type("w", into: textView)
+            try await settle(textView.window)
+            #expect(textView.string == "?w")
+        }
+    }
+
+    @Test func escapeAndDeleteCloseTheCardWithoutTypingAnything() async throws {
+        let keys: [(String, UInt16)] = [("\u{1B}", 53), ("\u{7F}", 51)]
+        for (characters, keyCode) in keys {
+            try await withBusyComposer { textView in
+                type("?", into: textView)
+                try await settle(textView.window)
+                type(characters, keyCode: keyCode, into: textView)
+                try await settle(textView.window)
+                #expect(textView.string.isEmpty)
+                type("w", into: textView)
+                #expect(textView.string == "w")
+            }
+        }
+    }
+
+    @Test func textArrivingAnotherWayClosesTheCard() async throws {
+        try await withBusyComposer { textView in
+            type("?", into: textView)
+            try await settle(textView.window)
+            // Outside a key press, like dictation.
+            textView.insertText("abc", replacementRange: NSRange(location: 0, length: 0))
+            try await settle(textView.window)
+            type("w", into: textView)
+            #expect(textView.string == "abcw")
+        }
+    }
+}
+
+private struct BusyComposer: View {
+    @State private var text = ""
+
+    var body: some View {
+        FloatingInputCard(
+            text: $text,
+            selectedModel: .constant(nil),
+            pendingAttachments: .constant([]),
+            isContinuousVoiceMode: .constant(false),
+            voiceInputState: .constant(.idle),
+            showVoiceOverlay: .constant(false),
+            pickerItems: [],
+            activeModelOptions: .constant([:]),
+            isStreaming: true,
+            supportsImages: false,
+            estimatedContextTokens: 0,
+            onSend: { _ in },
+            onStop: {},
+            queuedSends: [QueuedSend(text: "waiting", attachments: [])]
+        )
+        .frame(width: 720, height: 420)
     }
 }
