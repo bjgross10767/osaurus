@@ -579,9 +579,9 @@ struct ChatMessagesQueueTests {
             try Data("damaged".utf8).write(to: file)
             await chat.relaunch()
             chat.replies.endAll()
-            for _ in 0 ..< ChatMessageQueue.maxAttachmentTries {
+            try await waitUntil {
                 HostTurnDelivery.nudge()
-                try await Task.sleep(for: .milliseconds(150))
+                return chat.status(second) == .done
             }
             try await chat.settled()
             let row = try #require(await chat.message(first))
@@ -632,7 +632,10 @@ struct ChatMessagesQueueTests {
             let chat = PhoneChat()
             try await chat.busy()
             #expect(!chat.session.isUnattendedRun)
-            for text in ["left one", "left two"] { chat.session.enqueueSend(text, attachments: []) }
+            chat.session.enqueueSend("left one", attachments: [])
+            // With a file, so the first one's run doesn't take it in.
+            let file = Attachment.document(filename: "a.txt", content: "hello", fileSize: 5)
+            chat.session.enqueueSend("left two", attachments: [file])
             chat.session.stop()
             try await chat.idle()
             #expect(chat.session.queuedSends.count == 2)

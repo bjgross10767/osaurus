@@ -13,10 +13,11 @@ struct ChatMessagesHarnessTests {
     private typealias Frame = ScriptedClaude
 
     private func withClaude(
+        exitDelay: Double = 0,
         _ body: @MainActor @Sendable @escaping (PhoneChat, ScriptedClaude) async throws -> Void
     ) async throws {
         try await PhoneChat.run {
-            let claude = try ScriptedClaude()
+            let claude = try ScriptedClaude(exitDelay: exitDelay)
             HarnessRuntimeStore.shared.upsert(claude.runtime)
             var agent = Agent(name: "Coder", autonomousExec: AutonomousExecConfig(enabled: false))
             agent.runtime = .harness(claude.runtime.id)
@@ -182,28 +183,23 @@ struct ChatMessagesHarnessTests {
 
     @Test("Send now while Claude Code is still starting: the stopped message never runs, the new one goes alone")
     func sendNowDuringTheLaunch() async throws {
-        try await withClaude { chat, claude in
-            await HarnessSessionManager.shared.close(chatId: chat.id)
+        // The old process takes its time to end, and the launch waits for it.
+        try await withClaude(exitDelay: 3) { chat, claude in
+            await HarnessSessionManager.shared.existing(for: chat.id)?.markStale()
             let (first, second) = (UUID(), UUID())
             try await chat.post(first, "STOPPED")
             let reply = try #require(ChatReplies.current(in: chat.id)?.id)
             let now = try await chat.post(second, "NEW", ["interrupt": ["reply_id": reply.uuidString]])
             #expect(now.object["interrupted"] as? Bool == true)
-            var process = 2
-            try await waitUntil {
-                process = (2 ... 4).first { claude.messageIds(process: $0).count == 1 } ?? 0
-                return process > 0
-            }
-            let id = try await claude.message(process: process)
-            try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]), process: process)
+            let id = try await claude.message(process: 2)
+            try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]), process: 2)
             try await chat.settled()
             #expect(chat.status(second) == .done)
             #expect(await chat.message(first)?["reason"] as? String == "stopped")
             #expect(chat.sent == ["go", "STOPPED", "NEW"])
-            let written = (2 ... 4).map { "\(claude.received(process: $0))" }.joined()
-            #expect(written.contains("NEW"))
-            // Written only when it was taken before the stop reached it.
-            #expect(!written.contains("STOPPED"))
+            let written = "\(claude.received(process: 2))"
+            #expect(written.contains("NEW") && !written.contains("STOPPED"))
+            #expect(claude.received(process: 3).isEmpty)
         }
     }
 

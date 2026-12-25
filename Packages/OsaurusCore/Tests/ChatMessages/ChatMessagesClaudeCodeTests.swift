@@ -60,10 +60,13 @@ struct ChatMessagesClaudeCodeTests {
     func queueAndInterrupt() async throws {
         try await withClaudeCode { chat in
             let (first, second, third) = (UUID(), UUID(), UUID())
-            #expect(try await chat.post(first, "hold on").object["status"] as? String == "started")
+            let answer = try await chat.post(first, "hold on")
+            #expect(answer.object["status"] as? String == "queued")
+            #expect(answer.object["queue_reason"] as? String == "starting")
             try await waitUntil(timeout: .seconds(30)) {
                 chat.session.turns.last { $0.role == .assistant }?.content == "working"
             }
+            #expect(chat.status(first) == .running)
             let queued = try await chat.post(second, "next one")
             #expect(queued.object["queue_reason"] as? String == "busy")
             let reply = try #require(ChatReplies.current(in: chat.id)?.id)
