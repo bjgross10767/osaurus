@@ -320,6 +320,11 @@ enum HostTurnDelivery {
         return false
     }
 
+    /// Whether an offer to the chat would only be refused for its rest.
+    static func mustRest(_ sessionId: UUID) -> Bool {
+        (openSession(sessionId) == nil || openResting.contains(sessionId)) && isResting(sessionId)
+    }
+
     // MARK: - Reading the stored chat
 
     enum StoredChat {
@@ -338,6 +343,16 @@ enum HostTurnDelivery {
             !ChatSessionsManager.shared.sessions.contains(where: { $0.id == id })
         else { return .unreadable }
         return .missing
+    }
+
+    /// Whether the chat really is not on this Mac: `missing` alone can come
+    /// from a read of a store that opened only after it, before the chat list
+    /// was read from it. This one asks an open store, for both.
+    static func isGone(_ id: UUID) async -> Bool {
+        guard ConversationStores.current.isOpenNonBlocking, case .missing = await stored(id) else { return false }
+        let listed = await ChatSessionStore.loadAllAsync()
+        return ConversationStores.current.isOpenNonBlocking && !listed.contains { $0.id == id }
+            && !ChatSessionsManager.shared.sessions.contains { $0.id == id } && openSession(id) == nil
     }
 
     /// Whether the turn is in the stored transcript, so a crash can't lose

@@ -8,7 +8,8 @@
 //  one ordinary user turn (`ChatMessageBatch`), in arrival order, through
 //  `HostTurnDelivery` like a relay message but ahead of those. The turn
 //  carries the ids of its messages, so the stored transcript says which were
-//  sent. A message's text is dropped only once that turn is stored. One the
+//  sent. A message's text is dropped only once that turn is on the drive
+//  (`ChatTranscriptFlush`). One the
 //  chat failed to take a few times, or whose reply may have used tools, is
 //  not sent again by itself: it ends as failed and keeps its text until the
 //  owner sends it again or takes it back.
@@ -18,7 +19,7 @@ import Foundation
 import os
 
 @MainActor
-final class ChatMessageQueue {
+final class ChatMessageQueue: ObservableObject {
     static let shared = ChatMessageQueue()
 
     nonisolated private static let log = Logger(subsystem: "ai.osaurus", category: "chat.messages")
@@ -51,12 +52,14 @@ final class ChatMessageQueue {
 
     private let store = ChatMessageStore.shared
     private let arrivals = ChatMessageArrivals.shared
-    private var chats: [UUID: [ChatMessageRecord]] = [:]
+    private var chats: [UUID: [ChatMessageRecord]] = [:] { didSet { objectWillChange.send() } }
     private var loading: Task<Void, Never>?
     private var isLoaded = false
-    /// Chats whose saved messages can't be read now (a locked Keychain).
-    /// Their files are left alone and tried again; nothing is taken in.
-    private var unavailable: Set<UUID> = []
+    /// Chats whose saved messages can't be read. Their files are left alone
+    /// and tried again; nothing is taken in.
+    private var unreadable: [UUID: ChatMessageStore.Unreadable] = [:] { didSet { objectWillChange.send() } }
+    /// Chats the person deleted before their messages were read.
+    private var erased: Set<UUID> = []
     private var reloading: Task<Void, Never>?
     /// Chats read from disk whose messages haven't been compared with the
     /// stored transcript yet. Nothing is sent to them before.
@@ -66,6 +69,9 @@ final class ChatMessageQueue {
     private var unsaved: Set<UUID> = []
     /// The turn each chat is being offered now.
     private var offers: [UUID: Offer] = [:]
+    /// Offers waiting for their mark to be on disk.
+    private var handing: [UUID: Task<Void, Never>] = [:]
+    private var readingKeys = false
     /// Attachments read back for the next message of a chat.
     private var attachments: [UUID: [Attachment]] = [:]
     /// Chats whose attachments are being read back.
@@ -112,29 +118,36 @@ final class ChatMessageQueue {
     }
 
     private func take(in saved: ChatMessageStore.Saved) {
-        arrivals.skip(past: saved.chats.values.joined().map(\.sequence).max() ?? 0)
-        for (chat, records) in saved.chats {
+        let read = saved.chats.filter { !erased.contains($0.key) }
+        arrivals.skip(past: read.values.joined().map(\.sequence).max() ?? 0)
+        for (chat, records) in read {
             chats[chat] = records.sorted { $0.sequence < $1.sequence }
             if records.contains(where: \.isOpen) { unchecked.insert(chat) }
             prune(chat)
         }
-        unavailable = saved.unavailable
+        let left = saved.unreadable.filter { !erased.contains($0.key) }
+        for (chat, why) in left where unreadable[chat] == nil {
+            Self.log.error("messages of \(chat, privacy: .public) can't be read: \("\(why)", privacy: .public)")
+        }
+        if unreadable != left { unreadable = left }
     }
 
     /// Tries again to read what couldn't be read.
     private func reload() async {
-        guard !unavailable.isEmpty else { return }
+        guard !unreadable.isEmpty else { return }
         if reloading == nil {
             reloading = Task { @MainActor in
-                let asked = unavailable
+                let asked = Set(unreadable.keys)
                 var saved = await store.load(only: asked)
-                // Without a chat deleted meanwhile.
-                saved.chats = saved.chats.filter { unavailable.contains($0.key) }
-                saved.unavailable.formIntersection(unavailable)
+                // Without a chat deleted, or set aside, meanwhile.
+                saved.chats = saved.chats.filter { unreadable[$0.key] != nil }
+                saved.unreadable = saved.unreadable.filter { unreadable[$0.key] != nil }
                 take(in: saved)
                 reloading = nil
                 for (chat, records) in saved.chats {
-                    ChatEventWatcher.shared.publish(records.filter { !$0.status.isFinal || $0.isUndelivered }, in: chat)
+                    // Failed ones too, whose text is nowhere else.
+                    let news = records.filter { !$0.status.isFinal || $0.isUndelivered }
+                    ChatEventWatcher.shared.publish(news, in: chat)
                 }
                 if !saved.chats.isEmpty { retry() }
             }
@@ -146,8 +159,8 @@ final class ChatMessageQueue {
     /// and added to.
     func isReadable(_ chat: UUID) async -> Bool {
         await loaded()
-        if unavailable.contains(chat) { await reload() }
-        return !unavailable.contains(chat)
+        if unreadable[chat] != nil { await reload() }
+        return unreadable[chat] == nil
     }
 
     /// The app is quitting and stops every reply. What isn't in a chat yet
@@ -170,29 +183,97 @@ final class ChatMessageQueue {
             guard unchecked.contains(chat) else { return }
             switch stored {
             case .unreadable: return scheduleRetry()
-            case .missing: return chatDeleted(chat)
+            case .missing: return await chatIsGone(chat)
             case .found(let session):
+                let taken = await takenByClaudeCode(in: chat, session: session)
+                guard unchecked.contains(chat) else { return }
                 together(in: chat) {
                     for record in chats[chat] ?? [] where record.isOpen {
-                        settle(record.id, in: chat, from: session.turns)
+                        settle(record.id, in: chat, from: session.turns, wasTaken: taken.contains(record.id))
                     }
                 }
             }
             unchecked.remove(chat)
             save(chat)
-            // After the save, which also flushes the transcript to the disk.
             dropUnownedFiles(in: chat)
+            sweep(chat)
             drain(chat)
+            scheduleRetry()
         }
     }
 
+    /// Messages the app was handing over, or had just handed over, when it
+    /// ended, that Claude Code wrote down as received: it runs them to the
+    /// end without the app, tools included.
+    private func takenByClaudeCode(in chat: UUID, session: ChatSessionData) async -> Set<UUID> {
+        let open = (chats[chat] ?? []).filter { record in
+            record.handedOver != nil && !record.status.isFinal && !record.mayHaveActed
+                && !session.turns.contains { $0.holds(phoneMessage: record.id) }
+        }
+        guard let since = open.compactMap(\.handedOver).min(),
+            case .resolved(let runtime)? = AgentManager.shared.effectiveHarness(
+                for: session.agentId ?? Agent.defaultId
+            ), runtime.kind == .claudeCode
+        else { return [] }
+        let received = await Task.detached(priority: .utility) {
+            ClaudeCodeSessionLocator.userMessages(
+                of: chat.uuidString.lowercased(),
+                environment: runtime.environment,
+                since: since
+            )
+        }.value
+        return Set(
+            open.filter { record in
+                let text = record.text ?? ""
+                return received.contains { text.isEmpty || $0.contains(text) }
+            }
+            .map(\.id)
+        )
+    }
+
+    /// The chat was not found. Nothing is erased for that: the store may only
+    /// just have opened, or come up empty. When it says so once more, open
+    /// and with its list read, the messages end as failed and keep their
+    /// text. Only a chat the person deletes takes them along (`chatDeleted`).
+    private func chatIsGone(_ chat: UUID) async {
+        guard await HostTurnDelivery.isGone(chat) else { return scheduleRetry() }
+        offers.removeValue(forKey: chat)?.ticket.withdraw()
+        unchecked.remove(chat)
+        let open = (chats[chat] ?? []).filter(\.isOpen)
+        guard !open.isEmpty else { return }
+        together(in: chat) {
+            for record in open {
+                update(record.id, in: chat) { record in
+                    let isLost = record.text != nil
+                    if !record.status.isFinal || isLost {
+                        record.status = .failed
+                        record.reason = isLost ? .chatNotFound : .interrupted
+                    }
+                    if isLost { record.turnId = nil }
+                    record.handedOver = nil
+                    record.finishedAt = record.finishedAt ?? now()
+                }
+                attachments[record.id] = nil
+            }
+        }
+        save(chat)
+        Self.log.notice("\(chat, privacy: .public) is gone; \(open.count) messages kept as failed")
+    }
+
     /// Brings a message in line with the transcript `turns`, when no reply to
-    /// it runs.
-    private func settle(_ id: UUID, in chat: UUID, from turns: [ChatTurnData]) {
+    /// it runs. Its text stays until `confirm` has seen the turn on the drive.
+    private func settle(_ id: UUID, in chat: UUID, from turns: [ChatTurnData], wasTaken: Bool = false) {
         let turn = turns.first { $0.holds(phoneMessage: id) }
         update(id, in: chat) { record in
-            guard let turn else { return self.settleWithoutTurn(&record) }
-            Self.dropPayload(&record)
+            guard let turn else {
+                guard wasTaken else { return self.settleWithoutTurn(&record) }
+                record.status = .done
+                record.detail = "Claude Code had the message when the app ended. Its answer is not in this chat."
+                record.turnId = nil
+                record.handedOver = nil
+                record.finishedAt = now()
+                return
+            }
             guard !record.status.isFinal else { return }
             record.turnId = turn.id
             record.startedAt = record.startedAt ?? record.createdAt
@@ -221,7 +302,8 @@ final class ChatMessageQueue {
         guard record.status.isFinal || record.mayHaveActed else {
             // Nothing came of it: it goes again, unless the app ended each
             // time it was sent.
-            if record.status == .running { record.attempts = (record.attempts ?? 0) + 1 }
+            if record.status == .running || record.handedOver != nil { record.attempts = (record.attempts ?? 0) + 1 }
+            record.handedOver = nil
             let isSpent = record.attempts ?? 0 >= Self.maxAttempts
             record.status = isSpent ? .failed : .queued
             record.reason = isSpent ? .notDelivered : nil
@@ -271,6 +353,7 @@ final class ChatMessageQueue {
         var pictures = 0
         var attachmentBytes = 0
         var external: Bool
+        var key: ChatMessageKey?
     }
 
     enum Admission {
@@ -367,6 +450,7 @@ final class ChatMessageQueue {
             attachmentBytes: submission.attachmentBytes,
             fileBytes: size,
             external: submission.external,
+            key: submission.key,
             createdAt: replaced?.createdAt ?? now()
         )
         chats[chat]?.removeAll { $0.id == id }
@@ -391,6 +475,7 @@ final class ChatMessageQueue {
         // The owner is here: a chat that rests after a failed try is asked now.
         HostTurnDelivery.clearRest(chat)
         drain(chat)
+        await handing[chat]?.value
         publish([id], in: chat)
         scheduleRetry()
         let accepted = chats[chat]?.first { $0.id == id } ?? record
@@ -482,15 +567,34 @@ final class ChatMessageQueue {
         while unchecked.contains(chat) { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
-    /// The chat is gone: so are its messages and their files.
+    /// The person deleted the chat: so go its messages and their files.
     func chatDeleted(_ chat: UUID) {
         ChatEventWatcher.shared.chatDeleted(chat)
+        guard ChatMessagesAPI.isAvailable else { return }
+        if !isLoaded { erased.insert(chat) }
         unchecked.remove(chat)
-        if unavailable.remove(chat) != nil { store.saveSoon([], chat: chat) }
-        guard let records = chats.removeValue(forKey: chat) else { return }
+        unreadable[chat] = nil
         offers.removeValue(forKey: chat)?.ticket.withdraw()
-        for record in records { dropFile(of: record) }
+        for record in chats.removeValue(forKey: chat) ?? [] { dropFile(of: record) }
         store.saveSoon([], chat: chat)
+    }
+
+    // MARK: - Shown on the Mac
+
+    /// Messages the chat doesn't have: those that wait, and those that failed
+    /// on the way.
+    func outside(of chat: UUID) -> [ChatMessageRecord] {
+        (chats[chat] ?? []).filter { $0.status == .queued || $0.isUndelivered }
+    }
+
+    func unreadable(in chat: UUID) -> ChatMessageStore.Unreadable? { unreadable[chat] }
+
+    /// By the person's choice: moves the chat's unreadable messages out of
+    /// the way, so that the phone can send to it again. The file is kept.
+    func setUnreadableAside(in chat: UUID) async {
+        guard unreadable[chat] != nil, await store.setAside(chat: chat) else { return }
+        unreadable[chat] = nil
+        Self.log.notice("unreadable messages of \(chat, privacy: .public) set aside")
     }
 
     // MARK: - Sending
@@ -504,7 +608,7 @@ final class ChatMessageQueue {
     /// Something a chat waited on ended: every waiting message is offered again.
     func retry() {
         guard isLoaded, !isQuitting else { return }
-        if !unavailable.isEmpty { Task { @MainActor in await reload() } }
+        if !unreadable.isEmpty { Task { @MainActor in await reload() } }
         for (chat, records) in chats {
             if unchecked.contains(chat) {
                 check(chat)
@@ -526,7 +630,8 @@ final class ChatMessageQueue {
         }
         guard !ready.isEmpty else { return }
         for record in ready {
-            guard let reason = permanentRefusal(of: record, in: chat) else { continue }
+            if record.key?.state == .unknown { return readKeys() }
+            guard let reason = keyRefusal(of: record) ?? permanentRefusal(of: record, in: chat) else { continue }
             fail([record.id], in: chat, reason: reason)
             return drain(chat)
         }
@@ -535,7 +640,8 @@ final class ChatMessageQueue {
         guard batch.allSatisfy({ $0.fileBytes == 0 || attachments[$0.id] != nil }) else {
             return readAttachments(of: batch, in: chat)
         }
-        guard let first = batch.first else { return }
+        // While it rests it would only refuse.
+        guard let first = batch.first, !HostTurnDelivery.mustRest(chat) else { return }
         let ids = batch.map(\.id)
         let ticket = HostTurnTicket(turnId: first.id)
         ticket.owner = OwnerTurn(
@@ -546,9 +652,53 @@ final class ChatMessageQueue {
             external: batch.contains(where: \.external)
         )
         offers[chat] = Offer(messages: ids, ticket: ticket)
-        HostTurnDelivery.offer(ticket, text: ChatMessageBatch.text(of: batch), to: chat) { [weak self] outcome in
-            self?.answered(ticket, in: chat, outcome: outcome)
+        // On disk first: if the app ends during the try, the next launch
+        // knows there was one.
+        for id in ids { update(id, in: chat) { $0.handedOver = now() } }
+        let text = ChatMessageBatch.text(of: batch)
+        handing[chat] = Task.detached { @MainActor [self] in
+            let isMarked = (try? await store.save(chats[chat] ?? [], chat: chat)) != nil
+            handing[chat] = nil
+            guard offers[chat]?.ticket === ticket else { return }
+            // The key may have been revoked during the save.
+            let isAllowed = batch.allSatisfy { $0.key.map { $0.state == .active } ?? true }
+            guard isMarked, isAllowed, !isQuitting, !ticket.isWithdrawn else {
+                answered(ticket, in: chat, outcome: .busy)
+                if !isAllowed { drain(chat) }
+                return
+            }
+            HostTurnDelivery.offer(ticket, text: text, to: chat) { [weak self] outcome in
+                self?.answered(ticket, in: chat, outcome: outcome)
+            }
         }
+    }
+
+    /// Why the message's access key no longer lets it run.
+    private func keyRefusal(of record: ChatMessageRecord) -> ChatMessageRecord.Reason? {
+        switch record.key?.state {
+        case .revoked: return .keyRevoked
+        case .expired: return .keyExpired
+        case .active, .unknown, nil: return nil
+        }
+    }
+
+    /// Reads the Mac's list of keys, off the main actor as the Keychain may
+    /// block, and goes on when that worked.
+    private func readKeys() {
+        guard !readingKeys else { return }
+        readingKeys = true
+        Task.detached { @MainActor [self] in
+            await Task.detached(priority: .utility) { APIKeyManager.shared.reload() }.value
+            readingKeys = false
+            let isKnown = !chats.values.joined().contains { $0.status == .queued && $0.key?.state == .unknown }
+            if isKnown { retry() } else { scheduleRetry() }
+        }
+    }
+
+    /// The try is over and the chat doesn't have the messages.
+    private func takeBack(_ ids: [UUID], in chat: UUID) {
+        for id in ids where status(of: id, in: chat) == .queued { update(id, in: chat) { $0.handedOver = nil } }
+        save(chat)
     }
 
     private func waiting(in chat: UUID) -> [ChatMessageRecord] {
@@ -591,10 +741,12 @@ final class ChatMessageQueue {
             confirm(turnId, in: chat)
             sweep(chat)
         case .gone:
-            chatDeleted(chat)
+            takeBack(offer.messages, in: chat)
+            Task { @MainActor in await chatIsGone(chat) }
         case .failed:
             lostTry(offer.messages, in: chat)
         case .busy:
+            takeBack(offer.messages, in: chat)
             if let turns = ticket.alreadySentIn {
                 adopt(offer.messages, in: chat, from: turns)
                 drain(chat)
@@ -619,6 +771,7 @@ final class ChatMessageQueue {
         for id in ids where status(of: id, in: chat) == .queued {
             update(id, in: chat) { record in
                 record.attempts = (record.attempts ?? 0) + 1
+                record.handedOver = nil
                 if record.attempts ?? 0 >= Self.maxAttempts { spent.append(id) }
             }
         }
@@ -630,9 +783,7 @@ final class ChatMessageQueue {
     private func adopt(_ ids: [UUID], in chat: UUID, from turns: [ChatTurnData]) {
         together(in: chat) {
             for id in ids where turns.contains(where: { $0.holds(phoneMessage: id) }) {
-                guard let record = chats[chat]?.first(where: { $0.id == id }) else { continue }
                 settle(id, in: chat, from: turns)
-                dropFile(of: record)
             }
         }
         save(chat)
@@ -780,11 +931,16 @@ final class ChatMessageQueue {
     }
 
     /// Drops the text and files of the turn's messages once it is in the
-    /// stored transcript, where a crash can't lose it.
+    /// stored transcript and that is on the drive, where neither a crash nor
+    /// a power cut can lose it.
     private func confirm(_ turnId: UUID, in chat: UUID) {
         guard confirming.insert(turnId).inserted else { return }
         Task { @MainActor in
-            let saved = await HostTurnDelivery.isSaved(turnId: turnId, in: chat)
+            var saved = await HostTurnDelivery.isSaved(turnId: turnId, in: chat)
+            if saved {
+                let files = (chats[chat] ?? []).filter { $0.turnId == turnId && $0.fileBytes > 0 }.map(\.createdAt).min()
+                saved = await ChatTranscriptFlush.flush(filesSince: files)
+            }
             confirming.remove(turnId)
             let records = (chats[chat] ?? []).filter { $0.turnId == turnId && $0.text != nil }
             guard let first = records.first else { return }
@@ -797,7 +953,6 @@ final class ChatMessageQueue {
                 }
             }
             save(chat)
-            // After the save, which also flushes the transcript to the disk.
             if saved { for record in records { dropFile(of: record) } }
             scheduleRetry()
         }
@@ -805,6 +960,7 @@ final class ChatMessageQueue {
 
     private static func dropPayload(_ record: inout ChatMessageRecord) {
         record.confirmed = true
+        record.handedOver = nil
         record.text = nil
         record.fileBytes = 0
     }
@@ -916,10 +1072,11 @@ final class ChatMessageQueue {
         guard var records = chats[chat] else { return }
         let count = records.count
         let oldest = now().addingTimeInterval(-Self.retention)
-        records.removeAll { $0.status.isFinal && $0.text == nil && ($0.finishedAt ?? $0.createdAt) < oldest }
-        var extra = records.filter { $0.status.isFinal && $0.text == nil }.count - Self.maxFinished
+        func isPast(_ record: ChatMessageRecord) -> Bool { !record.isOpen && !record.isUndelivered }
+        records.removeAll { isPast($0) && ($0.finishedAt ?? $0.createdAt) < oldest }
+        var extra = records.filter(isPast).count - Self.maxFinished
         records.removeAll { record in
-            guard extra > 0, record.status.isFinal, record.text == nil else { return false }
+            guard extra > 0, isPast(record) else { return false }
             extra -= 1
             return true
         }
@@ -931,7 +1088,7 @@ final class ChatMessageQueue {
     /// Runs `retry` again while anything is unfinished.
     private func scheduleRetry() {
         let open = chats.values.joined().filter(\.isOpen)
-        guard !open.isEmpty || !unavailable.isEmpty else {
+        guard !open.isEmpty || !unreadable.isEmpty else {
             retryTask?.cancel()
             retryTask = nil
             retryFires = .distantFuture
@@ -964,9 +1121,9 @@ final class ChatMessageQueue {
             retryTask = nil
             await loading?.value
             for offer in offers.values { offer.ticket.withdraw() }
-            (chats, offers, attachments) = ([:], [:], [:])
+            (chats, offers, attachments, handing) = ([:], [:], [:], [:])
             (unchecked, checking, unsaved, reading, confirming) = ([], [], [], [], [])
-            (unavailable, attachmentTries, isQuitting) = ([], [:], false)
+            (unreadable, attachmentTries, erased, isQuitting) = ([:], [:], [], false)
             isLoaded = false
             loading = nil
             now = { Date() }
