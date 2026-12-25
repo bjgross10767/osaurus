@@ -68,6 +68,11 @@ actor HarnessSession {
     /// Receives (chat id, active) whenever the process's background activity
     /// starts or stops, in order.
     private let activitySink: @Sendable (UUID, Bool) -> Void
+    /// The last subagent count handed to `subagentSink`.
+    private var reportedSubagents = 0
+    /// Receives (chat id, count) whenever the number of running subagents
+    /// changes, in order.
+    private let subagentSink: @Sendable (UUID, Int) -> Void
     /// Turns the harness started itself that no chat shows yet, running or
     /// over. The stream keeps every event until its chat claims it.
     private var unclaimed: [UUID: AsyncThrowingStream<HarnessEvent, Error>] = [:]
@@ -79,20 +84,23 @@ actor HarnessSession {
 
     private static let log = Logger(subsystem: "com.dinoki.osaurus", category: "HarnessSession")
 
-    /// `activitySink` defaults to the chat's running ring and `ownTurnSink`
-    /// to its transcript; tests pass their own.
+    /// `activitySink` defaults to the chat's running ring, `ownTurnSink` to
+    /// its transcript and `subagentSink` to its subagent count; tests pass
+    /// their own.
     init(
         chatId: UUID,
         unansweredGrace: TimeInterval = 30,
         silentGrace: TimeInterval = 300,
         activitySink: @escaping @Sendable (UUID, Bool) -> Void = HarnessActivityRelay.report,
-        ownTurnSink: @escaping @Sendable (HarnessOwnTurn) -> Void = HarnessOwnTurns.report
+        ownTurnSink: @escaping @Sendable (HarnessOwnTurn) -> Void = HarnessOwnTurns.report,
+        subagentSink: @escaping @Sendable (UUID, Int) -> Void = HarnessActivityRelay.reportSubagents
     ) {
         self.chatId = chatId
         self.unansweredGrace = unansweredGrace
         self.silentGrace = silentGrace
         self.ownTurnSink = ownTurnSink
         self.activitySink = activitySink
+        self.subagentSink = subagentSink
     }
 
     // MARK: - State
@@ -257,6 +265,7 @@ actor HarnessSession {
                 try? await process?.send(record)
             }
         }
+        publishSubagentCount()
 
         let turnId = current.id
         let processGeneration = generation
@@ -363,6 +372,7 @@ actor HarnessSession {
         token = nil
         background.reset()
         publishBackgroundActivity()
+        publishSubagentCount()
     }
 
     private func publishBackgroundActivity() {
@@ -370,6 +380,13 @@ actor HarnessSession {
         guard active != reportedBackgroundActive else { return }
         reportedBackgroundActive = active
         activitySink(chatId, active)
+    }
+
+    private func publishSubagentCount() {
+        let count = codec?.runningSubagentCount ?? 0
+        guard count != reportedSubagents else { return }
+        reportedSubagents = count
+        subagentSink(chatId, count)
     }
 
     private func processEnded(generation processGeneration: Int) async {
@@ -421,6 +438,7 @@ actor HarnessSession {
             duringTurn: hasSentTurn
         )
         publishBackgroundActivity()
+        publishSubagentCount()
     }
 
     private func deliver(_ event: HarnessEvent) async {

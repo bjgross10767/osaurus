@@ -241,6 +241,9 @@ protocol HarnessCodec: AnyObject {
     /// The harness names the messages it takes (`.messageTaken`), so one it
     /// never named didn't reach it.
     var confirmsMessages: Bool { get }
+    /// Subagents running now, in the reply or in the background. Nil for a
+    /// protocol that doesn't report them.
+    var runningSubagentCount: Int? { get }
 }
 
 extension HarnessCodec {
@@ -249,6 +252,7 @@ extension HarnessCodec {
     var isTurnRunning: Bool { false }
     var reportsTurns: Bool { false }
     var confirmsMessages: Bool { false }
+    var runningSubagentCount: Int? { nil }
 }
 
 enum HarnessAdapters {

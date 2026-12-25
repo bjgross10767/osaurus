@@ -123,6 +123,23 @@ struct SubagentSessionTests {
         }
     }
 
+    @Test("a run counts as one running subagent of its chat until it ends")
+    func runCountsForItsChat() async {
+        let chat = UUID()
+        @Sendable func count() async -> Int { await RunningSubagentStore.shared.count(for: chat) }
+        let kind = ScriptedKind(body: { _, _, _, _ in
+            for _ in 0 ..< 200 where await count() != 1 { try? await Task.sleep(nanoseconds: 5_000_000) }
+            #expect(await count() == 1)
+            return SubagentResult(payload: ["summary": "done"], summary: "done")
+        })
+        await ChatExecutionContext.$currentSessionId.withValue(chat.uuidString) {
+            let envelope = await SubagentSession.run(kind, tool: "scripted")
+            #expect(ToolEnvelope.isSuccess(envelope))
+        }
+        for _ in 0 ..< 200 where await count() != 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        #expect(await count() == 0)
+    }
+
     @Test("happy path returns a success envelope carrying the kind payload")
     func happyPath() async {
         let kind = ScriptedKind()
