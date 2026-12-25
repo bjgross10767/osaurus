@@ -310,7 +310,7 @@ struct ChatMessagesRouteTests {
         }
     }
 
-    @Test("a stream ends when its key does, and one revoked while the request came in never begins")
+    @Test("a stream ends when its key does, and one revoked while the request came in never begins", .timeLimit(.minutes(1)))
     func endedKey() async throws {
         try await withListedKey(expiresIn: 3) { server, chat, phone, _ in
             let began = ContinuousClock.now
