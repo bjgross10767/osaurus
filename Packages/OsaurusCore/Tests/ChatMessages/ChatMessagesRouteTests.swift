@@ -324,7 +324,7 @@ struct ChatMessagesRouteTests {
                     frame = ""
                     if done(frames) { break }
                 }
-            } catch where !frames.isEmpty {
+            } catch  where !frames.isEmpty {
                 // The server hung up in the middle of the response.
             }
             return frames

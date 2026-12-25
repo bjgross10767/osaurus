@@ -132,7 +132,10 @@ struct ChatMessagesHarnessTests {
         }
     }
 
-    @Test("a message that keeps failing stops after four tries and waits as failed for a resend", arguments: [false, true])
+    @Test(
+        "a message that keeps failing stops after four tries and waits as failed for a resend",
+        arguments: [false, true]
+    )
     func givesUp(closed: Bool) async throws {
         try await withClaude { chat, claude in
             if closed { LiveChatSessionRegistry.shared.unregister(id: chat.id) }

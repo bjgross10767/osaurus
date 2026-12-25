@@ -112,7 +112,7 @@ final class ChatMessageStore: Sendable {
             let url = folder.appendingPathComponent(name)
             do {
                 saved.chats[chat] = try JSONDecoder().decode([ChatMessageRecord].self, from: contents(of: url))
-            } catch where isTemporary(error) || error is CocoaError {
+            } catch  where isTemporary(error) || error is CocoaError {
                 log.error("saved messages of \(chat, privacy: .public) can't be read now")
                 saved.unavailable.insert(chat)
             } catch {
