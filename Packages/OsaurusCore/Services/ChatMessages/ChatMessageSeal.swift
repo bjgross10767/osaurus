@@ -2,11 +2,13 @@
 //  ChatMessageSeal.swift
 //  osaurus
 //
-//  Proves that a file of the phone's queue was written by this app. What it
-//  holds is sent to an agent as the owner's own words, and anything running
-//  as the user can write into the folder. So every file begins with a code
-//  over its name (the chat's or the message's id) and its content, made with
-//  a key only the app can read from the Keychain.
+//  Proves that a file of the phone's queue was written by this app, and is
+//  its newest. What it holds is sent to an agent as the owner's own words,
+//  and anything running as the user can write into the folder. So every file
+//  begins with a number and a code over its name (the chat's or the
+//  message's id), that number and its content, made with a key only the app
+//  can read from the Keychain. The newest number of each chat is kept there
+//  too, so an old copy put back brings nothing back.
 //
 
 import CryptoKit
@@ -16,73 +18,132 @@ import os
 
 enum ChatMessageSeal {
     enum Failure: Error {
-        /// The Keychain can't give the key now. Nothing can be said about
+        /// The Keychain can't answer now (locked). Nothing can be said about
         /// any file, so none is dropped or used.
         case keyUnavailable
+        /// There is no key although files were sealed with one: the Keychain
+        /// was reset, or the files come from another Mac.
+        case keyMissing
         /// Not written by this app for this name, or changed since.
         case broken
+        /// A copy from before the newest save.
+        case outdated
     }
 
-    private static let mark = "osaurus-message-1 "
+    private static let mark = "osaurus-message-2 "
     private static let separator = UInt8(ascii: "\n")
 
-    static func seal(_ content: Data, for name: String) throws -> Data {
-        let code = HMAC<SHA256>.authenticationCode(for: message(content, name), using: try key())
-        return Data((mark + Data(code).base64EncodedString()).utf8) + [separator] + content
+    /// `mayMakeKey`: asked when there is no key. A new one makes every file
+    /// sealed before unreadable, so only while there are none.
+    static func seal(
+        _ content: Data,
+        for name: String,
+        number: UInt64 = 0,
+        mayMakeKey: () -> Bool
+    ) throws -> Data {
+        let key = try storedKey() ?? newKey(allowed: mayMakeKey())
+        let code = HMAC<SHA256>.authenticationCode(for: message(content, name, number), using: key)
+        return Data((mark + "\(number) " + Data(code).base64EncodedString()).utf8) + [separator] + content
     }
 
-    /// The content of a sealed file.
-    static func open(_ file: Data, for name: String) throws -> Data {
-        let key = try key()
-        guard file.starts(with: Data(mark.utf8)), let end = file.firstIndex(of: separator),
-            let code = Data(base64Encoded: file[file.startIndex ..< end].dropFirst(mark.utf8.count))
-        else { throw Failure.broken }
+    /// The content of a sealed file, and its number. Never makes a key.
+    static func open(_ file: Data, for name: String) throws -> (content: Data, number: UInt64) {
+        guard let key = try storedKey() else { throw Failure.keyMissing }
+        guard file.starts(with: Data(mark.utf8)), let end = file.firstIndex(of: separator) else { throw Failure.broken }
+        let head = String(decoding: file[file.startIndex ..< end].dropFirst(mark.utf8.count), as: UTF8.self)
+            .split(separator: " ")
+        guard head.count == 2, let number = UInt64(head[0]), let code = Data(base64Encoded: String(head[1])) else {
+            throw Failure.broken
+        }
         let content = Data(file[file.index(after: end)...])
-        guard HMAC<SHA256>.isValidAuthenticationCode(code, authenticating: message(content, name), using: key)
+        guard HMAC<SHA256>.isValidAuthenticationCode(code, authenticating: message(content, name, number), using: key)
         else { throw Failure.broken }
-        return content
+        return (content, number)
     }
 
-    private static func message(_ content: Data, _ name: String) -> Data {
-        Data("osaurus-phone-messages/1/\(name)\n".utf8) + content
+    private static func message(_ content: Data, _ name: String, _ number: UInt64) -> Data {
+        Data("osaurus-phone-messages/2/\(name)/\(number)\n".utf8) + content
     }
 
     // MARK: - Key
 
-    private static let account = "file-key"
-    private static let cached = OSAllocatedUnfairLock<SymmetricKey?>(initialState: nil)
+    private static let service = OsaurusKeychainServices.chatMessages
+    private static let keyAccount = "file-key"
+    private static let cachedKey = OSAllocatedUnfairLock<SymmetricKey?>(initialState: nil)
 
-    /// Read once and kept. The first call makes it; without a prompt, as it
-    /// is this app's own item. Blocks on the Keychain: not for the main actor.
-    private static func key() throws -> SymmetricKey {
-        if let key = cached.withLock({ $0 }) { return key }
-        let service = OsaurusKeychainServices.chatMessages
-        let key: SymmetricKey
-        switch Keychain.readItem(service: service, account: account) {
-        case .found(let data) where data.count == 32:
-            key = SymmetricKey(data: data)
-        case .notFound:
-            key = SymmetricKey(size: .bits256)
-            let saved = Keychain.writeItem(
-                service: service,
-                account: account,
-                data: key.withUnsafeBytes { Data($0) },
-                accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            )
-            guard saved.isSuccess else { throw Failure.keyUnavailable }
-        case .disabled:
-            // Test and proof runs: a key for this process.
-            key = SymmetricKey(size: .bits256)
-        case .found, .unavailable, .accessDenied, .failure:
-            throw Failure.keyUnavailable
-        }
-        return cached.withLock { cached in
-            cached = cached ?? key
-            return cached ?? key
+    /// Read once and kept; nil when there is none. Without a prompt, as it is
+    /// this app's own item. Blocks on the Keychain: not for the main actor.
+    private static func storedKey() throws -> SymmetricKey? {
+        if let key = cachedKey.withLock({ $0 }) { return key }
+        switch Keychain.readItem(service: service, account: keyAccount) {
+        case .found(let data) where data.count == 32: return keep(SymmetricKey(data: data))
+        case .notFound: return nil
+        // Test and proof runs: a key for this process.
+        case .disabled: return keep(SymmetricKey(size: .bits256))
+        case .found, .unavailable, .accessDenied, .failure: throw Failure.keyUnavailable
         }
     }
 
+    private static func newKey(allowed: Bool) throws -> SymmetricKey {
+        guard allowed else { throw Failure.keyMissing }
+        let key = SymmetricKey(size: .bits256)
+        guard write(key.withUnsafeBytes { Data($0) }, account: keyAccount) else { throw Failure.keyUnavailable }
+        return keep(key)
+    }
+
+    private static func keep(_ key: SymmetricKey) -> SymmetricKey {
+        cachedKey.withLock { cached in
+            let kept = cached ?? key
+            cached = kept
+            return kept
+        }
+    }
+
+    private static func write(_ data: Data, account: String) -> Bool {
+        let outcome = Keychain.writeItem(
+            service: service,
+            account: account,
+            data: data,
+            accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        )
+        return outcome.isSuccess || outcome == .disabled
+    }
+
+    // MARK: - Numbers
+
+    private static let numbersAccount = "file-numbers"
+    private static let cachedNumbers = OSAllocatedUnfairLock<[String: UInt64]?>(initialState: nil)
+
+    /// The number of the newest file with this name.
+    static func newestNumber(of name: String) throws -> UInt64 { try numbers()[name] ?? 0 }
+
+    /// The file with this number is in place. False when the Keychain didn't
+    /// take it: an older copy would then pass after a relaunch.
+    @discardableResult
+    static func noteNumber(_ number: UInt64, of name: String) -> Bool {
+        guard var all = try? numbers() else { return false }
+        all[name] = max(all[name] ?? 0, number)
+        cachedNumbers.withLock { $0 = all }
+        guard let data = try? JSONEncoder().encode(all) else { return false }
+        return write(data, account: numbersAccount)
+    }
+
+    private static func numbers() throws -> [String: UInt64] {
+        if let all = cachedNumbers.withLock({ $0 }) { return all }
+        let all: [String: UInt64]
+        switch Keychain.readItem(service: service, account: numbersAccount) {
+        case .found(let data): all = (try? JSONDecoder().decode([String: UInt64].self, from: data)) ?? [:]
+        case .notFound, .disabled: all = [:]
+        case .unavailable, .accessDenied, .failure: throw Failure.keyUnavailable
+        }
+        cachedNumbers.withLock { $0 = all }
+        return all
+    }
+
     #if DEBUG
-        static func _forgetKeyForTesting() { cached.withLock { $0 = nil } }
+        static func _forgetKeyForTesting() {
+            cachedKey.withLock { $0 = nil }
+            cachedNumbers.withLock { $0 = nil }
+        }
     #endif
 }
