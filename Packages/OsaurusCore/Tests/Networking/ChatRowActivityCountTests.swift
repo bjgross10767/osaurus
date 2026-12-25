@@ -42,7 +42,8 @@ struct ChatRowActivityCountTests {
         #expect(counts(ChatSessionData(agentId: agentId), agents).subagents is NSNull)
 
         let elsewhere = ChatSessionData(
-            workspace: WorkspaceSessionContext(workspaceId: "w", agentAddress: "0xabc"))
+            workspace: WorkspaceSessionContext(workspaceId: "w", agentAddress: "0xabc")
+        )
         #expect(counts(elsewhere, ChatMetadataListing.Agents()).subagents is NSNull)
 
         // A number the sidebar shows is sent, so the two never disagree.

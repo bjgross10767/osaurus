@@ -126,7 +126,10 @@ struct ClaudeCodeSubagentCountSessionTests {
     /// that only Stop ends.
     private static var script: String {
         let tasks = SubagentFrames.tasks(
-            SubagentFrames.task("a1"), SubagentFrames.task("a2"), SubagentFrames.task("sh", "local_bash"))
+            SubagentFrames.task("a1"),
+            SubagentFrames.task("a2"),
+            SubagentFrames.task("sh", "local_bash")
+        )
         return """
             #!/bin/sh
             main=$$
@@ -156,13 +159,23 @@ struct ClaudeCodeSubagentCountSessionTests {
         init() throws {
             directory = try HarnessFixtures.temporaryDirectory("harness-agents")
             let executable = try HarnessFixtures.writeExecutable(
-                ClaudeCodeSubagentCountSessionTests.script, named: "claude", in: directory)
+                ClaudeCodeSubagentCountSessionTests.script,
+                named: "claude",
+                in: directory
+            )
             release = directory.appendingPathComponent("release")
             let runtime = HarnessRuntime(
-                name: "Fake Claude", kind: .claudeCode, executable: executable.path,
-                environment: ["FAKE_RELEASE": release.path])
+                name: "Fake Claude",
+                kind: .claudeCode,
+                executable: executable.path,
+                environment: ["FAKE_RELEASE": release.path]
+            )
             context = HarnessFixtures.context(
-                runtime: runtime, chatId: chatId, workingDirectory: directory, sessionMode: .forceNew)
+                runtime: runtime,
+                chatId: chatId,
+                workingDirectory: directory,
+                sessionMode: .forceNew
+            )
         }
     }
 
@@ -190,7 +203,8 @@ struct ClaudeCodeSubagentCountSessionTests {
         defer { Task { await session.close(grace: 1) } }
 
         _ = try await HarnessFixtures.collect(
-            session.send(HarnessUserMessage(text: "bgagents"), context: fixture.context))
+            session.send(HarnessUserMessage(text: "bgagents"), context: fixture.context)
+        )
         #expect(sink.values == [2])
         FileManager.default.createFile(atPath: fixture.release.path, contents: Data())
         #expect(await eventually { sink.values == [2, 0] })
@@ -203,7 +217,8 @@ struct ClaudeCodeSubagentCountSessionTests {
         let session = session(fixture, sink)
 
         _ = try await HarnessFixtures.collect(
-            session.send(HarnessUserMessage(text: "bgagents"), context: fixture.context))
+            session.send(HarnessUserMessage(text: "bgagents"), context: fixture.context)
+        )
         await session.close(grace: 1)
         #expect(sink.values == [2, 0])
     }
