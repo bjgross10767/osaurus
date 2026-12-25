@@ -71,12 +71,14 @@ struct ChatsRouteQueryTests {
             for: session,
             agents: .init(names: [Agent.defaultId: "Orchestrator"])
         )
-        #expect(
-            Set(row.keys) == [
-                "id", "title", "agent_id", "agent_name", "model", "coder_model", "effort", "created_at",
-                "updated_at", "archived", "pinned", "source", "project_id", "replying", "reply_id",
-            ]
-        )
+        let keys: Set<String> = [
+            "id", "title", "agent_id", "agent_name", "model", "coder_model", "effort", "created_at",
+            "updated_at", "archived", "pinned", "source", "project_id",
+        ]
+        #expect(Set(row.keys) == keys)
+        // Only for a caller who may read the chat.
+        let owner = ChatMetadataListing.row(for: session, agents: .init(), replies: .init())
+        #expect(Set(owner.keys) == keys.union(["replying", "reply_id"]))
         #expect(row["model"] as? String == "some-model")
         #expect(row["coder_model"] is NSNull && row["effort"] is NSNull, "not a Claude Code agent")
         #expect(row["agent_id"] as? String == Agent.defaultId.uuidString)
@@ -421,8 +423,14 @@ struct ChatsRouteTests {
             let app = [LocalAPIKeyPolicy.appTokenHeaderName: LocalAPIKeyPolicy.appSessionToken]
             let appRow = try Self.chats(try await Self.get(server, "/chats", headers: app).body).rows.first
             #expect(appRow?["id"] != nil && appRow?["replying"] == nil && appRow?["reply_id"] == nil)
-            let ownerRow = try Self.chats(try await Self.get(server, "/chats", headers: auth).body).rows.first
-            #expect(ownerRow?["replying"] as? Bool == false && ownerRow?["reply_id"] is NSNull)
+            try await ChatMessagesAPI.withAvailability(true) {
+                for headers in [app, [CLIAccessStore.headerName: store.mint(label: "replying")]] {
+                    let row = try Self.chats(try await Self.get(server, "/chats", headers: headers).body).rows.first
+                    #expect(row?["id"] != nil && row?["replying"] == nil && row?["reply_id"] == nil)
+                }
+                let row = try Self.chats(try await Self.get(server, "/chats", headers: auth).body).rows.first
+                #expect(row?["replying"] as? Bool == false && row?["reply_id"] is NSNull)
+            }
             let harnessRow = try #require(rows.first { $0["id"] as? String == harness.id.uuidString })
             #expect(harnessRow["model"] is NSNull)
             #expect(harnessRow["coder_model"] as? String == "opus")
@@ -471,7 +479,8 @@ func startChatsRouteTestServer(
     validator: APIKeyValidator,
     trustLoopback: Bool,
     cliAccessStore: CLIAccessStore = makeChatsRouteCLIAccessStore(),
-    allowedOrigins: [String] = []
+    allowedOrigins: [String] = [],
+    validatorProvider: (@Sendable () -> APIKeyValidator)? = nil
 ) async throws -> ChatsRouteTestServer {
     var config = ServerConfiguration.default
     config.allowedOrigins = allowedOrigins
@@ -487,6 +496,7 @@ func startChatsRouteTestServer(
                         HTTPHandler(
                             configuration: config,
                             apiKeyValidator: validator,
+                            apiKeyValidatorProvider: validatorProvider,
                             eventLoop: channel.eventLoop,
                             trustLoopback: trustLoopback,
                             peerInferenceSharingProvider: { false },

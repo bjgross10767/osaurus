@@ -2,6 +2,7 @@
 
 import Foundation
 import Testing
+import os
 
 @testable import OsaurusCore
 
@@ -97,6 +98,157 @@ struct ChatMessagesRouteTests {
         }
     }
 
+    // MARK: - The release switch
+
+    private static func routes(_ chat: UUID) -> [(String, String, String?)] {
+        let base = "/chats/\(chat.uuidString)"
+        return [
+            ("POST", "\(base)/messages", #"{"client_message_id":"\#(UUID().uuidString)","text":"x"}"#),
+            ("GET", "\(base)/messages", nil),
+            ("DELETE", "\(base)/messages/\(UUID().uuidString)", nil),
+            ("GET", "\(base)/events", nil),
+            ("POST", "\(base)/stop", nil),
+        ]
+    }
+
+    /// Held until the owner releases it. Whoever flips the constant changes
+    /// this test with it.
+    @Test("the queue is not released: not advertised, and its routes answer like unknown ones")
+    func notReleased() async throws {
+        #expect(!ChatMessagesAPI.phoneMessageQueueIsReleased)
+        try await withServer { server, chat, owner in
+            ChatMessagesAPI.availabilityForTesting.withLock { $0 = nil }
+            #expect(!ChatMessagesAPI.isAvailable)
+            #expect(!HTTPHandler.connectFeatures.contains("chat_messages"))
+            let agent = try await Routes.send(server, "GET", "/agents/\(Agent.defaultId.uuidString)", headers: owner)
+            #expect(!agent.text.contains("chat_messages"))
+            let unknown = try await Routes.send(server, "GET", "/chats/\(chat.id.uuidString)/nothing", headers: owner)
+            #expect(unknown.status == 404)
+            for prefix in ["", "/v1", "/api"] {
+                for (method, path, body) in Self.routes(chat.id) {
+                    let answer = try await Routes.send(server, method, prefix + path, headers: owner, body: body)
+                    #expect(answer.status == 404 && answer.body == unknown.body, "\(method) \(prefix)\(path)")
+                }
+                for method in ["PUT", "PATCH", "GET"] {
+                    let path = "\(prefix)/chats/nope/stop"
+                    #expect(try await Routes.send(server, method, path, headers: owner).status == 404)
+                }
+            }
+            #expect(ChatMessageQueue.shared.currentMessages(in: chat.id).isEmpty && chat.sent.isEmpty)
+            for path in ["/chats", "/chats/\(chat.id.uuidString)"] {
+                let rows = try await Routes.send(server, "GET", path, headers: owner)
+                #expect(rows.status == 200 && !rows.text.contains("replying") && !rows.text.contains("reply_id"))
+            }
+            // Released, the same requests are served and it is advertised.
+            ChatMessagesAPI.availabilityForTesting.withLock { $0 = true }
+            #expect(HTTPHandler.connectFeatures.contains("chat_messages"))
+            #expect(try await Routes.send(server, "GET", Self.routes(chat.id)[1].1, headers: owner).status == 200)
+        }
+    }
+
+    @Test("only the all-agents key, outside a browser, gets through to any live route", arguments: [false, true])
+    func whoMayCall(released: Bool) async throws {
+        try await PhoneChat.run {
+            ChatMessagesAPI.availabilityForTesting.withLock { $0 = released }
+            let chat = PhoneChat()
+            let agent = try AgentKey.deriveAddress(masterKey: TestKeys.alicePrivateKey, index: 3)
+            let agentKey = AgentKey.derive(masterKey: TestKeys.alicePrivateKey, index: 3)
+            let validator = APIKeyValidator(
+                agentAddresses: [agent],
+                masterAddress: TestKeys.aliceAddress,
+                effectiveWhitelist: [TestKeys.aliceAddress.lowercased(), agent.lowercased()],
+                revocationSnapshot: RevocationSnapshot(revokedKeys: [], counterThresholds: [:]),
+                hasKeys: true
+            )
+            let store = makeChatsRouteCLIAccessStore()
+            let server = try await startChatsRouteTestServer(
+                validator: validator,
+                trustLoopback: true,
+                cliAccessStore: store,
+                allowedOrigins: ["https://listed.example"]
+            )
+            let owner = try Routes.ownerKey()
+            let scoped = try TokenBuilder.build(
+                privateKey: agentKey,
+                iss: agent,
+                aud: agent,
+                nonce: UUID().uuidString
+            )
+            let relay = [HTTPHandler.relayOriginHeaderName: "1"]
+            let callers: [(String, [String: String], Int, String)] = [
+                ("no key", [:], 401, "authentication_error"),
+                ("bad key", ["Authorization": "Bearer osk-v1.bogus"], 401, "authentication_error"),
+                ("agent key", ["Authorization": "Bearer \(scoped)"], 403, "agent_scope_denied"),
+                ("cli token", [CLIAccessStore.headerName: store.mint(label: "x")], 403, "owner_key_required"),
+                (
+                    "app token", [LocalAPIKeyPolicy.appTokenHeaderName: LocalAPIKeyPolicy.appSessionToken], 403,
+                    "owner_key_required"
+                ),
+                ("page", owner.merging(["Origin": "https://evil.example"]) { $1 }, 403, "browser_origin_refused"),
+                ("listed page", owner.merging(["Origin": "https://listed.example"]) { $1 }, 403, "owner_key_required"),
+                ("relay", owner.merging(relay) { $1 }, 426, "secure_channel_required"),
+            ]
+            let result: Result<Void, any Error>
+            do {
+                for (name, headers, status, code) in callers {
+                    for (method, path, body) in Self.routes(chat.id) {
+                        let answer = try await Routes.send(server, method, path, headers: headers, body: body)
+                        let label: Comment = "\(name): \(method) \(path): \(answer.status) \(answer.text)"
+                        #expect(answer.status == status && answer.text.contains(code), label)
+                    }
+                }
+                result = .success(())
+            } catch { result = .failure(error) }
+            await server.shutdown()
+            try result.get()
+            #expect(chat.sent.isEmpty && ChatMessageQueue.shared.currentMessages(in: chat.id).isEmpty)
+        }
+    }
+
+    @Test("a stream ends when its key is revoked")
+    func revokedKey() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let revoked = OSAllocatedUnfairLock(initialState: false)
+            let nobody = APIKeyValidator(
+                agentAddresses: [],
+                masterAddress: "0x0000000000000000000000000000000000000001",
+                effectiveWhitelist: [],
+                revocationSnapshot: RevocationSnapshot(revokedKeys: [], counterThresholds: [:]),
+                hasKeys: true
+            )
+            let server = try await startChatsRouteTestServer(
+                validator: .forAlice(),
+                trustLoopback: true,
+                validatorProvider: { revoked.withLock { $0 } ? nobody : .forAlice() }
+            )
+            let result: Result<Void, any Error>
+            do {
+                let path = "/chats/\(chat.id.uuidString)/events"
+                let events = try await events(
+                    server,
+                    path,
+                    headers: try Routes.ownerKey(),
+                    until: { _ in false },
+                    meanwhile: {
+                        try await waitUntil { ChatEventHub.shared.openStreams == 1 }
+                        try await Task.sleep(for: .milliseconds(100))
+                        revoked.withLock { $0 = true }
+                        APIKeyValidatorEpoch.shared.bump()
+                        chat.replies.endAll()
+                        try await chat.post(UUID(), "not for them")
+                    }
+                )
+                #expect(events.map(\.name) == ["state"])
+                try await waitUntil { ChatEventHub.shared.openStreams == 0 }
+                try await chat.settled()
+                result = .success(())
+            } catch { result = .failure(error) }
+            await server.shutdown()
+            try result.get()
+        }
+    }
+
     @Test("bad requests and unknown chats are refused with a code")
     func refusals() async throws {
         try await withServer { server, chat, owner in
@@ -164,12 +316,16 @@ struct ChatMessagesRouteTests {
             var frames: [String] = []
             var frame = ""
             // `lines` leaves out the empty ones, and data ends every event.
-            for try await line in bytes.lines {
-                frame += line + "\n"
-                guard line.hasPrefix("data: ") else { continue }
-                frames.append(frame)
-                frame = ""
-                if done(frames) { break }
+            do {
+                for try await line in bytes.lines {
+                    frame += line + "\n"
+                    guard line.hasPrefix("data: ") else { continue }
+                    frames.append(frame)
+                    frame = ""
+                    if done(frames) { break }
+                }
+            } catch where !frames.isEmpty {
+                // The server hung up in the middle of the response.
             }
             return frames
         }

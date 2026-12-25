@@ -132,6 +132,100 @@ struct ChatMessagesHarnessTests {
         }
     }
 
+    @Test("a message that keeps failing stops after four tries and waits as failed for a resend", arguments: [false, true])
+    func givesUp(closed: Bool) async throws {
+        try await withClaude { chat, claude in
+            if closed { LiveChatSessionRegistry.shared.unregister(id: chat.id) }
+            let client = UUID()
+            try await chat.post(client, "keep me")
+            for attempt in 1 ... ChatMessageQueue.maxAttempts {
+                if attempt > 1 {
+                    #expect(chat.status(client) == .queued)
+                    // The count survives a power cut between two tries.
+                    await chat.relaunch()
+                    HostTurnDelivery.clearRest(chat.id)
+                    HostTurnDelivery.nudge()
+                }
+                _ = try await claude.message(attempt == 1 ? 2 : 1, process: attempt)
+                try claude.emit(Frame.exit, process: attempt)
+                try await waitUntil {
+                    ChatReplies.current(in: chat.id) == nil
+                        && ChatMessageQueue.shared.currentMessages(in: chat.id).last?.attempts == attempt
+                }
+            }
+            for relaunched in [false, true] {
+                if relaunched { await chat.relaunch() }
+                let row = try #require(await chat.message(client))
+                #expect(row["status"] as? String == "failed" && row["reason"] as? String == "not_delivered")
+                #expect(row["text"] as? String == "keep me" && row["turn_id"] is NSNull)
+                #expect((row["detail"] as? String)?.isEmpty == false)
+                HostTurnDelivery.clearRest(chat.id)
+                HostTurnDelivery.nudge()
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(claude.received(process: ChatMessageQueue.maxAttempts + 1).isEmpty)
+                #expect(await userTurns(chat).count == 2)
+            }
+            // The owner's own resend, with the same id, starts over.
+            let again = try await chat.post(client, "keep me")
+            #expect(again.status == 202 && again.object["status"] as? String == "queued")
+            let process = ChatMessageQueue.maxAttempts + 1
+            let id = try await claude.message(process: process)
+            try claude.emit(Frame.initFrame, Frame.text("here"), Frame.result([id]), process: process)
+            try await chat.settled()
+            #expect(chat.status(client) == .done)
+            #expect(await userTurns(chat).filter { $0.content == "keep me" }.count == 1)
+        }
+    }
+
+    @Test("Send now while Claude Code is still starting: the stopped message never runs, the new one goes alone")
+    func sendNowDuringTheLaunch() async throws {
+        try await withClaude { chat, claude in
+            await HarnessSessionManager.shared.close(chatId: chat.id)
+            let (first, second) = (UUID(), UUID())
+            try await chat.post(first, "STOPPED")
+            let reply = try #require(ChatReplies.current(in: chat.id)?.id)
+            let now = try await chat.post(second, "NEW", ["interrupt": ["reply_id": reply.uuidString]])
+            #expect(now.object["interrupted"] as? Bool == true)
+            var process = 2
+            try await waitUntil {
+                process = (2 ... 4).first { claude.messageIds(process: $0).count == 1 } ?? 0
+                return process > 0
+            }
+            let id = try await claude.message(process: process)
+            try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]), process: process)
+            try await chat.settled()
+            #expect(chat.status(second) == .done)
+            #expect(await chat.message(first)?["reason"] as? String == "stopped")
+            #expect(chat.sent == ["go", "STOPPED", "NEW"])
+            let written = (2 ... 4).map { "\(claude.received(process: $0))" }.joined()
+            #expect(written.contains("NEW"))
+            // Written only when it was taken before the stop reached it.
+            #expect(!written.contains("STOPPED"))
+        }
+    }
+
+    @Test("quitting while Claude Code hasn't taken the message keeps it in line")
+    func quits() async throws {
+        try await withClaude { chat, claude in
+            let client = UUID()
+            try await chat.post(client, "one")
+            _ = try await claude.message(2)
+            ChatMessageQueue.shared.quit()
+            chat.session.stop()
+            await chat.relaunch()
+            #expect(await userTurns(chat).count == 2)
+            HostTurnDelivery.clearRest(chat.id)
+            try await waitUntil { ChatReplies.current(in: chat.id) == nil || claude.messageIds().count > 2 }
+            HostTurnDelivery.nudge()
+            try claude.emit(Frame.initFrame, Frame.result(error: "aborted"))
+            let again = try await claude.message(3)
+            try claude.emit(Frame.initFrame, Frame.text("here"), Frame.result([again]))
+            try await chat.settled()
+            #expect(chat.status(client) == .done)
+            #expect(await userTurns(chat).filter { $0.content == "one" }.count == 1)
+        }
+    }
+
     @Test("a message stopped before Claude Code has it is stopped for good")
     func stoppedUntaken() async throws {
         try await withClaude { chat, claude in

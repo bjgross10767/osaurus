@@ -34,6 +34,17 @@ enum ChatMessagesAPI {
 
     #if DEBUG
         static let availabilityForTesting = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+
+        @MainActor
+        static func withAvailability(
+            _ available: Bool,
+            _ body: @MainActor () async throws -> Void
+        ) async rethrows {
+            let before = availabilityForTesting.withLock { $0 }
+            availabilityForTesting.withLock { $0 = available }
+            defer { availabilityForTesting.withLock { $0 = before } }
+            try await body()
+        }
     #endif
 
     static let maxReasoningBytes = 64

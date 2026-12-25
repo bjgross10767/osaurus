@@ -171,6 +171,11 @@ enum DispatchSessionContinuation {
         )
     }
 
+    #if DEBUG
+        /// Stands in for another chat streaming a local model.
+        @MainActor static var localModelBusyForTesting = false
+    #endif
+
     /// Whether another chat's local model keeps a chat without a live copy
     /// from replying: with its stored model, or with `model`.
     @MainActor
@@ -179,6 +184,9 @@ enum DispatchSessionContinuation {
         harness: HarnessSelection?,
         model: String? = nil
     ) -> Bool {
+        #if DEBUG
+            if localModelBusyForTesting { return true }
+        #endif
         guard harness == nil, let model = model ?? data.selectedModel,
             ChatWindowManager.shared.isOtherWindowStreamingLocalModel(excluding: nil, forModel: model)
         else { return false }

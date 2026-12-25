@@ -236,6 +236,8 @@ struct ChatMessagesEventConnectionTests {
         var (ended, closed, resyncs) = (0, 0, 0)
         /// Whether the client takes what is written.
         var reads = true
+        /// Whether the caller's key is still good.
+        var allowed = true
         lazy var connection = ChatEventConnection(
             loop: loop,
             transport: .init(
@@ -245,7 +247,8 @@ struct ChatMessagesEventConnectionTests {
                 },
                 end: { [unowned self] in ended += 1 },
                 close: { [unowned self] in closed += 1 },
-                resync: { [unowned self] in resyncs += 1 }
+                resync: { [unowned self] in resyncs += 1 },
+                isAllowed: { [unowned self] in allowed }
             )
         )
         func read() {
@@ -270,6 +273,21 @@ struct ChatMessagesEventConnectionTests {
         wire.connection.stop()
         wire.loop.advanceTime(by: .seconds(60))
         #expect(wire.written.count == 5 && wire.closed == 0)
+    }
+
+    @Test func aRevokedKeyEndsTheStream() {
+        let wire = Wire()
+        wire.connection.receive(["a"], fresh: true)
+        wire.allowed = false
+        wire.connection.receive(["b"], fresh: false)
+        #expect(wire.written == ["a"] && wire.closed == 1)
+
+        // A quiet stream ends with its next heartbeat.
+        let quiet = Wire()
+        quiet.connection.receive(["a"], fresh: true)
+        quiet.allowed = false
+        quiet.loop.advanceTime(by: .seconds(15))
+        #expect(quiet.written == ["a"] && quiet.closed == 1)
     }
 
     @Test func slowClientLosesEventsNotTheConnection() {

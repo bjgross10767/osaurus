@@ -1,5 +1,6 @@
 // Copyright © 2026 osaurus.
 
+import Combine
 import Foundation
 import Testing
 
@@ -482,7 +483,10 @@ struct ChatMessagesQueueTests {
                 let row = try #require(await chat.message(client))
                 #expect(row["status"] as? String == status)
                 #expect(row["reason"] as? String == (status == "failed" ? "interrupted" : nil))
-                #expect(row["turn_id"] as? String == turnId.uuidString)
+                // One that may have run and isn't in the chat keeps its text.
+                #expect(row["turn_id"] as? String == (crash == .mayHaveActed ? nil : turnId.uuidString))
+                let text = clients.firstIndex(of: client).map { "m\($0)" }
+                #expect(row["text"] as? String == (crash == .mayHaveActed ? text : nil))
             }
             // The disk agrees, and a second relaunch changes nothing.
             await chat.relaunch()
@@ -491,7 +495,141 @@ struct ChatMessagesQueueTests {
         }
     }
 
+    @Test("a failed message keeps its text and files through a relaunch, and is sent again or taken back")
+    func undelivered() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let (first, second) = (UUID(), UUID())
+            try await chat.busy()
+            for (client, text) in [(first, "one"), (second, "two")] {
+                // The model goes away while the messages wait.
+                #expect(try await chat.post(client, text, files()).status == 202)
+            }
+            chat.session.compactionState = .running(.preparing)
+            chat.replies.end()
+            try await chat.idle()
+            ChatMessageStore.shared.flushSync(timeout: 5)
+            var records = ChatMessageQueue.shared.currentMessages(in: chat.id)
+            for index in records.indices {
+                records[index].status = .failed
+                records[index].reason = .notDelivered
+                records[index].finishedAt = Date(timeIntervalSinceNow: -30 * 24 * 3600)
+            }
+            try await ChatMessageStore.shared.save(records, chat: chat.id)
+            await chat.relaunch()
+            chat.session.compactionState = .idle
+            HostTurnDelivery.nudge()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(chat.sent == ["typed on the Mac"])
+            for (client, text) in [(first, "one"), (second, "two")] {
+                #expect(await chat.message(client)?["text"] as? String == text)
+            }
+            // A save that fails leaves it as it was.
+            ChatMessageStore.shared.failsForTesting.withLock { $0 = true }
+            defer { ChatMessageStore.shared.failsForTesting.withLock { $0 = false } }
+            #expect(try await chat.post(first, "one", files()).code == "storage_failed")
+            #expect(await chat.message(first)?["text"] as? String == "one")
+            ChatMessageStore.shared.failsForTesting.withLock { $0 = false }
+            // Other content is another message.
+            #expect(try await chat.post(first, "changed", files()).code == "message_id_conflict")
+
+            #expect(await chat.delete(second).status == 200)
+            chat.replies.endAll()
+            #expect(try await chat.post(first, "one", files()).status == 202)
+            try await chat.settled()
+            #expect(chat.sent == ["typed on the Mac", "one"])
+            #expect(chat.session.turns.last { $0.role == .user }?.attachments.count == 1)
+            #expect(await chat.message(second) == nil)
+            #expect(try await chat.post(first, "one", files()).object["duplicate"] as? Bool == true)
+            try await chat.settled()
+            #expect(chat.sent.count == 2)
+        }
+    }
+
+    @Test("a message whose files can't be read fails after a few tries and lets the next one go")
+    func unreadableFiles() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let (first, second) = (UUID(), UUID())
+            try await chat.busy()
+            try await chat.post(first, "with a file", files())
+            try await chat.post(second, "after it")
+            let id = ChatMessageRecord.messageId(chatId: chat.id, clientId: first)
+            let file = ChatMessageStore.folder.appendingPathComponent("\(id.uuidString).files")
+            try Data("damaged".utf8).write(to: file)
+            await chat.relaunch()
+            chat.replies.endAll()
+            for _ in 0 ..< ChatMessageQueue.maxAttachmentTries {
+                HostTurnDelivery.nudge()
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            try await chat.settled()
+            let row = try #require(await chat.message(first))
+            #expect(row["reason"] as? String == "attachment_unreadable")
+            #expect(row["text"] as? String == "with a file")
+            #expect(chat.sent == ["typed on the Mac", "after it"])
+            // The resend brings the file again.
+            #expect(try await chat.post(first, "with a file", files()).status == 202)
+            try await chat.settled()
+            #expect(chat.sent.last == "with a file")
+            #expect(chat.session.turns.last { $0.role == .user }?.attachments.count == 1)
+        }
+    }
+
     // MARK: - What holds a message
+
+    @Test("a closed chat waits for the local model without starting runs that can only be refused")
+    func closedChatWaitsForTheLocalModel() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            LiveChatSessionRegistry.shared._resetForTesting()
+            var runs = 0
+            let subscriber = BackgroundTaskManager.shared.$backgroundTasks.sink { if $0[chat.id] != nil { runs += 1 } }
+            defer { subscriber.cancel() }
+            DispatchSessionContinuation.localModelBusyForTesting = true
+            defer { DispatchSessionContinuation.localModelBusyForTesting = false }
+            let client = UUID()
+            let answer = try await chat.post(client, "later")
+            #expect(answer.object["queue_reason"] as? String == "local_model")
+            for _ in 0 ..< 3 {
+                HostTurnDelivery.nudge()
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            #expect(runs == 0 && chat.status(client) == .queued)
+            DispatchSessionContinuation.localModelBusyForTesting = false
+            HostTurnDelivery.nudge()
+            try await waitUntil(timeout: .seconds(30)) { chat.status(client)?.isFinal == true }
+            #expect(runs > 0)
+            try await chat.settled()
+            try await waitUntil { BackgroundTaskManager.shared.backgroundTasks[chat.id]?.status.isActive != true }
+            BackgroundTaskManager.shared.finalizeTask(chat.id)
+        }
+    }
+
+    @Test("messages left at the Mac go out as unattended when the phone's message sets them off")
+    func parkedMessagesAreUnattended() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            #expect(!chat.session.isUnattendedRun)
+            for text in ["left one", "left two"] { chat.session.enqueueSend(text, attachments: []) }
+            chat.session.stop()
+            try await chat.idle()
+            #expect(chat.session.queuedSends.count == 2)
+            let started = chat.replies.count
+            try await chat.post(UUID(), "from the phone")
+            for (index, text) in ["left one", "left two", "from the phone"].enumerated() {
+                try await waitUntil { chat.replies.count > started + index && chat.session.isStreaming }
+                #expect(chat.sent.last == text && chat.session.isUnattendedRun, "\(text)")
+                chat.replies.end()
+            }
+            try await chat.settled()
+            try await chat.busy()
+            #expect(!chat.session.isUnattendedRun)
+            chat.replies.endAll()
+            try await chat.idle()
+        }
+    }
 
     enum Guard: String, CaseIterable, Sendable {
         case loading, compacting, localModel = "local_model", phoneRun, remoteReply
