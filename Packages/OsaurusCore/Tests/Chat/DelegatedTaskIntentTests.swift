@@ -123,8 +123,14 @@ struct DelegatedTaskIntentTests {
             // A delayed wrapped send must retain its own original task;
             // losing the queue carrier would infer required from the wrapper.
             let queuedPrompt = AgentDelegationDispatcher.delegatedPrompt(input: "Return exactly BG_TOKEN_9.", resuming: true)
-            session.queuedSend = .init(text: queuedPrompt, attachments: [], oneOffSkillId: nil,
-                taskIntent: .init(userText: "Return exactly BG_TOKEN_9."))
+            session.queuedSends = [
+                .init(
+                    text: queuedPrompt,
+                    attachments: [],
+                    oneOffSkillId: nil,
+                    taskIntent: .init(userText: "Return exactly BG_TOKEN_9.")
+                )
+            ]
             session.sendNowInterrupting()
             let sendTask2 = try #require(session.currentSendTaskForTesting)
             await sendTask2.value

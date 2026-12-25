@@ -142,6 +142,9 @@ final class ChatRelayEngine {
     /// messages. The rest goes in the next turn. A single message always fits.
     nonisolated static let maxBatchCharacters = 24_000
     nonisolated static let maxBatchMessages = 20
+    /// Deliveries a receiver may begin and lose before its message goes back
+    /// to the sender: the first and three more, each after a longer rest.
+    nonisolated static let maxFailedAttempts = 4
     /// Chats one chat may start with `chat_create` per `creationWindow`.
     static let maxChatsCreatedPerHour = 10
     static let creationWindow: TimeInterval = 3600
@@ -350,12 +353,21 @@ final class ChatRelayEngine {
             setReason(.busy, for: receiver)
         case .gone:
             Self.log.notice("\(receiver, privacy: .public) is gone: telling \(batch.count) senders")
-            state.queued.removeAll { ids.contains($0.message.id) }
-            state.pendingReplies.removeAll { ids.contains($0.id) }
-            persist(state)
-            for item in batch { recordNote(undeliverable(item.message)) }
-            persist(state)
+            returnToSenders(ids, failed: false)
             offer(to: receiver)
+        case .failed:
+            for index in state.queued.indices where ids.contains(state.queued[index].message.id) {
+                state.queued[index].failedAttempts += 1
+                state.queued[index].reason = nil
+            }
+            setReason(.busy, for: receiver)
+            persist(state)
+            let spent = state.queued.filter {
+                ids.contains($0.message.id) && $0.failedAttempts >= Self.maxFailedAttempts
+            }
+            guard !spent.isEmpty else { return }
+            Self.log.notice("\(receiver, privacy: .public) kept failing: returning \(spent.count) messages")
+            returnToSenders(Set(spent.map(\.message.id)), failed: true)
         case .accepted:
             for index in state.queued.indices where ids.contains(state.queued[index].message.id) {
                 state.queued[index].handedOver = true
@@ -402,15 +414,44 @@ final class ChatRelayEngine {
         }
     }
 
-    private func undeliverable(_ message: ChatRelayMessage) -> ChatRelayMessage {
+    /// Takes messages that can't be delivered out of the queue and sends each
+    /// back to its sender with its text, as a turn, in the same save. A
+    /// returned message that can't be delivered either is written into its
+    /// chat without a turn, so nothing is returned twice.
+    private func returnToSenders(_ ids: Set<UUID>, failed: Bool) {
+        let items = state.queued.filter { ids.contains($0.message.id) }
+        state.queued.removeAll { ids.contains($0.message.id) }
+        state.pendingReplies.removeAll { ids.contains($0.id) }
+        var senders: [UUID] = []
+        for item in items {
+            guard item.message.notice == nil else {
+                recordNote(item.message)
+                continue
+            }
+            let returned = undeliverable(item.message, attempts: failed ? item.failedAttempts : nil)
+            state.queued.append(
+                ChatRelayQueuedMessage(
+                    message: returned,
+                    text: ChatRelayFormatter.render(returned),
+                    queuedAt: now()
+                )
+            )
+            if !senders.contains(returned.toChatId) { senders.append(returned.toChatId) }
+        }
+        persist(state)
+        for sender in senders { drainQueue(for: sender) }
+    }
+
+    private func undeliverable(_ message: ChatRelayMessage, attempts: Int?) -> ChatRelayMessage {
         ChatRelayMessage(
             fromChatId: message.toChatId,
             fromTitle: sink.title(of: message.toChatId) ?? "",
             toChatId: message.fromChatId,
-            body: "",
+            body: message.body,
             inReplyTo: message.id,
             createdAt: now(),
-            notice: .undeliverable
+            notice: .undeliverable,
+            failedAttempts: attempts
         )
     }
 

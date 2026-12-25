@@ -476,7 +476,10 @@ struct PluginClarifyEmissionTests {
         state.chatSession?.isStreaming = true
         try await Task.sleep(for: .milliseconds(10))
         state.chatSession?.isStreaming = false
-        try await Task.sleep(for: .milliseconds(50))
+        // Longer only when the Mac is busy.
+        for _ in 0 ..< 100 where !recorder.events.contains(where: { $0.type == TaskEventType.completed.rawValue }) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
 
         let clarifyEvents = recorder.events.filter { $0.type == TaskEventType.clarification.rawValue }
         let completedEvents = recorder.events.filter { $0.type == TaskEventType.completed.rawValue }

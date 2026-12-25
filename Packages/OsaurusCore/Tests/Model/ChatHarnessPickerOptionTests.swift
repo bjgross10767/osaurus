@@ -147,6 +147,12 @@ struct ChatHarnessPickerOptionTests {
             return .ready
         }
         availability.refresh([claude])
+        // The two checks run detached, so the older one has to be under way
+        // before the forced one starts, or they can swap places.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while await calls.count == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
         availability.refresh([claude], force: true)
         await availability.settle()
         try await Task.sleep(nanoseconds: 200_000_000)

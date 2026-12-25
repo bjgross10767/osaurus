@@ -53,9 +53,14 @@ actor HarnessSession {
     private var generation = 0
     private var turn: ActiveTurn?
     private var settleWaiters: [CheckedContinuation<Bool, Never>] = []
+    /// Sends under way, in the order they came. Only the first goes on.
+    private var sendLine: [UUID] = []
+    private static let waitInterval: UInt64 = 50_000_000
     /// Whether the harness took the last sent message that settled.
     private var lastMessageTaken = false
     private var stale = false
+    /// Set for good by `close`: the chat's next message gets a new session.
+    private var closed = false
     /// Work the process is still doing outside a turn Osaurus sent.
     private var background = HarnessBackgroundActivity()
     /// The last `background.isActive` handed to `activitySink`.
@@ -133,34 +138,48 @@ actor HarnessSession {
 
     // MARK: - Turns
 
-    /// Send the newest user message. Throws for launch failures; failures
-    /// after launch arrive through the stream.
+    /// Send the newest user message, after the ones sent before it and once
+    /// the reply under way has ended. Throws for launch failures, and
+    /// `CancellationError` when stopped before the message was written;
+    /// failures after launch arrive through the stream.
     func send(
         _ message: HarnessUserMessage,
         context: HarnessLaunchContext
     ) async throws -> AsyncThrowingStream<HarnessEvent, Error> {
-        try await waitForOwnTurn(before: context)
-        while var current = turn {
-            if current.isOwn, let stream = unclaimed.removeValue(forKey: current.id) {
-                // The harness takes the message into the turn it is in, so
-                // that turn's output, from its start, is the reply.
-                current.message = message
-                current.context = context
-                current.sawOutput = false
-                turn = current
-                await writeTurnStart(message)
-                return stream
-            }
-            guard current.interruptRequested else {
-                throw HarnessError.turnFailed(
-                    runtime: context.runtime.displayName,
-                    detail: L("A reply is still in progress.")
-                )
-            }
-            await waitForSettle()
-        }
+        let place = UUID()
+        sendLine.append(place)
+        defer { sendLine.removeAll { $0 == place } }
+        while sendLine.first != place { try await Task.sleep(nanoseconds: Self.waitInterval) }
+        try checkOpen(context)
 
-        let fresh = try await ensureProcess(context: context)
+        var fresh = false
+        repeat {
+            try await waitForOwnTurn(before: context)
+            while var current = turn {
+                if current.isOwn, let stream = unclaimed.removeValue(forKey: current.id) {
+                    // The harness takes the message into the turn it is in, so
+                    // that turn's output, from its start, is the reply.
+                    current.message = message
+                    current.context = context
+                    current.sawOutput = false
+                    turn = current
+                    await writeTurnStart(message)
+                    return stream
+                }
+                // Another reply of this chat, perhaps another copy's. The
+                // message waits for it; refusing it here would lose it.
+                while turn?.id == current.id { try await Task.sleep(nanoseconds: Self.waitInterval) }
+            }
+            try Task.checkCancellation()
+            try checkOpen(context)
+            if try await ensureProcess(context: context) { fresh = true }
+            if closed { await shutdownProcess(grace: 5) }
+            try checkOpen(context)
+            // Stopped while the process started: the message must not run.
+            try Task.checkCancellation()
+            // The new process may have begun a turn of its own meanwhile.
+        } while turn != nil
+
         let (_, stream) = openTurn(message: message, context: context, freshProcess: fresh)
         await writeTurnStart(message)
         return stream
@@ -187,6 +206,10 @@ actor HarnessSession {
         return (turnId, stream)
     }
 
+    private func checkOpen(_ context: HarnessLaunchContext) throws {
+        if closed { throw HarnessError.messageNotTaken(runtime: context.runtime.displayName) }
+    }
+
     /// A relaunch for changed settings never cuts off a turn the harness
     /// started itself. One that shows nothing for a minute doesn't hold up
     /// the message any longer.
@@ -195,7 +218,7 @@ actor HarnessSession {
         while needsRelaunch(for: context),
             turn?.isOwn ?? (codec?.isTurnRunning == true && Date().timeIntervalSince(started) < 60)
         {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(nanoseconds: Self.waitInterval)
         }
     }
 
@@ -249,9 +272,13 @@ actor HarnessSession {
     }
 
     /// Shut the process down (close stdin, grace, then signals). A running
-    /// turn ends without error.
+    /// turn ends without error, unless its message was not taken: that one
+    /// has to be sent again.
     func close(grace: TimeInterval = 5) async {
-        finishTurn(error: nil)
+        closed = true
+        let runtimeName = launchedFingerprint?.runtime.displayName ?? L("The harness")
+        let untaken = turn.map { !$0.isOwn && !$0.taken } == true
+        finishTurn(error: untaken ? HarnessError.messageNotTaken(runtime: runtimeName) : nil)
         await shutdownProcess(grace: grace)
     }
 
