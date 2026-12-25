@@ -62,6 +62,10 @@ public enum OsaurusKeychainServices {
     /// Osaurus Sync device key, user secret and database key (`SyncKeyStores`).
     public static let sync = "ai.osaurus.sync"
 
+    /// The key that marks the phone's queued messages as this app's
+    /// (`ChatMessageSeal`).
+    public static let chatMessages = "ai.osaurus.chat-messages"
+
     /// Everything factory reset must wipe.
     public static let all: [String] = [
         credentials,
@@ -86,5 +90,6 @@ public enum OsaurusKeychainServices {
         eventSecrets,
         sourceCredentials,
         sync,
+        chatMessages,
     ]
 }

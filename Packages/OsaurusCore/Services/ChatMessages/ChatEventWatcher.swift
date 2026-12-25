@@ -63,11 +63,11 @@ final class ChatEventWatcher {
         Task { @MainActor in sample(chat) }
     }
 
-    /// A message of the phone's changed its status.
-    func publish(_ record: ChatMessageRecord, in chat: UUID) {
-        guard watched[chat] != nil else { return }
+    /// Messages of the phone's changed their status, together.
+    func publish(_ records: [ChatMessageRecord], in chat: UUID) {
+        guard watched[chat] != nil, !records.isEmpty else { return }
         hub.messagesChanged(
-            [ChatEventHub.json(ChatMessagesAPI.object(for: record, in: chat))],
+            records.map { ChatEventHub.json(ChatMessagesAPI.object(for: $0, in: chat)) },
             all: ChatEventHub.json(ChatMessagesAPI.listed(in: chat)),
             in: chat
         )
@@ -108,9 +108,7 @@ final class ChatEventWatcher {
     private func frame(of chat: UUID) -> ChatEventFrame {
         guard let reply = ChatReplies.current(in: chat) else { return ChatEventFrame() }
         var frame = ChatEventFrame(reply: .init(id: reply.id, turnId: reply.turnId))
-        guard let session = reply.session, let turnId = reply.turnId else { return frame }
-        // From the end: a long chat's older turns are never walked.
-        let turns = session.turns.reversed().prefix { $0.id != turnId }.reversed()
+        guard let turns = reply.session?.replyTurns else { return frame }
         var results: [String: String] = [:]
         for turn in turns where turn.role == .tool {
             if let call = turn.toolCallId { results[call] = turn.content }

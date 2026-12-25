@@ -262,10 +262,17 @@ enum HostTurnDelivery {
         let handle = await ChatExecutionContext.$isExternalSurface.withValue(external) {
             await BackgroundTaskManager.shared.dispatchChat(request)
         }
-        guard handle != nil else { return .busy }
+        // A refusal nothing explains counts as a failed try, so that it ends.
+        func answered(_ taken: Bool, failed: Bool = false) -> HostTurnOutcome {
+            let mustWait =
+                openSession(session.id) != nil
+                || ChatMessageQueue.blocker(of: session.id, model: ticket.owner?.model) != nil
+            return answer(taken, failed: failed || !mustWait, from: session.id)
+        }
+        guard handle != nil else { return answered(false) }
         let taken = await ticket.wasTaken()
-        guard !ticket.isWithdrawn, ticket.rejection == nil else { return .busy }
-        return answer(taken, failed: ticket.failed, from: session.id)
+        guard !ticket.isWithdrawn, ticket.rejection == nil, ticket.alreadySentIn == nil else { return .busy }
+        return answered(taken, failed: ticket.failed)
     }
 
     /// Shows a turn the chat's harness started itself as a reply in the
@@ -306,7 +313,7 @@ enum HostTurnDelivery {
         openResting.remove(sessionId)
     }
 
-    private static func isResting(_ sessionId: UUID) -> Bool {
+    static func isResting(_ sessionId: UUID) -> Bool {
         guard let until = resting[sessionId] else { return false }
         if until > Date() { return true }
         resting[sessionId] = nil

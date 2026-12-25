@@ -26,6 +26,8 @@ final class ChatEventConnection: ChatEventReceiver, @unchecked Sendable {
         var close: () -> Void
         /// Asks the hub to start this stream over.
         var resync: () -> Void
+        /// Whether the caller's key is still good.
+        var isAllowed: () -> Bool = { true }
     }
 
     private let loop: any EventLoop
@@ -61,7 +63,9 @@ final class ChatEventConnection: ChatEventReceiver, @unchecked Sendable {
     // MARK: - On the loop
 
     func receive(_ frames: [String], fresh: Bool) {
-        guard transport != nil, !isEnding, fresh || !lostEvents else { return }
+        guard let transport, !isEnding, fresh || !lostEvents else { return }
+        // The key was revoked: not a word more.
+        guard transport.isAllowed() else { return drop() }
         lostEvents = false
         let bytes = frames.reduce(0) { $0 + $1.utf8.count }
         if !fresh, pendingBytes + bytes > Self.maxPending {

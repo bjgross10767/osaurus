@@ -92,12 +92,19 @@ enum ChatsAPI {
 
     // MARK: - Routing
 
+    /// The parts of a chat `ChatMessagesAPI` serves.
+    private static let liveRoutes: Set<String> = ["messages", "events", "stop"]
+
     /// The route for a normalized path under `/chats/` (no `/v1` or `/api`
     /// prefix, no query). A known shape with the wrong method is `405`; an
     /// unknown shape `404`; a malformed id `400`.
     static func route(method: HTTPMethod, path: String) -> Result<Route, Reply> {
         let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard parts.count >= 2, parts[0] == "chats" else { return .failure(.notFound("Unknown chats route.")) }
+        // Not told apart from a path that never existed.
+        if parts.count > 2, liveRoutes.contains(parts[2]), !ChatMessagesAPI.isAvailable {
+            return .failure(.notFound("Unknown chats route."))
+        }
         let allowed: HTTPMethod
         switch parts.count {
         case 2:
@@ -121,7 +128,7 @@ enum ChatsAPI {
             return .failure(.notFound("Unknown chats route."))
         }
         guard method == allowed else { return .failure(methodNotAllowed(path)) }
-        let isLive = parts.count > 2 && ["messages", "events", "stop"].contains(parts[2])
+        let isLive = parts.count > 2 && liveRoutes.contains(parts[2])
         guard let chatId = UUID(uuidString: parts[1]) else {
             if isLive { return .failure(ChatMessagesAPI.Refusal.invalid("The chat id must be a UUID.").reply) }
             return .failure(.badRequest("The chat id must be a UUID."))
@@ -205,7 +212,7 @@ enum ChatsAPI {
         session: ChatSessionData,
         page: Page,
         agents: ChatMetadataListing.Agents,
-        replies: ChatReplies.Listing = .init(),
+        replies: ChatReplies.Listing? = nil,
         secrets: [String: String] = [:],
         byteBudget: Int = maxResponseBytes
     ) -> Result<[String: Any], Reply> {
@@ -425,7 +432,7 @@ enum ChatsAPI {
                 session: session,
                 page: page,
                 agents: .current(),
-                replies: .current(),
+                replies: ChatReplies.Listing.shown(),
                 secrets: secrets
             )
             {
@@ -516,7 +523,7 @@ enum ChatsAPI {
 
     @MainActor
     private static func row(for session: ChatSessionData) -> [String: Any] {
-        ChatMetadataListing.row(for: session, agents: .current(), replies: .current())
+        ChatMetadataListing.row(for: session, agents: .current(), replies: ChatReplies.Listing.shown())
     }
 
     /// The chat's metadata (no turns), when it is one `GET /chats` lists:

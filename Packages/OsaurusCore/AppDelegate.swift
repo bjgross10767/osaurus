@@ -1720,6 +1720,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             // ── Phase 0: freeze everything that can dispatch new work ──
             // All cheap + synchronous (cancel timers / tasks, stop FSEvents,
             // tear down audio taps), so no per-step deadline is needed.
+            ChatMessageQueue.shared.quit()
             ChatWindowManager.shared.stopAllSessions()
             BackgroundTaskManager.shared.cancelAllTasks()
             RemoteProviderManager.shared.disconnectAll()

@@ -16,8 +16,26 @@
 import CryptoKit
 import Foundation
 import NIOHTTP1
+import os
 
 enum ChatMessagesAPI {
+    /// The one switch of the phone's message queue. While it is false the
+    /// routes above and `/events` answer as unknown ones do, `features`
+    /// doesn't list `chat_messages`, chat rows say nothing of replies, and no
+    /// saved message is read or sent.
+    static let phoneMessageQueueIsReleased = false
+
+    static var isAvailable: Bool {
+        #if DEBUG
+            if let forced = availabilityForTesting.withLock({ $0 }) { return forced }
+        #endif
+        return phoneMessageQueueIsReleased
+    }
+
+    #if DEBUG
+        static let availabilityForTesting = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+    #endif
+
     static let maxReasoningBytes = 64
     /// The most finished messages `GET` lists.
     static let maxListedFinished = 100
@@ -78,6 +96,16 @@ enum ChatMessagesAPI {
             status: .internalServerError,
             code: "storage_failed",
             message: "The message could not be saved, so it was not queued. Send it again."
+        )
+        static let deleteFailed = Refusal(
+            status: .internalServerError,
+            code: "storage_failed",
+            message: "The change could not be saved, so the message still waits. Try again."
+        )
+        static let unreadable = Refusal(
+            status: .internalServerError,
+            code: "storage_failed",
+            message: "This Mac can't read the chat's saved messages now. Nothing was changed. Try again."
         )
         static let modelNotFound = Refusal(
             status: .badRequest,
@@ -354,8 +382,9 @@ enum ChatMessagesAPI {
         }
     }
 
-    /// The `202`. Interrupts first, and only for a message that still waits:
-    /// a resend must not stop the reply to itself.
+    /// The `202`. Interrupts first, and only for a message that still waits
+    /// and isn't being handed over: a resend must not stop the reply to
+    /// itself.
     @MainActor
     private static func answer(
         _ accepted: ChatMessageRecord,
@@ -368,7 +397,7 @@ enum ChatMessagesAPI {
             queue.currentMessages(in: chat).first { $0.id == accepted.id } ?? accepted
         }
         var interrupted = false
-        if let replyId, record().status == .queued {
+        if let replyId, record().status == .queued, !queue.isBeingTaken(accepted.id, in: chat) {
             interrupted = ChatReplies.stop(in: chat, replyId: replyId).stopped
         }
         let current = record()
@@ -389,6 +418,7 @@ enum ChatMessagesAPI {
     @MainActor
     static func list(_ id: UUID) async -> ChatsAPI.Reply {
         guard await chat(id) != nil else { return Refusal.chatNotFound.reply }
+        guard await ChatMessageQueue.shared.isReadable(id) else { return Refusal.unreadable.reply }
         _ = await ChatMessageQueue.shared.messages(in: id)
         let reply = ChatReplies.current(in: id)
         return .json([
@@ -404,6 +434,8 @@ enum ChatMessagesAPI {
         case .deleted: return .json(["deleted": true])
         case .started: return Refusal.started.reply
         case .unknown: return Refusal.messageNotFound.reply
+        case .unreadable: return Refusal.unreadable.reply
+        case .failed: return Refusal.deleteFailed.reply
         }
     }
 
@@ -431,20 +463,23 @@ enum ChatMessagesAPI {
     // MARK: - Records
 
     /// The messages a client sees: all that wait or run and the newest
-    /// finished, in order. Deleted ones are gone for it.
+    /// finished, in order, and all that never reached the chat. Deleted ones are gone for it.
     @MainActor
     static func listed(in chat: UUID) -> [[String: Any]] {
         let records = ChatMessageQueue.shared.currentMessages(in: chat).filter { $0.status != .deleted }
-        var surplus = records.filter(\.status.isFinal).count - maxListedFinished
+        // One that never reached the chat is listed until it is sent or
+        // taken back: its text is nowhere else.
+        func isPast(_ record: ChatMessageRecord) -> Bool { record.status.isFinal && !record.isUndelivered }
+        var surplus = records.filter(isPast).count - maxListedFinished
         return records.filter { record in
-            guard surplus > 0, record.status.isFinal else { return true }
+            guard surplus > 0, isPast(record) else { return true }
             surplus -= 1
             return false
         }
         .map { object(for: $0, in: chat) }
     }
 
-    /// One message. The text only while it waits: afterwards it is in the chat.
+    /// One message. The text only while the chat doesn't have it.
     @MainActor
     static func object(for record: ChatMessageRecord, in chat: UUID) -> [String: Any] {
         let ids = ["client_message_id": record.clientId.uuidString, "message_id": record.id.uuidString]
@@ -460,7 +495,7 @@ enum ChatMessagesAPI {
             "detail": orNull(record.detail),
             "queue_position": orNull(place?.position),
             "queue_reason": orNull(place?.reason.rawValue),
-            "text": orNull(waits ? record.text : nil),
+            "text": orNull(waits || record.isUndelivered ? record.text : nil),
             "attachments": record.attachmentCount,
             "created_at": ChatMetadataListing.formatDate(record.createdAt),
             "started_at": orNull(record.startedAt.map(ChatMetadataListing.formatDate)),

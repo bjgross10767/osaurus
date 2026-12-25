@@ -40,6 +40,9 @@ struct QueuedSend: Equatable {
     /// Called off by a privacy review or a hook: it waits for the person to
     /// send it, and nothing waits for it.
     var isHeld = false
+    /// It only goes because something else came for the chat: nobody is known
+    /// to be at this Mac for it.
+    var isUnattended = false
     var id = UUID()
 }
 
@@ -699,9 +702,12 @@ final class ChatSession: ObservableObject {
     /// the messages it is made of when there are several.
     private var phoneTurnId: UUID?
     private var phoneTurnMessageIds: [UUID]?
-    /// The run answers a message the owner sent from the phone: nobody is
-    /// known to be at this Mac for it.
-    var answersPhoneTurn: Bool { phoneTurnId != nil && hostTurnForCurrentRun == phoneTurnId }
+    /// Nobody is known to be at this Mac for the run: it answers a message
+    /// the owner sent from the phone, or one left waiting here that only
+    /// went out because something else arrived, or it carries on such a run.
+    private(set) var isUnattendedRun = false
+    /// `send` is called for one of those.
+    private var isSendingUnattended = false
     /// A host turn a prompt hook refused.
     private var hookBlockedHostTurn: UUID?
     /// The id the next reply gets, when whoever starts it has named it.
@@ -710,14 +716,28 @@ final class ChatSession: ObservableObject {
     /// Names the reply under way, from Send until its run ends; nil when
     /// none is. No two replies share one, regenerated ones included.
     var replyId: UUID? { hasRunUnderWay || isStreaming ? currentReplyId : nil }
-    /// The user turn the reply under way answers.
+    /// The user turn the reply under way answers; nil for one the harness
+    /// started itself.
     var replyTurnId: UUID? {
-        hostTurnForCurrentRun ?? turns.last { $0.role == .user }?.id
+        replyIsHarnessOwn ? nil : hostTurnForCurrentRun ?? turns.last { $0.role == .user }?.id
+    }
+    private var replyIsHarnessOwn = false
+    /// The last turn there was when the reply under way began.
+    private var turnBeforeReply: UUID?
+    /// What the reply under way has added to the chat.
+    var replyTurns: ArraySlice<ChatTurn> {
+        guard let turnBeforeReply else { return turns[...] }
+        guard let index = turns.lastIndex(where: { $0.id == turnBeforeReply }) else { return [] }
+        return turns[(index + 1)...]
     }
 
-    private func beginReply() {
+    /// `carriesOn`: a run the host starts to go on with the last one.
+    private func beginReply(carriesOn: Bool, harnessOwn: Bool = false) {
         currentReplyId = nextReplyId ?? UUID()
         nextReplyId = nil
+        replyIsHarnessOwn = harnessOwn
+        turnBeforeReply = turns.last?.id
+        if !carriesOn { isUnattendedRun = isSendingUnattended }
         if let sessionId { ChatEventWatcher.shared.replyBegan(in: sessionId) }
     }
     var isHostTurnRun: Bool { hostTurnForCurrentRun != nil }
@@ -3491,6 +3511,8 @@ final class ChatSession: ObservableObject {
         queuedSendUnderWay = pending
         let turnCount = turns.count
         if let skillId = pending.oneOffSkillId { pendingOneOffSkillId = skillId }
+        isSendingUnattended = pending.isUnattended
+        defer { isSendingUnattended = false }
         ChatExecutionContext.$inferenceSourceOverride.withValue(pending.inferenceSourceOverride) {
             send(
                 pending.text,
@@ -3602,6 +3624,7 @@ final class ChatSession: ObservableObject {
         if isStreaming || activeRunId != nil || preSendHandshakeTask != nil {
             stop()
         }
+        if let index = queuedSends.firstIndex(where: { $0.id == id }) { queuedSends[index].isUnattended = false }
         dispatchQueued(id)
     }
 
@@ -5632,10 +5655,10 @@ final class ChatSession: ObservableObject {
         unsavedQueuedSend = nil
         queuedSendUnderWay = nil
         if hadLiveRun { lastRunEndedAt = Date() }
-        // The reply's last words, before the cleanup below merges its turns.
-        if hadLiveRun, let sessionId { ChatEventWatcher.shared.sample(sessionId) }
         // Before anyone hears that the run ended.
         returnUntakenHostTurn()
+        // The reply's last words, before the cleanup below merges its turns.
+        if hadLiveRun, let sessionId { ChatEventWatcher.shared.sample(sessionId) }
         currentTask = nil
         if waitingForFolder { waitingForFolder = false }
         isStreaming = false
@@ -5715,12 +5738,17 @@ final class ChatSession: ObservableObject {
             kind: lastStreamFailureKind,
             userDeclinedTool: lastStreamEndedOnUserDecline
         )
-        let end = ChatReplyEnd(
+        var end = ChatReplyEnd(
             outcome: stopRequested ? .stopped : failure == nil ? .done : .failed,
             detail: failure?.reason
         )
         if let turnId = hostTurnForCurrentRun {
-            ChatMessageQueue.shared.replyEnded(turnId: turnId, in: sessionId, end)
+            if turnId == returnedHostTurn || turnId == untakenHostTurn {
+                end.wasNotTaken = true
+                ChatMessageQueue.shared.notTaken(turnId: turnId, in: sessionId, detail: end.detail)
+            } else {
+                ChatMessageQueue.shared.replyEnded(turnId: turnId, in: sessionId, end)
+            }
         }
         if let id { ChatEventWatcher.shared.replyEnded(id, answering: replyTurnId, in: sessionId, end) }
     }
@@ -8050,7 +8078,7 @@ final class ChatSession: ObservableObject {
         // prefill progress) while the send waits on the warm-up, so the wait
         // isn't a silent gap between the user's message and the run starting.
         awaitingPreSendHandshake = true
-        beginReply()
+        beginReply(carriesOn: resolvedTaskIntent == .hostContinuation && hostTurnId == nil)
         rebuildVisibleBlocks()
 
         let handshakeEpoch = preSendHandshakeEpoch
@@ -8137,7 +8165,7 @@ final class ChatSession: ObservableObject {
         if queuedSends.contains(where: { !$0.isHeld }) {
             // The person's message goes first; the host turn follows its run.
             if now.timeIntervalSince(lastRunEndedAt ?? .distantPast) >= Self.parkedQueuedSendGrace {
-                sendNowInterrupting()
+                sendParkedMessage()
             }
             return .refused
         }
@@ -8163,6 +8191,14 @@ final class ChatSession: ObservableObject {
         return answer
     }
 
+    /// Sends what the person left waiting in the composer because another
+    /// message came for the chat. They may be long gone, for the messages
+    /// that follow it too.
+    private func sendParkedMessage() {
+        for index in queuedSends.indices { queuedSends[index].isUnattended = true }
+        dispatchQueued()
+    }
+
     /// The owner's message from the phone. It goes wherever the Mac's own
     /// Send would: also as the answer to a question the model asked. A
     /// message waiting in the composer's slot was typed first and is sent
@@ -8181,9 +8217,13 @@ final class ChatSession: ObservableObject {
             return .refused
         }
         if queuedSends.contains(where: { !$0.isHeld }) {
-            sendNowInterrupting()
+            sendParkedMessage()
             return .refused
         }
+        // What came of an earlier try, which has the same id.
+        returnedHostTurn = nil
+        failedHostTurn = nil
+        hookBlockedHostTurn = nil
         if let refusal = DispatchSessionContinuation.sendRefusal(
             prompt: owner.attachments.isEmpty ? text : "",
             session: self
@@ -8202,6 +8242,8 @@ final class ChatSession: ObservableObject {
         phoneTurnId = turnId
         phoneTurnMessageIds = owner.messageIds.count > 1 ? owner.messageIds : nil
         let external = owner.external || ChatExecutionContext.isExternalSurface
+        isSendingUnattended = true
+        defer { isSendingUnattended = false }
         ChatExecutionContext.$isExternalSurface.withValue(external) {
             send(
                 text,
@@ -8211,7 +8253,7 @@ final class ChatSession: ObservableObject {
             )
         }
         guard turns.contains(where: { $0.id == turnId }) else { return .refused }
-        return preSendHandshakeTask == nil ? .taken : .settling
+        return preSendHandshakeTask == nil && untakenHostTurn == nil ? .taken : .settling
     }
 
     /// `hostTurnSettled`, noting on the ticket when a hook refused the turn.
@@ -8247,11 +8289,18 @@ final class ChatSession: ObservableObject {
 
     /// The run ended and the harness never took its host turn. The turn goes
     /// back to its sender, which still holds the text and offers it again.
-    /// Output of the harness's own turn before it stays.
+    /// Output of the harness's own turn before it stays. A message from the
+    /// phone that the owner stopped is not sent again: it stays in the chat
+    /// with the stopped reply, taken or not.
     private func returnUntakenHostTurn() {
         guard let turnId = untakenHostTurn, stoppedHostTurn == nil else { return }
         let hadOutput = harnessReplyHasOutput
-        guard stopRequested, let session = hostTurnSession else {
+        if turnId == phoneTurnId, stopRequested, !ChatMessageQueue.shared.isQuitting {
+            endHostTurnWait()
+            isDirty = true
+            return
+        }
+        guard stopRequested, turnId != phoneTurnId, let session = hostTurnSession else {
             if !stopRequested { failedHostTurn = turnId }
             removeUntakenHostTurn(turnId, hadOutput: hadOutput)
             appendedUserTurnForCurrentRun = false
@@ -8400,8 +8449,9 @@ final class ChatSession: ObservableObject {
         transientSessionIdForCurrentRun = nil
         appendedUserTurnForCurrentRun = false
         hostTurnForCurrentRun = hostTurnId
-        // Host text only: a person's message stays and shows the failure.
-        if let hostTurnId, taskIntent == .hostContinuation, harnessSelection != nil { untakenHostTurn = hostTurnId }
+        // Text whose sender keeps it until then (the host, the phone): a
+        // message typed here stays and shows the failure.
+        if let hostTurnId, harnessSelection != nil { untakenHostTurn = hostTurnId }
         hostTurnSession = nil
         steersUnderWay = []
         harnessReplyHasOutput = false
@@ -8488,7 +8538,12 @@ final class ChatSession: ObservableObject {
         let hostAuthoredTurn = hasContent && taskIntent == .hostContinuation
 
         let runId = UUID()
-        if !awaitedPreSendHandshake { beginReply() }
+        if !awaitedPreSendHandshake {
+            beginReply(
+                carriesOn: taskIntent == .hostContinuation && hostTurnId == nil && ownTurn == nil,
+                harnessOwn: ownTurn != nil
+            )
+        }
         beginRun(
             runId,
             context: RunContext(

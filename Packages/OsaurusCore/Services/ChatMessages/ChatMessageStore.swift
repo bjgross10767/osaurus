@@ -4,7 +4,8 @@
 //
 //  The phone's messages on disk: one JSON file per chat in
 //  `chat-history/messages/`, and one more per message with attachments until
-//  its turn is saved. The folder is 0700 and the files 0600; they are
+//  its turn is saved. The folder is 0700 and the files 0600. Each is sealed
+//  (`ChatMessageSeal`), so only what this app wrote is ever used, and
 //  encrypted when at-rest encryption is on. A save returns once the bytes
 //  are on the disk itself, since the phone forgets a message it was told is
 //  accepted.
@@ -84,50 +85,102 @@ final class ChatMessageStore: Sendable {
         for waiter in job.waiters { waiter.resume(with: result) }
     }
 
-    /// Everything saved, by chat. Attachment files no waiting message owns
-    /// (left by a crash between two writes) are removed.
-    func load() async -> [UUID: [ChatMessageRecord]] {
+    struct Saved: Sendable {
+        var chats: [UUID: [ChatMessageRecord]] = [:]
+        /// Chats whose file is there and can't be read or checked now.
+        var unavailable: Set<UUID> = []
+    }
+
+    /// Everything saved, or only what `chats` have. Reading everything also
+    /// removes attachment files no waiting message owns (left by a crash
+    /// between two writes).
+    func load(only chats: Set<UUID>? = nil) async -> Saved {
         let folder = Self.folder
         return await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: Self.read(folder)) }
+            queue.async { continuation.resume(returning: Self.read(folder, only: chats)) }
         }
     }
 
-    private static func read(_ folder: URL) -> [UUID: [ChatMessageRecord]] {
+    private static func read(_ folder: URL, only wanted: Set<UUID>?) -> Saved {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        var chats: [UUID: [ChatMessageRecord]] = [:]
-        var unreadable = false
+        var saved = Saved()
+        var setAsideAny = false
         for name in Set(names.map { $0.hasSuffix(".osec") ? String($0.dropLast(5)) : $0 }) where name.hasSuffix(".json")
         {
-            guard let chat = UUID(uuidString: String(name.dropLast(5))) else { continue }
+            guard let chat = UUID(uuidString: String(name.dropLast(5))), wanted?.contains(chat) != false else {
+                continue
+            }
             let url = folder.appendingPathComponent(name)
             do {
-                chats[chat] = try JSONDecoder().decode(
-                    [ChatMessageRecord].self,
-                    from: EncryptedFileStore.readPolicyAware(plaintextURL: url)
-                )
+                saved.chats[chat] = try JSONDecoder().decode([ChatMessageRecord].self, from: contents(of: url))
+            } catch where isTemporary(error) {
+                log.error("saved messages of \(chat, privacy: .public) can't be read now")
+                saved.unavailable.insert(chat)
             } catch {
-                log.error("saved messages of \(chat, privacy: .public) are unreadable; set aside")
+                log.error("saved messages of \(chat, privacy: .public) are not this app's or damaged; set aside")
                 setAside(url)
-                unreadable = true
+                setAsideAny = true
             }
         }
-        guard !unreadable else { return chats }
-        let owned = Set(chats.values.joined().filter { $0.fileBytes > 0 }.map(\.id))
+        guard wanted == nil, !setAsideAny, saved.unavailable.isEmpty else { return saved }
+        let owned = Set(saved.chats.values.joined().filter { $0.fileBytes > 0 }.map(\.id))
         for name in names where name.contains(".files") || name.hasSuffix(".tmp") {
             let id = name.split(separator: ".").first.flatMap { UUID(uuidString: String($0)) }
             if name.hasSuffix(".tmp") || !(id.map(owned.contains) ?? false) {
                 try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
             }
         }
-        return chats
+        return saved
     }
 
-    /// Moves a file that can't be read out of the way of the next save.
+    private enum Unreadable: Error {
+        /// Unencrypted although encryption is on: used once the storage
+        /// conversion of the launch has encrypted it.
+        case notEncryptedYet
+    }
+
+    /// Whether the file may be fine and only its keys are missing now.
+    private static func isTemporary(_ error: any Error) -> Bool {
+        switch error {
+        case ChatMessageSeal.Failure.keyUnavailable, is StorageKeyError, is Unreadable: return true
+        default: return false
+        }
+    }
+
+    /// What this app wrote to `url`. In encrypted mode only an encrypted file
+    /// counts; a plaintext one next to it is set aside.
+    private static func contents(of url: URL) throws -> Data {
+        let manager = FileManager.default
+        let encrypted = EncryptedFileStore.encryptedURL(for: url)
+        let hasEncrypted = manager.fileExists(atPath: encrypted.path)
+        if hasEncrypted { StorageMutationGate.blockingAwaitNotMutating() }
+        let isEncryptionOn = StorageEncryptionPolicy.shared.isEncryptionEnabled
+        if isEncryptionOn, hasEncrypted, manager.fileExists(atPath: url.path) { setAsideFile(url) }
+        let sealed = try EncryptedFileStore.readPolicyAware(plaintextURL: url)
+        let content = try ChatMessageSeal.open(sealed, for: url.lastPathComponent)
+        guard !isEncryptionOn || hasEncrypted else { throw Unreadable.notEncryptedYet }
+        // The storage conversion writes files with the usual permissions.
+        if let file = EncryptedFileStore.existingTwin(forPlaintextURL: url) {
+            try? manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
+        return content
+    }
+
+    /// Moves a file that can't be used out of the way of the next save.
     private static func setAside(_ url: URL) {
-        guard let file = EncryptedFileStore.existingTwin(forPlaintextURL: url) else { return }
-        let name = "unreadable-\(HostContinuationInbox.nowMs())-\(file.lastPathComponent)"
-        try? FileManager.default.moveItem(at: file, to: file.deletingLastPathComponent().appendingPathComponent(name))
+        if let file = EncryptedFileStore.existingTwin(forPlaintextURL: url) { setAsideFile(file) }
+    }
+
+    private static func setAsideFile(_ file: URL) {
+        let folder = file.deletingLastPathComponent().appendingPathComponent("set-aside", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: folder,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        // Not named as an encrypted file: it is none the storage key covers.
+        let name = "\(HostContinuationInbox.nowMs())-\(file.lastPathComponent).aside"
+        try? FileManager.default.moveItem(at: file, to: folder.appendingPathComponent(name))
     }
 
     // MARK: - Attachments
@@ -141,13 +194,25 @@ final class ChatMessageStore: Sendable {
         }
     }
 
-    /// Nil when the file is gone or can't be read.
-    func loadAttachments(message: UUID) async -> [Attachment]? {
+    enum StoredAttachments: Sendable {
+        case found([Attachment])
+        /// The keys are missing now; the file may be fine.
+        case unavailable
+        /// Gone, damaged or not written by this app.
+        case unreadable
+    }
+
+    func loadAttachments(message: UUID) async -> StoredAttachments {
         let url = Self.attachmentsFile(message)
         return await withCheckedContinuation { continuation in
             queue.async {
-                let data = try? EncryptedFileStore.readPolicyAware(plaintextURL: url)
-                continuation.resume(returning: data.flatMap { try? JSONDecoder().decode([Attachment].self, from: $0) })
+                let result: StoredAttachments
+                do {
+                    result = .found(try JSONDecoder().decode([Attachment].self, from: Self.contents(of: url)))
+                } catch {
+                    result = Self.isTemporary(error) ? .unavailable : .unreadable
+                }
+                continuation.resume(returning: result)
             }
         }
     }
@@ -172,6 +237,7 @@ final class ChatMessageStore: Sendable {
         #if DEBUG
             if failsForTesting.withLock({ $0 }) { throw CocoaError(.fileWriteOutOfSpace) }
         #endif
+        let data = try ChatMessageSeal.seal(data, for: url.lastPathComponent)
         let manager = FileManager.default
         let folder = url.deletingLastPathComponent()
         if !manager.fileExists(atPath: folder.path) {
@@ -182,8 +248,10 @@ final class ChatMessageStore: Sendable {
             )
         }
         let encrypts = StorageEncryptionPolicy.shared.isEncryptionEnabled
+        // Not with a key that is being replaced.
+        if encrypts { StorageMutationGate.blockingAwaitNotMutating() }
         let target = encrypts ? EncryptedFileStore.encryptedURL(for: url) : url
-        let draft = folder.appendingPathComponent("\(UUID().uuidString).tmp")
+        let draft = folder.appendingPathComponent(".\(UUID().uuidString).tmp")
         defer { try? manager.removeItem(at: draft) }
         guard manager.createFile(atPath: draft.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
             throw CocoaError(.fileWriteUnknown)

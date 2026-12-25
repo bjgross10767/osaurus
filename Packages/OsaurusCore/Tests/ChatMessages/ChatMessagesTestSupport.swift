@@ -88,6 +88,8 @@ final class PhoneChat {
     /// Runs `body` with empty storage and queues.
     static func run(_ body: @MainActor @Sendable @escaping () async throws -> Void) async throws {
         try await ChatHistoryTestStorage.run {
+            ChatMessagesAPI.availabilityForTesting.withLock { $0 = true }
+            defer { ChatMessagesAPI.availabilityForTesting.withLock { $0 = nil } }
             await ChatMessageQueue.shared._reloadForTesting(empty: true)
             ChatRelayService.shared._reloadForTesting(empty: true)
             let result: Result<Void, any Error>
@@ -150,11 +152,11 @@ final class PhoneChat {
         try await waitUntil { !self.session.isStreaming && !self.session.hasRunUnderWay }
     }
 
-    /// Every message is over and the disk says so.
+    /// Every message is over, and in the stored chat unless it never got there.
     func settled() async throws {
         try await waitUntil {
             let records = ChatMessageQueue.shared.currentMessages(in: self.id)
-            return records.allSatisfy { $0.status.isFinal && $0.text == nil }
+            return records.allSatisfy { !$0.isOpen }
         }
     }
 

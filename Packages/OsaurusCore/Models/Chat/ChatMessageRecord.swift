@@ -34,6 +34,12 @@ struct ChatMessageRecord: Codable, Equatable, Sendable {
         case localCommand = "local_command"
         case hostedElsewhere = "session_hosted_elsewhere"
         case notSupportedForCoder = "not_supported_for_coder"
+        case attachmentUnreadable = "attachment_unreadable"
+        /// Claude Code failed to take it several times in a row.
+        case notDelivered = "not_delivered"
+        /// Of a reply only (`turn_finished`): Claude Code ended it without
+        /// having taken the message, which waits again.
+        case notTaken = "not_taken"
     }
 
     let clientId: UUID
@@ -50,9 +56,11 @@ struct ChatMessageRecord: Codable, Equatable, Sendable {
     var turnId: UUID?
     var status: Status = .queued
     var reason: Reason?
-    /// A short line about the failure.
+    /// A short line about the failure; on a queued message, about the last
+    /// try that Claude Code didn't take.
     var detail: String?
-    /// Kept until the turn is in the stored transcript, then dropped.
+    /// Kept until the turn is in the stored transcript, then dropped: while
+    /// this is nil, the chat has the text.
     var text: String?
     var model: String?
     var reasoning: String?
@@ -67,12 +75,20 @@ struct ChatMessageRecord: Codable, Equatable, Sendable {
     var external = false
     /// The turn was seen in the stored transcript.
     var confirmed = false
+    /// Tries the chat began and lost. The owner's resend starts over.
+    var attempts: Int?
     /// The reply has been under way long enough to have used tools: never
     /// sent again, even when its turn is not in the transcript.
     var mayHaveActed = false
     var createdAt: Date
     var startedAt: Date?
     var finishedAt: Date?
+
+    /// It failed and the chat doesn't have it. The text and files stay until
+    /// the owner sends it again or takes it back; it never goes by itself.
+    var isUndelivered: Bool { status == .failed && turnId == nil && text != nil }
+    /// It waits, runs, or isn't known to be in the stored transcript yet.
+    var isOpen: Bool { !status.isFinal || (text != nil && !isUndelivered) }
 
     /// A name-based UUID (RFC 9562, version 8) of the chat and client ids.
     static func messageId(chatId: UUID, clientId: UUID) -> UUID {
@@ -100,9 +116,12 @@ struct ChatReplyEnd: Equatable, Sendable {
     enum Outcome: String, Sendable { case done, failed, stopped }
     var outcome: Outcome
     var detail: String?
+    /// The harness never took the message.
+    var wasNotTaken = false
 
     var status: ChatMessageRecord.Status { outcome == .done ? .done : .failed }
     var reason: ChatMessageRecord.Reason? {
+        if wasNotTaken { return .notTaken }
         switch outcome {
         case .done: return nil
         case .failed: return .replyFailed

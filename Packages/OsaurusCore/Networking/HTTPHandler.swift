@@ -5356,12 +5356,14 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// `run_attachments`, `dispatch_attachments`: those routes take
     /// `osaurus_attachments` from the owner (`RequestAttachments`).
     /// `chat_messages`: `/chats/{id}/messages`, `/events` and `/stop`, and `replying` on chat rows
-    /// (`ChatMessagesAPI`).
-    static let connectFeatures = [
-        "session_create", "host_history", "conversation_events", "caller_v2", "context_usage", "voice_call_context",
-        HostedWorkflowHost.feature, "dispatch_continue", "run_attachments", "dispatch_attachments",
-        "chat_messages",
-    ]
+    /// (`ChatMessagesAPI`), once those are released.
+    static var connectFeatures: [String] {
+        [
+            "session_create", "host_history", "conversation_events", "caller_v2", "context_usage",
+            "voice_call_context", HostedWorkflowHost.feature, "dispatch_continue", "run_attachments",
+            "dispatch_attachments",
+        ] + (ChatMessagesAPI.isAvailable ? ["chat_messages"] : [])
+    }
 
     /// The Action Bar a client shows for `agent`: its own, else for the
     /// Orchestrator the configure-oriented defaults its Mac chat shows (a
@@ -6756,19 +6758,20 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             return
         }
         // The CLI and app tokens get titles only: message search would let
-        // them probe what the chats say, one guess at a time.
-        let searchesMessages = callerMayReadChatContent(context)
+        // them probe what the chats say, one guess at a time, and `replying`
+        // would let them follow what the chats do.
+        let readsContent = callerMayReadChatContent(context)
         let loop = context.eventLoop
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: context.channel, loop: loop)
         runRequestTask(priority: .userInitiated) {
             let sessions = await ChatSessionStore.loadAllAsync()
             var contentMatches: Set<UUID> = []
-            if searchesMessages, let search = query.search {
+            if readsContent, let search = query.search {
                 contentMatches = await ChatSessionStore.sessionIds(withContentContaining: search)
             }
             let (agents, replies) = await MainActor.run {
-                (ChatMetadataListing.Agents.current(), ChatReplies.Listing.current())
+                (ChatMetadataListing.Agents.current(), readsContent ? ChatReplies.Listing.shown() : nil)
             }
             let object = ChatMetadataListing.responseObject(
                 sessions: sessions,
@@ -6798,9 +6801,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
 
     /// GET, PATCH, DELETE /chats/{id}, GET /chats/{id}/context, POST
     /// /chats/{id}/truncate, GET /chats/{id}/turns/{turn}/images/{n} and the
-    /// live routes `messages`, `events` and `stop` (`ChatsAPI`). Only the owner's all-agents key, on this Mac or through
-    /// the Secure Channel, never from a browser (`callerMayReadChatContent`):
-    /// the CLI and app tokens, which list chats, get 403 `owner_key_required`.
+    /// live routes `messages`, `events` and `stop` (`ChatsAPI`). Only the
+    /// owner's all-agents key, on this Mac or through the Secure Channel,
+    /// never from a browser (`callerMayReadChatContent`): the CLI and app
+    /// tokens, which list chats, get 403 `owner_key_required`.
     private func handleChatEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
@@ -6871,6 +6875,22 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         }
     }
 
+    /// Whether the request's all-agents key still opens this Mac: looked up
+    /// again when any key changed, for a stream that outlives its request.
+    private func ownerKeyCheck(head: HTTPRequestHead, since epoch: UInt64) -> () -> Bool {
+        let provider = apiKeyValidatorProvider
+        let key = (head.headers.first(name: "Authorization") ?? "").dropFirst("Bearer ".count)
+        var checkedAt = epoch
+        return {
+            let epoch = APIKeyValidatorEpoch.shared.current()
+            guard epoch != checkedAt else { return true }
+            checkedAt = epoch
+            let validator = provider()
+            guard case .valid(_, let audience, _) = validator.validate(rawKey: String(key)) else { return false }
+            return validator.isMasterScoped(audience: audience)
+        }
+    }
+
     /// GET /chats/{id}/events (`ChatEventHub`), once `handleChatEndpoint` let
     /// the caller through.
     private func streamChatEvents(
@@ -6887,6 +6907,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let channel = context.channel
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: channel, loop: loop)
+        let keyEpoch = APIKeyValidatorEpoch.shared.current()
         let lastEventId = head.headers.first(name: "Last-Event-ID") ?? Self.queryItems(from: head.uri)["last_event_id"]
         runRequestTask(priority: .userInitiated) {
             let session = await ChatMessagesAPI.chat(chat)
@@ -6919,7 +6940,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                             ctx.value.writeAndFlush(NIOAny(part)).whenComplete { _ in ctx.value.close(promise: nil) }
                         },
                         close: { ctx.value.close(promise: nil) },
-                        resync: { hub.resync(chat, token: token) }
+                        resync: { hub.resync(chat, token: token) },
+                        isAllowed: self.ownerKeyCheck(head: head, since: keyEpoch)
                     )
                 )
                 channel.closeFuture.whenComplete { _ in

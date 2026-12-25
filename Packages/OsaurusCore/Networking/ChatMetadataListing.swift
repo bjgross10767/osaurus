@@ -94,7 +94,7 @@ enum ChatMetadataListing {
         query: Query,
         contentMatches: Set<UUID> = [],
         agents: Agents,
-        replies: ChatReplies.Listing = .init()
+        replies: ChatReplies.Listing? = nil
     ) -> [String: Any] {
         let matching =
             sessions
@@ -119,11 +119,12 @@ enum ChatMetadataListing {
     /// metadata the chat window already shows. `model` is the chat's selected
     /// model; `coder_model` and `effort` are what a Claude Code harness agent
     /// launches with now (null for other agents, and `effort` when unset).
-    /// `replying` and `reply_id` say whether a reply is being written now.
+    /// `replying` and `reply_id` say whether a reply is being written now;
+    /// left out without `replies` (a caller who may not read chat content).
     static func row(
         for session: ChatSessionData,
         agents: Agents,
-        replies: ChatReplies.Listing = .init()
+        replies: ChatReplies.Listing? = nil
     ) -> [String: Any] {
         let agentId = session.agentId ?? Agent.defaultId
         let model = session.selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -143,7 +144,7 @@ enum ChatMetadataListing {
             "source": session.source.rawValue,
             "project_id": session.projectId.map { $0.uuidString as Any } ?? NSNull(),
         ]
-        return row.merging(replies.fields(for: session.id)) { row, _ in row }
+        return row.merging(replies?.fields(for: session.id) ?? [:]) { row, _ in row }
     }
 
     static func formatDate(_ date: Date) -> String {

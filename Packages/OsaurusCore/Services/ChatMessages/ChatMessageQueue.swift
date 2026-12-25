@@ -8,8 +8,10 @@
 //  one ordinary user turn (`ChatMessageBatch`), in arrival order, through
 //  `HostTurnDelivery` like a relay message but ahead of those. The turn
 //  carries the ids of its messages, so the stored transcript says which were
-//  sent. A message's text is dropped only once that turn is stored, and one
-//  whose reply may have used tools is never sent again.
+//  sent. A message's text is dropped only once that turn is stored. One the
+//  chat failed to take a few times, or whose reply may have used tools, is
+//  not sent again by itself: it ends as failed and keeps its text until the
+//  owner sends it again or takes it back.
 //
 
 import Foundation
@@ -23,7 +25,7 @@ final class ChatMessageQueue {
 
     // MARK: - Limits
 
-    /// Messages one chat may have waiting.
+    /// Messages one chat may have waiting, with those that never reached it.
     nonisolated static let maxQueued = 50
     /// Bytes of attachments files on disk, all chats together.
     nonisolated static let maxAttachmentBytes = 256 * 1024 * 1024
@@ -37,6 +39,11 @@ final class ChatMessageQueue {
     /// How soon a turn not yet found in the stored transcript is looked for
     /// again.
     static let confirmInterval: TimeInterval = 0.5
+    /// Tries the chat may begin and lose before a message fails: as many as
+    /// a relay message gets, each after a longer rest.
+    nonisolated static let maxAttempts = ChatRelayEngine.maxFailedAttempts
+    /// How often a message's attachments are tried to be read before it fails.
+    static let maxAttachmentTries = 3
     /// How long a reply runs before it counts as one that may have used tools.
     static let actsAfter: TimeInterval = 2
 
@@ -47,6 +54,10 @@ final class ChatMessageQueue {
     private var chats: [UUID: [ChatMessageRecord]] = [:]
     private var loading: Task<Void, Never>?
     private var isLoaded = false
+    /// Chats whose saved messages can't be read now (a locked Keychain).
+    /// Their files are left alone and tried again; nothing is taken in.
+    private var unavailable: Set<UUID> = []
+    private var reloading: Task<Void, Never>?
     /// Chats read from disk whose messages haven't been compared with the
     /// stored transcript yet. Nothing is sent to them before.
     private var unchecked: Set<UUID> = []
@@ -59,6 +70,14 @@ final class ChatMessageQueue {
     private var attachments: [UUID: [Attachment]] = [:]
     /// Chats whose attachments are being read back.
     private var reading: Set<UUID> = []
+    /// Failed tries to read a message's attachments.
+    private var attachmentTries: [UUID: Int] = [:]
+    /// Messages being taken back, until that is on disk.
+    private var deleting: Set<UUID> = []
+    /// Changed messages to announce, while several change together.
+    private var changed: [UUID]?
+    /// The app is quitting: nothing is sent any more.
+    private(set) var isQuitting = false
     /// Turns being looked for in the stored transcript.
     private var confirming: Set<UUID> = []
     private var accepting: [Key: [CheckedContinuation<Void, Never>]] = [:]
@@ -86,20 +105,54 @@ final class ChatMessageQueue {
     func start() {
         guard loading == nil else { return }
         loading = Task { @MainActor in
-            if StorageEncryptionPolicy.shared.isEncryptionEnabled {
-                try? await StorageKeyManager.shared.prewarmCurrentKeyOffCooperativeExecutor()
-            }
-            let saved = await store.load()
-            arrivals.skip(past: saved.values.joined().map(\.sequence).max() ?? 0)
-            for (chat, records) in saved {
-                chats[chat] = records.sorted { $0.sequence < $1.sequence }
-                if records.contains(where: { !$0.status.isFinal || $0.text != nil }) { unchecked.insert(chat) }
-                prune(chat)
-            }
+            take(in: await store.load())
             isLoaded = true
             retry()
         }
     }
+
+    private func take(in saved: ChatMessageStore.Saved) {
+        arrivals.skip(past: saved.chats.values.joined().map(\.sequence).max() ?? 0)
+        for (chat, records) in saved.chats {
+            chats[chat] = records.sorted { $0.sequence < $1.sequence }
+            if records.contains(where: \.isOpen) { unchecked.insert(chat) }
+            prune(chat)
+        }
+        unavailable = saved.unavailable
+    }
+
+    /// Tries again to read what couldn't be read.
+    private func reload() async {
+        guard !unavailable.isEmpty else { return }
+        if reloading == nil {
+            reloading = Task { @MainActor in
+                let asked = unavailable
+                var saved = await store.load(only: asked)
+                // Without a chat deleted meanwhile.
+                saved.chats = saved.chats.filter { unavailable.contains($0.key) }
+                saved.unavailable.formIntersection(unavailable)
+                take(in: saved)
+                reloading = nil
+                for (chat, records) in saved.chats {
+                    ChatEventWatcher.shared.publish(records.filter { !$0.status.isFinal }, in: chat)
+                }
+                if !saved.chats.isEmpty { retry() }
+            }
+        }
+        await reloading?.value
+    }
+
+    /// Whether the chat's saved messages are known, so that they can be shown
+    /// and added to.
+    func isReadable(_ chat: UUID) async -> Bool {
+        await loaded()
+        if unavailable.contains(chat) { await reload() }
+        return !unavailable.contains(chat)
+    }
+
+    /// The app is quitting and stops every reply. What isn't in a chat yet
+    /// stays in line for the next launch.
+    func quit() { isQuitting = true }
 
     private func loaded() async {
         start()
@@ -119,12 +172,16 @@ final class ChatMessageQueue {
             case .unreadable: return scheduleRetry()
             case .missing: return chatDeleted(chat)
             case .found(let session):
-                for record in chats[chat] ?? [] where !record.status.isFinal || record.text != nil {
-                    settle(record.id, in: chat, from: session.turns)
+                together(in: chat) {
+                    for record in chats[chat] ?? [] where record.isOpen {
+                        settle(record.id, in: chat, from: session.turns)
+                    }
                 }
             }
             unchecked.remove(chat)
             save(chat)
+            // After the save, which also flushes the transcript to the disk.
+            dropUnownedFiles(in: chat)
             drain(chat)
         }
     }
@@ -134,18 +191,12 @@ final class ChatMessageQueue {
     private func settle(_ id: UUID, in chat: UUID, from turns: [ChatTurnData]) {
         let turn = turns.first { $0.holds(phoneMessage: id) }
         update(id, in: chat) { record in
-            guard turn != nil || record.status.isFinal || record.confirmed || record.mayHaveActed else {
-                // Its turn never reached the store, so nothing came of it.
-                record.status = .queued
-                record.turnId = nil
-                record.startedAt = nil
-                return
-            }
+            guard let turn else { return self.settleWithoutTurn(&record) }
             Self.dropPayload(&record)
             guard !record.status.isFinal else { return }
-            record.turnId = turn?.id ?? record.turnId
+            record.turnId = turn.id
             record.startedAt = record.startedAt ?? record.createdAt
-            switch turn.flatMap({ Self.replyEnd(of: $0.id, in: turns) }) {
+            switch Self.replyEnd(of: turn.id, in: turns) {
             case .ended(let reply):
                 record.status = reply.status
                 record.reason = reply.reason
@@ -155,7 +206,33 @@ final class ChatMessageQueue {
             }
             record.finishedAt = now()
         }
-        dropUnownedFiles(in: chat)
+    }
+
+    /// `settle` for a message whose turn the transcript doesn't have.
+    private func settleWithoutTurn(_ record: inout ChatMessageRecord) {
+        guard record.text != nil else {
+            // It was there and was removed since.
+            guard !record.status.isFinal else { return }
+            record.status = .failed
+            record.reason = .interrupted
+            record.finishedAt = now()
+            return
+        }
+        guard record.status.isFinal || record.mayHaveActed else {
+            // Nothing came of it: it goes again.
+            record.status = .queued
+            record.turnId = nil
+            record.startedAt = nil
+            return
+        }
+        // Its reply ran and may have used tools, so only the owner can send
+        // it again. The text is nowhere else.
+        if record.status != .failed {
+            record.status = .failed
+            record.reason = .interrupted
+        }
+        record.turnId = nil
+        record.finishedAt = record.finishedAt ?? now()
     }
 
     enum StoredReply: Equatable {
@@ -192,7 +269,8 @@ final class ChatMessageQueue {
     }
 
     enum Admission {
-        /// Nothing with that id: the caller finishes with `accept` or `abandon`.
+        /// Nothing with that id, or only a try that never reached the chat:
+        /// the caller finishes with `accept` or `abandon`.
         case new
         case known(ChatMessageRecord)
         case refused(ChatMessagesAPI.Refusal)
@@ -201,7 +279,7 @@ final class ChatMessageQueue {
     /// Whether the message can be taken. A resend waits for the request it
     /// repeats, so the two never both add it.
     func admit(_ submission: Submission) async -> Admission {
-        await loaded()
+        guard await isReadable(submission.chat) else { return .refused(.unreadable) }
         let key = Key(chat: submission.chat, client: submission.client)
         while accepting[key] != nil {
             await withCheckedContinuation { accepting[key]?.append($0) }
@@ -212,14 +290,21 @@ final class ChatMessageQueue {
         let chat = await ChatMessagesAPI.chat(submission.chat)
         if chat == nil {
             admission = .refused(.chatNotFound)
-        } else if let known = chats[submission.chat]?.first(where: { $0.clientId == submission.client }) {
+        } else if let known = chats[submission.chat]?.first(where: { $0.clientId == submission.client }),
+            known.digest != submission.digest || !known.isUndelivered
+        {
             admission =
                 known.digest != submission.digest
                 ? .refused(.idConflict) : known.status == .deleted ? .refused(.deleted) : .known(known)
         } else if let chat, let refusal = await ChatMessagesAPI.refusal(for: submission, in: chat) {
             admission = .refused(refusal)
         } else {
-            let waiting = chats[submission.chat]?.filter { $0.status == .queued }.count ?? 0
+            // New, or one that failed on the way and is sent again.
+            let waiting =
+                (chats[submission.chat] ?? []).filter {
+                    ($0.status == .queued || $0.isUndelivered) && $0.clientId != submission.client
+                }
+                .count
             let arriving = accepting.keys.filter { $0.chat == submission.chat }.count
             if waiting + arriving > Self.maxQueued { admission = .refused(.queueFull) }
         }
@@ -238,7 +323,8 @@ final class ChatMessageQueue {
     }
 
     /// Saves the message, then offers it to its chat. Returns once it is on
-    /// disk and an open, free chat has taken it.
+    /// disk and an open, free chat has taken it. A failed one with the same
+    /// id is replaced, and comes back when the save fails.
     func accept(
         _ submission: Submission,
         attachments files: [Attachment],
@@ -248,11 +334,12 @@ final class ChatMessageQueue {
         defer { abandon(submission) }
         let id = ChatMessageRecord.messageId(chatId: chat, clientId: submission.client)
         let size = encoded?.count ?? 0
+        let replaced = chats[chat]?.first { $0.id == id }
         // Counted until the record itself holds the size.
         defer { if encoded != nil { acceptingBytes -= size } }
         if let encoded {
             acceptingBytes += size
-            guard attachmentBytes + acceptingBytes <= Self.maxAttachmentBytes else {
+            guard attachmentBytes - (replaced?.fileBytes ?? 0) + acceptingBytes <= Self.maxAttachmentBytes else {
                 return .failure(.attachmentStorageFull)
             }
             do { try await store.saveAttachments(encoded, message: id) } catch { return .failure(.storageFailed) }
@@ -275,31 +362,41 @@ final class ChatMessageQueue {
             attachmentBytes: submission.attachmentBytes,
             fileBytes: size,
             external: submission.external,
-            createdAt: now()
+            createdAt: replaced?.createdAt ?? now()
         )
-        var records = chats[chat] ?? []
-        records.insert(record, at: records.firstIndex { $0.sequence > record.sequence } ?? records.endIndex)
-        chats[chat] = records
+        chats[chat]?.removeAll { $0.id == id }
+        insert(record, in: chat)
         unsaved.insert(id)
         do {
-            try await store.save(records, chat: chat)
+            try await store.save(chats[chat] ?? [], chat: chat)
         } catch {
             unsaved.remove(id)
-            chats[chat]?.removeAll { $0.id == id }
-            store.removeAttachments(message: id)
-            save(chat)
+            // Not when the chat was deleted meanwhile.
+            if chats[chat]?.contains(where: { $0.id == id }) == true {
+                chats[chat]?.removeAll { $0.id == id }
+                if let replaced { insert(replaced, in: chat) } else { store.removeAttachments(message: id) }
+                save(chat)
+            }
             return .failure(.storageFailed)
         }
         unsaved.remove(id)
         guard chats[chat]?.contains(where: { $0.id == id }) == true else { return .failure(.chatNotFound) }
         if !files.isEmpty, attachments.count < 4 { attachments[id] = files }
         arrivals.finish(submission.number, chat: chat)
+        // The owner is here: a chat that rests after a failed try is asked now.
+        HostTurnDelivery.clearRest(chat)
         drain(chat)
-        publish(id, in: chat)
+        publish([id], in: chat)
         scheduleRetry()
         let accepted = chats[chat]?.first { $0.id == id } ?? record
         Self.log.info("accepted \(id, privacy: .public) for \(chat, privacy: .public)")
         return .success(accepted)
+    }
+
+    private func insert(_ record: ChatMessageRecord, in chat: UUID) {
+        var records = chats[chat] ?? []
+        records.insert(record, at: records.firstIndex { $0.sequence > record.sequence } ?? records.endIndex)
+        chats[chat] = records
     }
 
     private var attachmentBytes: Int { chats.values.joined().reduce(0) { $0 + $1.fileBytes } }
@@ -321,14 +418,17 @@ final class ChatMessageQueue {
     /// `messages(in:)` as they are now, for the event stream.
     func currentMessages(in chat: UUID) -> [ChatMessageRecord] { chats[chat] ?? [] }
 
-    enum Removal { case deleted, started, unknown }
+    enum Removal { case deleted, started, unknown, unreadable, failed }
 
     /// Takes a message back unless its turn is in the chat. Repeatable.
     func delete(client: UUID, in chat: UUID) async -> Removal {
-        await loaded()
+        guard await isReadable(chat) else { return .unreadable }
+        guard let record = chats[chat]?.first(where: { $0.clientId == client }) else { return .unknown }
+        while deleting.contains(record.id) { try? await Task.sleep(for: .milliseconds(20)) }
         guard let record = chats[chat]?.first(where: { $0.clientId == client }) else { return .unknown }
         switch record.status {
         case .deleted: return .deleted
+        case .failed where record.isUndelivered: break
         case .running, .done, .failed: return .started
         case .queued: break
         }
@@ -343,16 +443,33 @@ final class ChatMessageQueue {
             // ends; what went with it is offered again.
             offer.ticket.withdraw()
         }
-        update(record.id, in: chat) { record in
-            record.status = .deleted
-            record.finishedAt = now()
-            Self.dropPayload(&record)
+        // Out of the line at once, but only announced when a crash can't
+        // bring it back.
+        deleting.insert(record.id)
+        defer { deleting.remove(record.id) }
+        var taken = record
+        taken.status = .deleted
+        taken.finishedAt = now()
+        Self.dropPayload(&taken)
+        replace(taken, in: chat)
+        do {
+            try await store.save(chats[chat] ?? [], chat: chat)
+        } catch {
+            replace(record, in: chat)
+            save(chat)
+            drain(chat)
+            scheduleRetry()
+            return .failed
         }
         dropFile(of: record)
-        // A crash must not bring it back.
-        try? await store.save(chats[chat] ?? [], chat: chat)
+        publish([record.id], in: chat)
         drain(chat)
         return .deleted
+    }
+
+    private func replace(_ record: ChatMessageRecord, in chat: UUID) {
+        guard let index = chats[chat]?.firstIndex(where: { $0.id == record.id }) else { return }
+        chats[chat]?[index] = record
     }
 
     private func checked(_ chat: UUID) async {
@@ -364,6 +481,7 @@ final class ChatMessageQueue {
     func chatDeleted(_ chat: UUID) {
         ChatEventWatcher.shared.chatDeleted(chat)
         unchecked.remove(chat)
+        if unavailable.remove(chat) != nil { store.saveSoon([], chat: chat) }
         guard let records = chats.removeValue(forKey: chat) else { return }
         offers.removeValue(forKey: chat)?.ticket.withdraw()
         for record in records { dropFile(of: record) }
@@ -380,11 +498,12 @@ final class ChatMessageQueue {
 
     /// Something a chat waited on ended: every waiting message is offered again.
     func retry() {
-        guard isLoaded else { return }
+        guard isLoaded, !isQuitting else { return }
+        if !unavailable.isEmpty { Task { @MainActor in await reload() } }
         for (chat, records) in chats {
             if unchecked.contains(chat) {
                 check(chat)
-            } else if records.contains(where: { !$0.status.isFinal || $0.text != nil }) {
+            } else if records.contains(where: \.isOpen) {
                 sweep(chat)
                 drain(chat)
             }
@@ -396,7 +515,7 @@ final class ChatMessageQueue {
     /// free. Never inside the caller's task: a run would inherit what is
     /// bound there.
     private func drain(_ chat: UUID) {
-        guard isLoaded, !unchecked.contains(chat), offers[chat] == nil else { return }
+        guard isLoaded, !isQuitting, !unchecked.contains(chat), offers[chat] == nil else { return }
         let ready = waiting(in: chat).prefix {
             !unsaved.contains($0.id) && !arrivals.hasEarlier(than: $0.sequence, chat: chat)
         }
@@ -406,8 +525,8 @@ final class ChatMessageQueue {
             fail([record.id], in: chat, reason: reason)
             return drain(chat)
         }
-        guard Self.blocker(of: chat) == nil else { return }
         let batch = ChatMessageBatch.next(of: Array(ready))
+        guard Self.blocker(of: chat, model: batch.first?.model) == nil else { return }
         guard batch.allSatisfy({ $0.fileBytes == 0 || attachments[$0.id] != nil }) else {
             return readAttachments(of: batch, in: chat)
         }
@@ -435,15 +554,25 @@ final class ChatMessageQueue {
         guard reading.insert(chat).inserted else { return }
         Task { @MainActor in
             var complete = true
+            var lost: [UUID] = []
             for record in batch where record.fileBytes > 0 && attachments[record.id] == nil {
-                if let files = await store.loadAttachments(message: record.id) {
+                switch await store.loadAttachments(message: record.id) {
+                case .found(let files):
                     attachments[record.id] = files
-                } else {
+                    attachmentTries[record.id] = nil
+                case .unavailable:
                     complete = false
+                case .unreadable:
+                    // Its owner may have taken it back meanwhile.
+                    guard status(of: record.id, in: chat) == .queued else { continue }
+                    let tries = (attachmentTries[record.id] ?? 0) + 1
+                    attachmentTries[record.id] = tries
+                    if tries < Self.maxAttachmentTries { complete = false } else { lost.append(record.id) }
                 }
             }
             reading.remove(chat)
-            // A file that can't be read now may be later (a locked key).
+            // Never sent without them: it fails, and the others go.
+            if !lost.isEmpty { fail(lost, in: chat, reason: .attachmentUnreadable) }
             if complete { drain(chat) } else { scheduleRetry() }
         }
     }
@@ -458,6 +587,8 @@ final class ChatMessageQueue {
             sweep(chat)
         case .gone:
             chatDeleted(chat)
+        case .failed:
+            lostTry(offer.messages, in: chat)
         case .busy:
             if let turns = ticket.alreadySentIn {
                 adopt(offer.messages, in: chat, from: turns)
@@ -473,13 +604,29 @@ final class ChatMessageQueue {
         scheduleRetry()
     }
 
+    /// The chat began the turn and lost it. Its messages stay in line and are
+    /// offered again after a rest, until they have had their tries.
+    private func lostTry(_ ids: [UUID], in chat: UUID) {
+        var spent: [UUID] = []
+        // One the owner stopped has ended already.
+        for id in ids where status(of: id, in: chat) == .queued {
+            update(id, in: chat) { record in
+                record.attempts = (record.attempts ?? 0) + 1
+                if record.attempts ?? 0 >= Self.maxAttempts { spent.append(id) }
+            }
+        }
+        if spent.isEmpty { save(chat) } else { fail(spent, in: chat, reason: .notDelivered) }
+    }
+
     /// Resends that outlived their records: those of `ids` whose turn is
     /// already in `turns` are not sent again. The others stay queued.
     private func adopt(_ ids: [UUID], in chat: UUID, from turns: [ChatTurnData]) {
-        for id in ids where turns.contains(where: { $0.holds(phoneMessage: id) }) {
-            guard let record = chats[chat]?.first(where: { $0.id == id }) else { continue }
-            settle(id, in: chat, from: turns)
-            dropFile(of: record)
+        together(in: chat) {
+            for id in ids where turns.contains(where: { $0.holds(phoneMessage: id) }) {
+                guard let record = chats[chat]?.first(where: { $0.id == id }) else { continue }
+                settle(id, in: chat, from: turns)
+                dropFile(of: record)
+            }
         }
         save(chat)
     }
@@ -497,13 +644,16 @@ final class ChatMessageQueue {
     // MARK: - Progress
 
     private func started(_ ids: [UUID], as turnId: UUID, in chat: UUID) {
-        for id in ids where status(of: id, in: chat) == .queued {
-            update(id, in: chat) { record in
-                record.status = .running
-                record.turnId = turnId
-                record.startedAt = now()
+        together(in: chat) {
+            for id in ids where status(of: id, in: chat) == .queued {
+                update(id, in: chat) { record in
+                    record.status = .running
+                    record.detail = nil
+                    record.turnId = turnId
+                    record.startedAt = now()
+                }
+                attachments[id] = nil
             }
-            attachments[id] = nil
         }
         save(chat)
         Self.log.info("started \(ids.count) as \(turnId, privacy: .public) in \(chat, privacy: .public)")
@@ -513,16 +663,21 @@ final class ChatMessageQueue {
         chats[chat]?.first { $0.id == id }?.status
     }
 
+    /// Ends messages that can't be sent. Their text and files stay
+    /// (`ChatMessageRecord.isUndelivered`).
     private func fail(_ ids: [UUID], in chat: UUID, reason: ChatMessageRecord.Reason) {
-        for record in chats[chat] ?? [] where ids.contains(record.id) && !record.status.isFinal {
-            update(record.id, in: chat) { record in
-                record.status = .failed
-                record.reason = reason
-                record.finishedAt = now()
-                Self.dropPayload(&record)
+        together(in: chat) {
+            for record in chats[chat] ?? [] where ids.contains(record.id) && !record.status.isFinal {
+                update(record.id, in: chat) { record in
+                    record.status = .failed
+                    record.reason = reason
+                    // Why the last try was lost, else nothing worth saying.
+                    if reason != .notDelivered { record.detail = nil }
+                    record.finishedAt = now()
+                }
+                attachments[record.id] = nil
+                Self.log.notice("\(record.id, privacy: .public) can't be sent: \(reason.rawValue, privacy: .public)")
             }
-            dropFile(of: record)
-            Self.log.notice("\(record.id, privacy: .public) can't be sent: \(reason.rawValue, privacy: .public)")
         }
         save(chat)
     }
@@ -533,9 +688,19 @@ final class ChatMessageQueue {
         let offered = offers[chat].flatMap { $0.ticket.turnId == turnId ? $0.messages : nil } ?? []
         finish(turnId, offered: offered, in: chat) { record in
             record.status = end.status
-            record.reason = end.reason
+            record.reason = isQuitting && end.outcome == .stopped ? .interrupted : end.reason
             record.detail = end.detail
         }
+    }
+
+    /// The reply to `turnId` ended and Claude Code never took the message.
+    /// Its messages are still in line and are offered again after a rest;
+    /// `detail` says why it didn't work.
+    func notTaken(turnId: UUID, in chat: UUID, detail: String?) {
+        guard let offer = offers[chat], offer.ticket.turnId == turnId else { return }
+        for id in offer.messages { update(id, in: chat) { $0.detail = detail } }
+        publish(offer.messages, in: chat)
+        Self.log.notice("\(turnId, privacy: .public) was not taken; it stays in line")
     }
 
     private func finish(
@@ -548,14 +713,16 @@ final class ChatMessageQueue {
             !$0.status.isFinal && ($0.turnId == turnId || offered.contains($0.id))
         }
         guard !ended.isEmpty else { return }
-        for record in ended {
-            update(record.id, in: chat) { record in
-                change(&record)
-                record.turnId = turnId
-                record.startedAt = record.startedAt ?? now()
-                record.finishedAt = now()
+        together(in: chat) {
+            for record in ended {
+                update(record.id, in: chat) { record in
+                    change(&record)
+                    record.turnId = turnId
+                    record.startedAt = record.startedAt ?? now()
+                    record.finishedAt = now()
+                }
+                attachments[record.id] = nil
             }
-            attachments[record.id] = nil
         }
         save(chat)
         confirm(turnId, in: chat)
@@ -593,7 +760,14 @@ final class ChatMessageQueue {
                     record.status = .failed
                     record.reason = .interrupted
                 }
-            case nil: break
+            case nil:
+                // Removed from the chat since, or never saved.
+                let left = (chats[chat] ?? []).filter {
+                    $0.turnId == turnId && !$0.status.isFinal && ($0.text == nil || $0.mayHaveActed)
+                }
+                guard !left.isEmpty else { continue }
+                together(in: chat) { for record in left { settle(record.id, in: chat, from: turns) } }
+                save(chat)
             }
         }
     }
@@ -614,9 +788,10 @@ final class ChatMessageQueue {
                 update(record.id, in: chat) { record in
                     if saved { Self.dropPayload(&record) } else { record.mayHaveActed = true }
                 }
-                if saved { dropFile(of: record) }
             }
             save(chat)
+            // After the save, which also flushes the transcript to the disk.
+            if saved { for record in records { dropFile(of: record) } }
             scheduleRetry()
         }
     }
@@ -629,6 +804,7 @@ final class ChatMessageQueue {
 
     private func dropFile(of record: ChatMessageRecord) {
         attachments[record.id] = nil
+        attachmentTries[record.id] = nil
         if record.fileBytes > 0 { store.removeAttachments(message: record.id) }
     }
 
@@ -645,8 +821,9 @@ final class ChatMessageQueue {
         case localModel = "local_model"
     }
 
-    /// Nil when nothing seen here stops the chat from taking a turn.
-    static func blocker(of chat: UUID) -> Wait? {
+    /// Nil when nothing seen here stops the chat from taking a turn, sent
+    /// with `model` when the message names one.
+    static func blocker(of chat: UUID, model: String? = nil) -> Wait? {
         let sessions = ChatReplies.sessions(of: chat)
         if sessions.contains(where: \.isHydratingTranscript) { return .loading }
         if sessions.contains(where: \.compactionState.isRunning) { return .compacting }
@@ -656,7 +833,27 @@ final class ChatMessageQueue {
                 || SessionActivityMonitor.shared.status(for: chat) == .waitingForInput
             return asks ? .question : .busy
         }
+        if sessions.isEmpty {
+            // Started now, its run would only be refused.
+            return isLocalModelBusy(forClosed: chat, model: model) ? .localModel : nil
+        }
         return sessions.contains(where: \.refusesLocalBusySend) ? .localModel : nil
+    }
+
+    private static func isLocalModelBusy(forClosed chat: UUID, model: String?) -> Bool {
+        guard let stored = ChatSessionsManager.shared.session(for: chat) else { return false }
+        return DispatchSessionContinuation.localModelBusy(
+            for: stored,
+            harness: AgentManager.shared.effectiveHarness(for: stored.agentId ?? Agent.defaultId),
+            model: model
+        )
+    }
+
+    /// The chat has the message and Claude Code hasn't taken it yet: the
+    /// reply under way is its own.
+    func isBeingTaken(_ id: UUID, in chat: UUID) -> Bool {
+        guard let offer = offers[chat] else { return false }
+        return offer.ticket.isClaimed && offer.messages.contains(id)
     }
 
     /// Where a queued message stands: its place in line and what it waits for.
@@ -664,9 +861,12 @@ final class ChatMessageQueue {
         guard record.status == .queued else { return nil }
         let queued = waiting(in: chat)
         let position = (queued.firstIndex { $0.id == record.id } ?? 0) + 1
-        let next = offers[chat]?.messages ?? ChatMessageBatch.next(of: queued).map(\.id)
-        guard next.contains(record.id) else { return (position, .behind) }
-        return (position, Self.blocker(of: chat) ?? (HostTurnDelivery.openSession(chat) == nil ? .starting : .busy))
+        if let offer = offers[chat] { return (position, offer.messages.contains(record.id) ? .starting : .behind) }
+        let next = ChatMessageBatch.next(of: queued)
+        guard next.contains(where: { $0.id == record.id }) else { return (position, .behind) }
+        if let blocker = Self.blocker(of: chat, model: next.first?.model) { return (position, blocker) }
+        let starts = HostTurnDelivery.openSession(chat) == nil || HostTurnDelivery.isResting(chat)
+        return (position, starts ? .starting : .busy)
     }
 
     // MARK: - Bookkeeping
@@ -682,12 +882,22 @@ final class ChatMessageQueue {
         let before = record.status
         change(&record)
         chats[chat]?[index] = record
-        if record.status != before { publish(id, in: chat) }
+        guard record.status != before else { return }
+        if changed != nil { changed?.append(id) } else { publish([id], in: chat) }
     }
 
-    private func publish(_ id: UUID, in chat: UUID) {
-        guard let record = chats[chat]?.first(where: { $0.id == id }) else { return }
-        ChatEventWatcher.shared.publish(record, in: chat)
+    /// Announces the changes `body` makes at once.
+    private func together(in chat: UUID, _ body: () -> Void) {
+        changed = []
+        body()
+        let ids = changed ?? []
+        changed = nil
+        publish(ids, in: chat)
+    }
+
+    private func publish(_ ids: [UUID], in chat: UUID) {
+        let records = (chats[chat] ?? []).filter { ids.contains($0.id) }
+        ChatEventWatcher.shared.publish(records, in: chat)
     }
 
     private func save(_ chat: UUID) {
@@ -713,8 +923,8 @@ final class ChatMessageQueue {
 
     /// Runs `retry` again while anything is unfinished.
     private func scheduleRetry() {
-        let open = chats.values.joined().filter { !$0.status.isFinal || $0.text != nil }
-        guard !open.isEmpty else {
+        let open = chats.values.joined().filter(\.isOpen)
+        guard !open.isEmpty || !unavailable.isEmpty else {
             retryTask?.cancel()
             retryTask = nil
             retryFires = .distantFuture
@@ -749,6 +959,7 @@ final class ChatMessageQueue {
             for offer in offers.values { offer.ticket.withdraw() }
             (chats, offers, attachments) = ([:], [:], [:])
             (unchecked, checking, unsaved, reading, confirming) = ([], [], [], [], [])
+            (unavailable, attachmentTries, isQuitting) = ([], [:], false)
             isLoaded = false
             loading = nil
             now = { Date() }

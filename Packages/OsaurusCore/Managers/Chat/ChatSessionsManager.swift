@@ -107,7 +107,7 @@ final class ChatSessionsManager: ObservableObject {
             SyncRouterLink.shared.start()
             SyncAgentDirectory.shared.start()
             SyncHostRunner.shared.start()
-            ChatMessageQueue.shared.start()
+            if ChatMessagesAPI.isAvailable { ChatMessageQueue.shared.start() }
             HostContinuationInbox.shared.start()
             ChatRelayService.shared.start()
             // Chats flagged "failed, needs your attention" before the relaunch.

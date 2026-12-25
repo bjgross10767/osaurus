@@ -162,18 +162,29 @@ enum DispatchSessionContinuation {
         // No live copy: the dispatch loads the stored chat into a session
         // of its own, with no window, under the chat's stored model.
         let harness = AgentManager.shared.effectiveHarness(for: agentId)
-        let model = harness == nil ? data.selectedModel : nil
-        let modelIsLocal = model.map { ModelManager.findInstalledModelFromCache(named: $0) != nil } ?? false
         return sendRefusal(
             prompt: prompt,
             harness: harness,
             hostDeviceElsewhere: hostDeviceElsewhere(data.hostDevice),
-            localModelBusy: ChatSession.refusesLocalBusySend(
-                source: data.source,
-                localModelBusyInOtherWindow: modelIsLocal
-                    && ChatWindowManager.shared.isOtherWindowStreamingLocalModel(excluding: nil, forModel: model)
-            ),
+            localModelBusy: localModelBusy(for: data, harness: harness),
             onboarding: false
+        )
+    }
+
+    /// Whether another chat's local model keeps a chat without a live copy
+    /// from replying: with its stored model, or with `model`.
+    @MainActor
+    static func localModelBusy(
+        for data: ChatSessionData,
+        harness: HarnessSelection?,
+        model: String? = nil
+    ) -> Bool {
+        guard harness == nil, let model = model ?? data.selectedModel,
+            ChatWindowManager.shared.isOtherWindowStreamingLocalModel(excluding: nil, forModel: model)
+        else { return false }
+        return ChatSession.refusesLocalBusySend(
+            source: data.source,
+            localModelBusyInOtherWindow: ModelManager.findInstalledModelFromCache(named: model) != nil
         )
     }
 
