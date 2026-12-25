@@ -211,7 +211,8 @@ struct ChatMessagesRouteTests {
     private func withListedKey(
         expiresIn: TimeInterval? = nil,
         onValidate: @escaping @Sendable (AccessKeyInfo) -> Void = { _ in },
-        _ body: @MainActor @Sendable @escaping (ChatsRouteTestServer, PhoneChat, [String: String], AccessKeyInfo)
+        _ body:
+            @MainActor @Sendable @escaping (ChatsRouteTestServer, PhoneChat, [String: String], AccessKeyInfo)
             async throws -> Void
     ) async throws {
         try await PhoneChat.run {
@@ -310,7 +311,10 @@ struct ChatMessagesRouteTests {
         }
     }
 
-    @Test("a stream ends when its key does, and one revoked while the request came in never begins", .timeLimit(.minutes(1)))
+    @Test(
+        "a stream ends when its key does, and one revoked while the request came in never begins",
+        .timeLimit(.minutes(1))
+    )
     func endedKey() async throws {
         try await withListedKey(expiresIn: 3) { server, chat, phone, _ in
             let began = ContinuousClock.now
@@ -329,7 +333,11 @@ struct ChatMessagesRouteTests {
         // next, which is the validator's third use.
         let uses = OSAllocatedUnfairLock(initialState: 0)
         try await withListedKey(onValidate: { info in
-            guard uses.withLock({ $0 += 1; return $0 }) == 3 else { return }
+            guard
+                uses.withLock({
+                    $0 += 1; return $0
+                }) == 3
+            else { return }
             RevocationStore.shared.revokeKey(address: info.iss, nonce: info.nonce)
         }) { server, chat, phone, _ in
             let events = try await events(
@@ -352,7 +360,12 @@ struct ChatMessagesRouteTests {
             )
             await chat.relaunch()
             for path in ["messages", "events"] {
-                let answer = try await Routes.send(server, "GET", "/chats/\(chat.id.uuidString)/\(path)", headers: owner)
+                let answer = try await Routes.send(
+                    server,
+                    "GET",
+                    "/chats/\(chat.id.uuidString)/\(path)",
+                    headers: owner
+                )
                 #expect(answer.status == 500 && answer.text.contains("storage_failed"), "\(path)")
             }
         }

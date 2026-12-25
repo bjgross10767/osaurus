@@ -536,10 +536,10 @@ enum ClaudeCodeSessionLocator {
     /// tool results and its own notes are left out.
     static func userMessages(of id: String, environment: [String: String], since: Date) -> [String] {
         let projects = configDirectory(environment: environment).appendingPathComponent("projects", isDirectory: true)
-        let folders = (try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? []
+        let folders = try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)
         let dates = ISO8601DateFormatter()
         dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return folders.flatMap { folder -> [String] in
+        return (folders ?? []).flatMap { folder -> [String] in
             let file = folder.appendingPathComponent("\(id).jsonl")
             guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return [] }
             return data.split(separator: UInt8(ascii: "\n")).compactMap { line in

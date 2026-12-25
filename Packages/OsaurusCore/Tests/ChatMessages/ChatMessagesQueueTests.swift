@@ -575,9 +575,11 @@ struct ChatMessagesQueueTests {
             #expect(await HostTurnDelivery.isSaved(turnId: chat.session.turns[2].id, in: chat.id))
             ChatMessageStore.shared.flushSync(timeout: 5)
             #expect(await chat.saved(client)?.text == "keep me")
-            guard case .found(let kept) = await ChatMessageStore.shared.loadAttachments(
-                message: ChatMessageRecord.messageId(chatId: chat.id, clientId: client)
-            ) else {
+            guard
+                case .found(let kept) = await ChatMessageStore.shared.loadAttachments(
+                    message: ChatMessageRecord.messageId(chatId: chat.id, clientId: client)
+                )
+            else {
                 Issue.record("the files are gone")
                 return
             }
@@ -765,7 +767,9 @@ struct ChatMessagesQueueTests {
     func stopBeforeTheRun() async throws {
         try await PhoneChat.run {
             let chat = PhoneChat()
-            let config = FileManager.default.temporaryDirectory.appendingPathComponent("hooks-\(UUID().uuidString).json")
+            let config = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "hooks-\(UUID().uuidString).json"
+            )
             try Data(
                 #"{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "sleep 20"}]}]}}"#.utf8
             ).write(to: config)

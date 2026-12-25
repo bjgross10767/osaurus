@@ -947,7 +947,8 @@ final class ChatMessageQueue: ObservableObject {
         Task { @MainActor in
             var saved = await HostTurnDelivery.isSaved(turnId: turnId, in: chat)
             if saved {
-                let files = (chats[chat] ?? []).filter { $0.turnId == turnId && $0.fileBytes > 0 }.map(\.createdAt).min()
+                let files = (chats[chat] ?? []).filter { $0.turnId == turnId && $0.fileBytes > 0 }.map(\.createdAt)
+                    .min()
                 saved = await ChatTranscriptFlush.flush(filesSince: files)
             }
             confirming.remove(turnId)
