@@ -219,8 +219,13 @@ final class ChatMessageQueue {
             return
         }
         guard record.status.isFinal || record.mayHaveActed else {
-            // Nothing came of it: it goes again.
-            record.status = .queued
+            // Nothing came of it: it goes again, unless the app ended each
+            // time it was sent.
+            if record.status == .running { record.attempts = (record.attempts ?? 0) + 1 }
+            let isSpent = record.attempts ?? 0 >= Self.maxAttempts
+            record.status = isSpent ? .failed : .queued
+            record.reason = isSpent ? .notDelivered : nil
+            record.finishedAt = isSpent ? now() : nil
             record.turnId = nil
             record.startedAt = nil
             return

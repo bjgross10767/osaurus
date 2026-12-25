@@ -495,6 +495,26 @@ struct ChatMessagesQueueTests {
         }
     }
 
+    @Test("a message the app ends with each time is not sent at every launch for ever")
+    func diesWithTheApp() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let (poison, next) = (UUID(), UUID())
+            var bad = record(chat, poison, "poison", sequence: 1, status: .running)
+            bad.turnId = bad.id
+            bad.startedAt = Date()
+            bad.attempts = ChatMessageQueue.maxAttempts - 1
+            try await ChatMessageStore.shared.save([bad, record(chat, next, "next", sequence: 2)], chat: chat.id)
+            chat.replies.endAll()
+            await chat.relaunch()
+            try await waitUntil { chat.status(next) == .done }
+            #expect(chat.sent == ["next"])
+            let row = try #require(await chat.message(poison))
+            #expect(row["status"] as? String == "failed" && row["reason"] as? String == "not_delivered")
+            #expect(row["text"] as? String == "poison" && row["turn_id"] as? String == nil)
+        }
+    }
+
     @Test("a failed message keeps its text and files through a relaunch, and is sent again or taken back")
     func undelivered() async throws {
         try await PhoneChat.run {
