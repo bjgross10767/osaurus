@@ -118,7 +118,8 @@ struct ChatMessagesRouteTests {
         #expect(!ChatMessagesAPI.phoneMessageQueueIsReleased)
         try await withServer { server, chat, owner in
             ChatMessagesAPI.availabilityForTesting.withLock { $0 = nil }
-            #expect(!ChatMessagesAPI.isAvailable)
+            // Stops here when released: a served stream would never end below.
+            try #require(!ChatMessagesAPI.isAvailable)
             #expect(!HTTPHandler.connectFeatures.contains("chat_messages"))
             let agent = try await Routes.send(server, "GET", "/agents/\(Agent.defaultId.uuidString)", headers: owner)
             #expect(!agent.text.contains("chat_messages"))
@@ -205,7 +206,7 @@ struct ChatMessagesRouteTests {
         }
     }
 
-    @Test("a stream ends when its key is revoked")
+    @Test("a stream ends when its key is revoked", .timeLimit(.minutes(1)))
     func revokedKey() async throws {
         try await PhoneChat.run {
             let chat = PhoneChat()
