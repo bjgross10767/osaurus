@@ -3427,6 +3427,9 @@ final class ChatSession: ObservableObject {
             isDirty = true
             rebuildVisibleBlocks()
         }
+        // No run ended, so nothing else tells the phone's queue that the chat
+        // is free.
+        if wasAwaitingPreSendHandshake, ChatMessagesAPI.isAvailable { HostTurnDelivery.nudge() }
     }
 
     /// Put this session on the same cancellation path as its visible Stop
