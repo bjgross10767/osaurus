@@ -108,8 +108,9 @@ final class ChatMessageQueue: ObservableObject {
     // MARK: - Loading
 
     /// Reads the saved messages and sends those still waiting. Idempotent.
+    /// Leaves them alone while the queue is switched off.
     func start() {
-        guard loading == nil else { return }
+        guard loading == nil, ChatMessagesAPI.isAvailable else { return }
         loading = Task { @MainActor in
             take(in: await store.load())
             isLoaded = true
@@ -656,20 +657,23 @@ final class ChatMessageQueue: ObservableObject {
         // knows there was one.
         for id in ids { update(id, in: chat) { $0.handedOver = now() } }
         let text = ChatMessageBatch.text(of: batch)
-        handing[chat] = Task.detached { @MainActor [self] in
-            let isMarked = (try? await store.save(chats[chat] ?? [], chat: chat)) != nil
-            handing[chat] = nil
-            guard offers[chat]?.ticket === ticket else { return }
-            // The key may have been revoked during the save.
-            let isAllowed = batch.allSatisfy { $0.key.map { $0.state == .active } ?? true }
-            guard isMarked, isAllowed, !isQuitting, !ticket.isWithdrawn else {
-                answered(ticket, in: chat, outcome: .busy)
-                if !isAllowed { drain(chat) }
-                return
-            }
-            HostTurnDelivery.offer(ticket, text: text, to: chat) { [weak self] outcome in
-                self?.answered(ticket, in: chat, outcome: outcome)
-            }
+        handing[chat] = Task.detached { await self.handOver(ticket, text: text, of: batch, to: chat) }
+    }
+
+    /// Offers the turn `drain` made, once the mark is saved.
+    private func handOver(_ ticket: HostTurnTicket, text: String, of batch: [ChatMessageRecord], to chat: UUID) async {
+        let isMarked = (try? await store.save(chats[chat] ?? [], chat: chat)) != nil
+        guard offers[chat]?.ticket === ticket else { return }
+        handing[chat] = nil
+        // The key may have been revoked during the save.
+        let isAllowed = batch.allSatisfy { $0.key.map { $0.state == .active } ?? true }
+        guard isMarked, isAllowed, !isQuitting, !ticket.isWithdrawn else {
+            answered(ticket, in: chat, outcome: .busy)
+            if !isAllowed { drain(chat) }
+            return
+        }
+        HostTurnDelivery.offer(ticket, text: text, to: chat) { [weak self] outcome in
+            self?.answered(ticket, in: chat, outcome: outcome)
         }
     }
 
@@ -687,12 +691,16 @@ final class ChatMessageQueue: ObservableObject {
     private func readKeys() {
         guard !readingKeys else { return }
         readingKeys = true
-        Task.detached { @MainActor [self] in
-            await Task.detached(priority: .utility) { APIKeyManager.shared.reload() }.value
-            readingKeys = false
-            let isKnown = !chats.values.joined().contains { $0.status == .queued && $0.key?.state == .unknown }
-            if isKnown { retry() } else { scheduleRetry() }
+        Task.detached(priority: .utility) {
+            APIKeyManager.shared.reload()
+            await self.keysRead()
         }
+    }
+
+    private func keysRead() {
+        readingKeys = false
+        let isUnknown = chats.values.joined().contains { $0.status == .queued && $0.key?.state == .unknown }
+        if isUnknown { scheduleRetry() } else { retry() }
     }
 
     /// The try is over and the chat doesn't have the messages.

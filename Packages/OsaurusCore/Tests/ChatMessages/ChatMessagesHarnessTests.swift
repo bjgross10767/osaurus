@@ -203,6 +203,98 @@ struct ChatMessagesHarnessTests {
         }
     }
 
+    /// What Claude Code writes down when it begins with a message.
+    private func writeSession(_ claude: ScriptedClaude, _ chat: PhoneChat, _ text: String, at date: Date) throws {
+        let folder = claude.directory.appendingPathComponent("projects/p")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let dates = ISO8601DateFormatter()
+        dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let row: [String: Any] = [
+            "type": "user", "uuid": UUID().uuidString, "timestamp": dates.string(from: date),
+            "message": ["role": "user", "content": [["type": "text", "text": text]]],
+        ]
+        var line = try JSONSerialization.data(withJSONObject: row)
+        line.append(UInt8(ascii: "\n"))
+        try line.write(to: folder.appendingPathComponent("\(chat.id.uuidString.lowercased()).jsonl"))
+    }
+
+    @Test(
+        "after a crash in the handover, a message Claude Code wrote down is done, any other is tried again",
+        arguments: [true, false]
+    )
+    func crashInTheHandover(wasTaken: Bool) async throws {
+        try await withClaude { chat, claude in
+            let client = UUID()
+            try await chat.post(client, "run once")
+            _ = try await claude.message(2)
+            let record = try #require(await chat.saved(client))
+            // Known before Claude Code says it has it.
+            #expect(record.status == .queued)
+            let handedOver = try #require(record.handedOver)
+            try claude.emit(Frame.exit)
+            try await chat.idle()
+            // As the disk was when the app ended.
+            ChatMessageStore.shared.flushSync(timeout: 5)
+            // The same words from before that don't count.
+            try writeSession(claude, chat, "run once", at: handedOver.addingTimeInterval(wasTaken ? 0.05 : -60))
+            HostTurnDelivery.clearRest(chat.id)
+            await ChatMessageQueue.shared._reloadForTesting(empty: true)
+            try await ChatMessageStore.shared.save([record], chat: chat.id)
+            await chat.relaunch()
+            if wasTaken {
+                try await waitUntil { chat.status(client) == .done }
+                HostTurnDelivery.nudge()
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(claude.received(process: 2).isEmpty)
+                let row = try #require(await chat.message(client))
+                #expect(row["turn_id"] is NSNull && row["text"] as? String == "run once")
+                try await chat.settled()
+            } else {
+                let id = try await claude.message(process: 2)
+                #expect(ChatMessageQueue.shared.currentMessages(in: chat.id).last?.attempts == 1)
+                try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]), process: 2)
+                try await chat.settled()
+                #expect(chat.status(client) == .done)
+            }
+        }
+    }
+
+    @Test(
+        "a message left at the Mac may use Computer Use when a relay message sets it off, unless the phone can send",
+        arguments: [false, true]
+    )
+    func parkedMessage(released: Bool) async throws {
+        try await withClaude { chat, claude in
+            let window = ChatWindowState(windowId: UUID(), agentId: chat.session.agentId ?? Agent.defaultId)
+            defer { window.cleanup() }
+            chat.session.windowState = window
+            defer { chat.session.windowState = nil }
+            let openChat = HarnessBridgeCall.openChat
+            HarnessBridgeCall.openChat = { _ in .init(folderRoot: nil) }
+            defer { HarnessBridgeCall.openChat = openChat }
+            @MainActor func mayUseComputer() -> Bool {
+                let grant = HarnessGrant(
+                    agentId: Agent.defaultId,
+                    chatId: chat.id,
+                    allowsConfigWrites: false,
+                    allowedToolNames: nil,
+                    expiresAt: nil
+                )
+                return HarnessBridgeCall.attendedScope(grant: grant, toolName: HarnessComputerUse.toolName) != nil
+            }
+            try await ChatMessagesAPI.withAvailability(released) {
+                chat.session.queuedSends = [QueuedSend(text: "left here", attachments: [])]
+                let later = Date().addingTimeInterval(ChatSession.parkedQueuedSendGrace + 1)
+                #expect(chat.session.takeHostTurn("from another chat", turnId: UUID(), now: later) == .refused)
+                let id = try await claude.message(2)
+                #expect(chat.sent.last == "left here")
+                #expect(mayUseComputer() == !released)
+                try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]))
+                try await chat.idle()
+            }
+        }
+    }
+
     @Test("quitting while Claude Code hasn't taken the message keeps it in line")
     func quits() async throws {
         try await withClaude { chat, claude in

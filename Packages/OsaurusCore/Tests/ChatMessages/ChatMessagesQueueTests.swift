@@ -2,7 +2,9 @@
 
 import Combine
 import Foundation
+import SwiftUI
 import Testing
+import os
 
 @testable import OsaurusCore
 
@@ -515,6 +517,273 @@ struct ChatMessagesQueueTests {
         }
     }
 
+    @Test("the disk says a message is handed over before the chat gets it, and a crash then counts as a try")
+    func crashInTheHandover() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let marked = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+            ChatMessageStore.shared.savesForTesting.withLock { hook in
+                hook = { records in
+                    let isMarked = records.contains { $0.handedOver != nil && $0.status == .queued }
+                    marked.withLock { $0.append(isMarked) }
+                }
+            }
+            defer { ChatMessageStore.shared.savesForTesting.withLock { $0 = nil } }
+            chat.replies.endAll()
+            try await chat.post(UUID(), "first")
+            try await chat.settled()
+            // Accepted, then marked, before anything else.
+            #expect(marked.withLock { Array($0.prefix(2)) } == [false, true])
+
+            // As a crash between the mark and the turn leaves it.
+            let poison = UUID()
+            var record = self.record(chat, poison, "poison", sequence: 1000)
+            record.handedOver = Date()
+            for attempt in 1 ... ChatMessageQueue.maxAttempts {
+                chat.session.compactionState = .running(.preparing)
+                try await ChatMessageStore.shared.save([record], chat: chat.id)
+                await chat.relaunch()
+                try await waitUntil {
+                    ChatMessageQueue.shared.currentMessages(in: chat.id).first?.attempts == attempt
+                }
+                ChatMessageStore.shared.flushSync(timeout: 5)
+                record = try #require(await chat.saved(poison))
+                #expect(record.attempts == attempt && record.handedOver == nil)
+                record.handedOver = Date()
+            }
+            chat.session.compactionState = .idle
+            HostTurnDelivery.nudge()
+            try await Task.sleep(for: .milliseconds(300))
+            let row = try #require(await chat.message(poison))
+            #expect(row["reason"] as? String == "not_delivered" && row["text"] as? String == "poison")
+            #expect(chat.sent == ["first"])
+        }
+    }
+
+    @Test("the text stays on disk until the transcript is on the drive")
+    func transcriptNotFlushed() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let client = UUID()
+            ChatTranscriptFlush.failsForTesting.withLock { $0 = true }
+            defer { ChatTranscriptFlush.failsForTesting.withLock { $0 = false } }
+            chat.replies.endAll()
+            try await chat.post(client, "keep me", files())
+            try await waitUntil { chat.status(client) == .done }
+            // Long enough for the turn to be found in the stored transcript.
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(await HostTurnDelivery.isSaved(turnId: chat.session.turns[2].id, in: chat.id))
+            ChatMessageStore.shared.flushSync(timeout: 5)
+            #expect(await chat.saved(client)?.text == "keep me")
+            guard case .found(let kept) = await ChatMessageStore.shared.loadAttachments(
+                message: ChatMessageRecord.messageId(chatId: chat.id, clientId: client)
+            ) else {
+                Issue.record("the files are gone")
+                return
+            }
+            #expect(kept.count == 1)
+            ChatTranscriptFlush.failsForTesting.withLock { $0 = false }
+            try await chat.settled()
+            ChatMessageStore.shared.flushSync(timeout: 5)
+            #expect(await chat.saved(client)?.text == nil)
+            let flushed = ChatTranscriptFlush.flushedForTesting.withLock { $0 }
+            #expect(flushed.contains("sync.db-wal") && flushed.last == "sync")
+        }
+    }
+
+    @Test("a store that opens during the read, or doesn't have the chat, never costs a message")
+    func chatNotFound() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let client = UUID()
+            chat.session.compactionState = .running(.preparing)
+            try await chat.post(client, "keep me", files())
+            LiveChatSessionRegistry.shared.unregister(id: chat.id)
+            ChatSessionsManager.shared._forgetForTesting(chat.id)
+
+            // Closed when the chat was read, open when that was judged.
+            let late = LateStore(ConversationStores.current)
+            let real = ConversationStores._setForTesting(late)
+            defer { ConversationStores._setForTesting(real) }
+            late.misses.withLock { $0 = 1 }
+            await chat.relaunch()
+            try await waitUntil { late.misses.withLock { $0 } == 0 }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(chat.status(client) == .queued)
+
+            // It really isn't there: failed, with its text and files.
+            late.misses.withLock { $0 = .max }
+            await chat.relaunch()
+            HostTurnDelivery.nudge()
+            try await waitUntil { chat.status(client) == .failed }
+            for relaunched in [false, true] {
+                if relaunched {
+                    ChatMessageStore.shared.flushSync(timeout: 5)
+                    await chat.relaunch()
+                }
+                let row = try #require(await chat.message(client))
+                #expect(row["reason"] as? String == "chat_not_found" && row["text"] as? String == "keep me")
+            }
+            let id = ChatMessageRecord.messageId(chatId: chat.id, clientId: client)
+            guard case .found = await ChatMessageStore.shared.loadAttachments(message: id) else {
+                Issue.record("the files are gone")
+                return
+            }
+            #expect(await chat.delete(client).status == 200)
+            #expect(await chat.list().status == 404)
+        }
+    }
+
+    // MARK: - Keys
+
+    private func key(_ expiresAt: Date? = nil) -> ChatMessageKey {
+        ChatMessageKey(nonce: UUID().uuidString, issuer: "0xabc", counter: 1, expiresAt: expiresAt)
+    }
+
+    @Test("messages of a revoked or ended key are not run, also after a relaunch", arguments: [false, true])
+    func revokedKey(relaunched: Bool) async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            let (lost, kept) = (self.key(), self.key())
+            let brief = self.key(Date(timeIntervalSinceNow: 1))
+            let clients = [UUID(), UUID(), UUID()]
+            for (client, key) in zip(clients, [lost, brief, kept]) {
+                #expect(try await chat.post(client, "\(client)", key: key).status == 202)
+            }
+            RevocationStore.shared.revokeKey(address: lost.issuer, nonce: lost.nonce)
+            try await Task.sleep(for: .seconds(1))
+            if relaunched { await chat.relaunch() }
+            chat.replies.endAll()
+            try await waitUntil { chat.status(clients[2]) == .done }
+            try await chat.settled()
+            #expect(chat.sent == ["typed on the Mac", "\(clients[2])"])
+            for (client, reason) in zip(clients, ["key_revoked", "key_expired"]) {
+                let row = try #require(await chat.message(client))
+                #expect(row["status"] as? String == "failed" && row["reason"] as? String == reason)
+                #expect(row["text"] as? String == "\(client)")
+            }
+        }
+    }
+
+    @Test("a key revoked while its message is being handed over stops it")
+    func revokedDuringTheHandover() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let (key, client) = (self.key(), UUID())
+            ChatMessageStore.shared.savesForTesting.withLock { hook in
+                hook = { records in
+                    guard records.contains(where: { $0.handedOver != nil }) else { return }
+                    RevocationStore.shared.revokeKey(address: key.issuer, nonce: key.nonce)
+                }
+            }
+            defer { ChatMessageStore.shared.savesForTesting.withLock { $0 = nil } }
+            chat.replies.endAll()
+            try await chat.post(client, "too late", key: key)
+            try await waitUntil { chat.status(client) == .failed }
+            #expect(chat.sent.isEmpty)
+            #expect(await chat.message(client)?["reason"] as? String == "key_revoked")
+        }
+    }
+
+    @Test("while the list of keys can't be read messages wait, and one deleted from it stops them")
+    func unknownKey() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            chat.replies.endAll()
+            let (known, deleted) = (key(), key())
+            let info = AccessKeyInfo(
+                id: UUID(),
+                label: "Phone",
+                prefix: "",
+                nonce: known.nonce,
+                cnt: 1,
+                iss: known.issuer,
+                aud: known.issuer,
+                createdAt: Date(),
+                expiration: .never,
+                expiresAt: nil
+            )
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let list = try encoder.encode([info])
+            let clients = [UUID(), UUID()]
+            try await LockableKeychain.run { backend in
+                Keychain.write(service: OsaurusKeychainServices.accessKeys, account: "key-metadata", data: list)
+                // The queue's own key is read already; only the list is locked.
+                try await ChatMessageStore.shared.save([], chat: UUID())
+                try await ChatMessageStore.shared.save([record(chat, UUID(), nil, sequence: 1)], chat: UUID())
+                backend.isLocked = true
+                APIKeyManager.shared.reload()
+                defer {
+                    Keychain._setBackendForTesting(nil)
+                    APIKeyManager.shared.reload()
+                }
+                for (client, key) in zip(clients, [known, deleted]) {
+                    #expect(try await chat.post(client, "\(client)", key: key).status == 202)
+                }
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(chat.sent.isEmpty && clients.allSatisfy { chat.status($0) == .queued })
+                backend.isLocked = false
+                HostTurnDelivery.nudge()
+                try await waitUntil { clients.allSatisfy { chat.status($0)?.isFinal == true } }
+                #expect(chat.sent == ["\(clients[0])"])
+                #expect(await chat.message(clients[1])?["reason"] as? String == "key_revoked")
+                try await chat.settled()
+            }
+        }
+    }
+
+    @Test("the Mac shows what waits from the phone and what failed, and removes it")
+    func shownOnTheMac() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await chat.busy()
+            let (waits, failed) = (UUID(), UUID())
+            let lost = key()
+            @MainActor func height() -> CGFloat {
+                NSHostingView(rootView: PhoneMessageChips(chat: chat.id, inset: 0)).fittingSize.height
+            }
+            #expect(height() == 0)
+            try await chat.post(failed, "from the lost phone", key: lost)
+            RevocationStore.shared.revokeKey(address: lost.issuer, nonce: lost.nonce)
+            try await chat.post(waits, "waits")
+            HostTurnDelivery.nudge()
+            try await waitUntil { chat.status(failed) == .failed }
+            let queue = ChatMessageQueue.shared
+            #expect(queue.outside(of: chat.id).map(\.text) == ["from the lost phone", "waits"])
+            #expect(height() > 0)
+            for client in [failed, waits] { _ = await queue.delete(client: client, in: chat.id) }
+            #expect(queue.outside(of: chat.id).isEmpty && height() == 0)
+            chat.replies.endAll()
+            try await chat.idle()
+            #expect(chat.sent == ["typed on the Mac"])
+        }
+    }
+
+    @Test("a stop while a prompt hook still runs lets the waiting message go at once")
+    func stopBeforeTheRun() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let config = FileManager.default.temporaryDirectory.appendingPathComponent("hooks-\(UUID().uuidString).json")
+            try Data(
+                #"{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "sleep 20"}]}]}}"#.utf8
+            ).write(to: config)
+            defer { try? FileManager.default.removeItem(at: config) }
+            chat.replies.endAll()
+            HookService.$runtimeOverride.withValue(HookRuntime(enabled: true, configURL: config)) {
+                chat.session.send("held by a hook")
+            }
+            #expect(chat.session.hasRunUnderWay && !chat.session.isStreaming)
+            let client = UUID()
+            #expect(try await chat.post(client, "next").object["queue_reason"] as? String == "busy")
+            chat.session.stop()
+            // The queue's own next look would be up to 30 seconds away.
+            try await waitUntil { chat.status(client) == .done }
+            try await chat.settled()
+        }
+    }
+
     @Test("a failed message keeps its text and files through a relaunch, and is sent again or taken back")
     func undelivered() async throws {
         try await PhoneChat.run {
@@ -1012,4 +1281,66 @@ struct ChatMessagesBatchTests {
         #expect(turn.holds(phoneMessage: turn.phoneMessageIds![1]) && turn.holds(phoneMessage: turn.id))
         #expect(!turn.holds(phoneMessage: UUID()))
     }
+}
+
+/// The conversation store, not finding any chat for a while.
+private final class LateStore: ConversationStore, @unchecked Sendable {
+    let misses = OSAllocatedUnfairLock(initialState: 0)
+    private let store: any ConversationStore
+    init(_ store: any ConversationStore) { self.store = store }
+
+    func loadSession(id: UUID) -> ChatSessionData? {
+        let isMiss = misses.withLock { left in
+            guard left > 0 else { return false }
+            if left != .max { left -= 1 }
+            return true
+        }
+        return isMiss ? nil : store.loadSession(id: id)
+    }
+    func loadAllMetadata() -> [ChatSessionData] { misses.withLock { $0 } == .max ? [] : store.loadAllMetadata() }
+
+    func open() throws { try store.open() }
+    var isOpenNonBlocking: Bool { store.isOpenNonBlocking }
+    func saveSession(_ session: ChatSessionData) throws { try store.saveSession(session) }
+    func saveSessionAsync(
+        _ session: ChatSessionData,
+        onSaved: (@Sendable () -> Void)?,
+        onDropped: (@Sendable (ChatSessionData) -> Void)?
+    ) { store.saveSessionAsync(session, onSaved: onSaved, onDropped: onDropped) }
+    func retrySessionSaveAsync(
+        _ session: ChatSessionData,
+        onSaved: (@Sendable () -> Void)?,
+        onDropped: (@Sendable (ChatSessionData) -> Void)?
+    ) { store.retrySessionSaveAsync(session, onSaved: onSaved, onDropped: onDropped) }
+    func updateSessionTitleAsync(id: UUID, title: String, updatedAt: Date?) {
+        store.updateSessionTitleAsync(id: id, title: title, updatedAt: updatedAt)
+    }
+    func updateSessionProjectAsync(id: UUID, projectId: UUID?) {
+        store.updateSessionProjectAsync(id: id, projectId: projectId)
+    }
+    func clearProjectAsync(projectId: UUID) { store.clearProjectAsync(projectId: projectId) }
+    func updateSessionArchivedAsync(id: UUID, archived: Bool) {
+        store.updateSessionArchivedAsync(id: id, archived: archived)
+    }
+    func updateSessionPinnedAsync(id: UUID, pinned: Bool) { store.updateSessionPinnedAsync(id: id, pinned: pinned) }
+    func loadMetadata(forAgent agentId: UUID?, source: SessionSource?) -> [ChatSessionData] {
+        store.loadMetadata(forAgent: agentId, source: source)
+    }
+    func loadMetadata(ids: [UUID]) -> [ChatSessionData] {
+        misses.withLock { $0 } == .max ? [] : store.loadMetadata(ids: ids)
+    }
+    func turnCounts(forAgent agentId: UUID?) -> [UUID: Int] { store.turnCounts(forAgent: agentId) }
+    func sessionIds(withContentContaining text: String) -> Set<UUID> { store.sessionIds(withContentContaining: text) }
+    func findSession(source: SessionSource, externalKey: String, agentId: UUID?) -> ChatSessionData? {
+        store.findSession(source: source, externalKey: externalKey, agentId: agentId)
+    }
+    func findSession(pluginId: String, externalKey: String, agentId: UUID?) -> ChatSessionData? {
+        store.findSession(pluginId: pluginId, externalKey: externalKey, agentId: agentId)
+    }
+    func deleteSession(id: UUID) throws { try store.deleteSession(id: id) }
+    func deleteSessionsAsync(
+        ids: [UUID],
+        onDropped: (@Sendable ([UUID]) -> Void)?,
+        completion: (@Sendable () -> Void)?
+    ) { store.deleteSessionsAsync(ids: ids, onDropped: onDropped, completion: completion) }
 }

@@ -43,8 +43,8 @@ enum ChatTranscriptFlush {
             let isDone = files.allSatisfy(flush)
             if !isDone { log.error("the transcript could not be flushed") }
             #if DEBUG
-                let names = files.map(\.lastPathComponent)
-                flushedForTesting.withLock { $0 = names }
+                let flushed = files.map(\.lastPathComponent)
+                flushedForTesting.withLock { $0 = flushed }
             #endif
             return isDone
         }.value

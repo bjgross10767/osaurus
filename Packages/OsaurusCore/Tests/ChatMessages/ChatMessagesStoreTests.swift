@@ -41,8 +41,14 @@ struct ChatMessagesStoreTests {
             try JSONEncoder().encode([record(chat.id, "forged")]).write(to: file(chat.id))
             try await relaunch(chat)
             #expect(chat.sent.isEmpty)
-            #expect(ChatMessageQueue.shared.currentMessages(in: chat.id).isEmpty)
-            // The queue works on.
+            // Nor is it an empty queue, and it stays where it is.
+            #expect(await chat.list().code == "storage_failed")
+            #expect(ChatMessageQueue.shared.unreadable(in: chat.id) == .forGood)
+            #expect(try await chat.post(UUID(), "not over it").code == "storage_failed")
+            #expect(FileManager.default.fileExists(atPath: file(chat.id).path) && setAside().isEmpty)
+            // Until the person at the Mac says so; then the queue works on.
+            await ChatMessageQueue.shared.setUnreadableAside(in: chat.id)
+            #expect(ChatMessageQueue.shared.unreadable(in: chat.id) == nil && setAside().count == 1)
             try await chat.post(UUID(), "real")
             try await chat.settled()
             #expect(chat.sent == ["real"])
@@ -79,28 +85,131 @@ struct ChatMessagesStoreTests {
     func keyUnavailable() async throws {
         try await PhoneChat.run {
             let chat = PhoneChat()
-            let backend = LockableKeychain()
-            Keychain._setBackendForTesting(backend)
-            ChatMessageSeal._forgetKeyForTesting()
-            defer {
-                Keychain._setBackendForTesting(nil)
+            try await LockableKeychain.run { backend in
+                let client = UUID()
+                try await chat.busy()
+                #expect(try await chat.post(client, "waits").status == 202)
+                backend.isLocked = true
                 ChatMessageSeal._forgetKeyForTesting()
+                try await relaunch(chat)
+                #expect(chat.sent == ["typed on the Mac"])
+                #expect(FileManager.default.fileExists(atPath: file(chat.id).path) && setAside().isEmpty)
+                #expect(try await chat.post(UUID(), "no").code == "storage_failed")
+                #expect(await chat.delete(client).code == "storage_failed")
+                backend.isLocked = false
+                HostTurnDelivery.nudge()
+                try await waitUntil { chat.status(client) != nil }
+                try await chat.settled()
+                #expect(chat.sent == ["typed on the Mac", "waits"])
             }
-            let client = UUID()
-            try await chat.busy()
-            #expect(try await chat.post(client, "waits").status == 202)
-            backend.isLocked = true
-            ChatMessageSeal._forgetKeyForTesting()
-            try await relaunch(chat)
-            #expect(chat.sent == ["typed on the Mac"])
-            #expect(FileManager.default.fileExists(atPath: file(chat.id).path) && setAside().isEmpty)
-            #expect(try await chat.post(UUID(), "no").code == "storage_failed")
-            #expect(await chat.delete(client).code == "storage_failed")
-            backend.isLocked = false
-            HostTurnDelivery.nudge()
-            try await waitUntil { chat.status(client) != nil }
+        }
+    }
+
+    @Test("with their key gone the messages stay, are told of, and no new key is made over them")
+    func keyMissing() async throws {
+        try await PhoneChat.run {
+            let (chat, other) = (PhoneChat(), PhoneChat())
+            try await LockableKeychain.run { backend in
+                let client = UUID()
+                try await chat.busy()
+                try await chat.post(client, "keep me")
+                let items = backend.all()
+                #expect(!items.isEmpty)
+                backend.replaceAll([:])
+                ChatMessageSeal._forgetKeyForTesting()
+                try await relaunch(chat)
+                #expect(chat.sent == ["typed on the Mac"])
+                #expect(FileManager.default.fileExists(atPath: file(chat.id).path) && setAside().isEmpty)
+                #expect(ChatMessageQueue.shared.unreadable(in: chat.id) == .forGood)
+                #expect(await chat.list().code == "storage_failed")
+                // Nor by a message for another chat.
+                #expect(try await other.post(UUID(), "no key").code == "storage_failed")
+                #expect(backend.all().isEmpty)
+
+                // The Keychain comes back: nothing was lost.
+                backend.replaceAll(items)
+                HostTurnDelivery.nudge()
+                try await waitUntil { chat.status(client) != nil }
+                try await chat.settled()
+                #expect(chat.sent == ["typed on the Mac", "keep me"])
+
+                // Gone for good, and set aside by the person: a new key.
+                backend.replaceAll([:])
+                ChatMessageSeal._forgetKeyForTesting()
+                try await relaunch(chat)
+                await ChatMessageQueue.shared.setUnreadableAside(in: chat.id)
+                #expect(try await chat.post(UUID(), "anew").status == 202)
+                #expect(!backend.all().isEmpty && setAside().count == 1)
+                try await chat.settled()
+            }
+        }
+    }
+
+    @Test("an old copy put back doesn't bring a deleted message back")
+    func oldCopy() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await LockableKeychain.run { _ in
+                let client = UUID()
+                try await chat.busy()
+                try await chat.post(client, "taken back")
+                let copy = try Data(contentsOf: file(chat.id))
+                #expect(await chat.delete(client).status == 200)
+                try copy.write(to: file(chat.id))
+                ChatMessageSeal._forgetKeyForTesting()
+                try await relaunch(chat)
+                #expect(chat.sent == ["typed on the Mac"])
+                #expect(ChatMessageQueue.shared.unreadable(in: chat.id) == .forGood)
+            }
+        }
+    }
+
+    @Test("files set aside don't end the cleanup of attachments nobody owns")
+    func orphans() async throws {
+        try await PhoneChat.run {
+            let manager = FileManager.default
+            let folder = ChatMessageStore.folder.appendingPathComponent("set-aside")
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            let then = Date(timeIntervalSinceNow: -1000)
+            try Data().write(
+                to: folder.appendingPathComponent("\(Int64(then.timeIntervalSince1970 * 1000))-x.json.aside")
+            )
+            let files = [-2000.0, -10].map { age -> URL in
+                let file = ChatMessageStore.folder.appendingPathComponent("\(UUID().uuidString).files")
+                manager.createFile(
+                    atPath: file.path,
+                    contents: Data(),
+                    attributes: [.modificationDate: Date(timeIntervalSinceNow: age)]
+                )
+                return file
+            }
+            _ = await ChatMessageStore.shared.load()
+            // The older one may belong to the file set aside.
+            #expect(files.map { manager.fileExists(atPath: $0.path) } == [true, false])
+        }
+    }
+
+    @Test("switched off, files on disk are neither read, sent nor changed")
+    func switchedOff() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            try await ChatMessageStore.shared.save([record(chat.id, "waits")], chat: chat.id)
+            let before = try Data(contentsOf: file(chat.id))
+            chat.replies.endAll()
+            try await ChatMessagesAPI.withAvailability(false) {
+                await chat.relaunch()
+                HostTurnDelivery.nudge()
+                try await Task.sleep(for: .milliseconds(400))
+                #expect(chat.sent.isEmpty && ChatMessageQueue.shared.currentMessages(in: chat.id).isEmpty)
+                #expect(try Data(contentsOf: file(chat.id)) == before)
+                ChatMessageQueue.shared.chatDeleted(chat.id)
+                ChatMessageStore.shared.flushSync(timeout: 5)
+                #expect(try Data(contentsOf: file(chat.id)) == before)
+            }
+            // Switched on again they are sent.
+            await chat.relaunch()
+            try await waitUntil { chat.sent == ["waits"] }
             try await chat.settled()
-            #expect(chat.sent == ["typed on the Mac", "waits"])
         }
     }
 
@@ -132,46 +241,5 @@ struct ChatMessagesStoreTests {
         #expect(StorageDatabaseCatalog.policyAwareDirectories().contains { $0.url.standardizedFileURL.path == folder })
         #expect(StorageDatabaseCatalog.encryptedFileRoots().contains { $0.standardizedFileURL.path == folder })
         #expect(OsaurusKeychainServices.all.contains(OsaurusKeychainServices.chatMessages))
-    }
-}
-
-/// A Keychain in memory that can be locked.
-private final class LockableKeychain: KeychainBackend, @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [String: Data] = [:]
-    private var locked = false
-    var isLocked: Bool {
-        get { lock.withLock { locked } }
-        set { lock.withLock { locked = newValue } }
-    }
-
-    private func name(_ query: [String: Any]) -> String {
-        "\(query[kSecAttrService as String] ?? "")/\(query[kSecAttrAccount as String] ?? "")"
-    }
-
-    func copyMatching(_ query: [String: Any]) -> (status: OSStatus, result: AnyObject?) {
-        lock.withLock {
-            if locked { return (errSecInteractionNotAllowed, nil) }
-            guard let data = items[name(query)] else { return (errSecItemNotFound, nil) }
-            return (errSecSuccess, data as AnyObject)
-        }
-    }
-    func add(attributes: [String: Any]) -> OSStatus {
-        lock.withLock {
-            if locked { return errSecInteractionNotAllowed }
-            items[name(attributes)] = attributes[kSecValueData as String] as? Data
-            return errSecSuccess
-        }
-    }
-    func update(query: [String: Any], attributes: [String: Any]) -> OSStatus {
-        lock.withLock {
-            if locked { return errSecInteractionNotAllowed }
-            guard items[name(query)] != nil else { return errSecItemNotFound }
-            items[name(query)] = attributes[kSecValueData as String] as? Data
-            return errSecSuccess
-        }
-    }
-    func delete(query: [String: Any]) -> OSStatus {
-        lock.withLock { items.removeValue(forKey: name(query)) == nil ? errSecItemNotFound : errSecSuccess }
     }
 }

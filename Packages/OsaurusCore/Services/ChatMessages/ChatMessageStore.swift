@@ -34,6 +34,8 @@ final class ChatMessageStore: Sendable {
     #if DEBUG
         /// Makes saves fail, as a full disk does.
         let failsForTesting = OSAllocatedUnfairLock(initialState: false)
+        /// Told what every save is about to write.
+        let savesForTesting = OSAllocatedUnfairLock<(@Sendable ([ChatMessageRecord]) -> Void)?>(initialState: nil)
     #endif
 
     private static func chatFile(_ chat: UUID) -> URL {
@@ -72,6 +74,9 @@ final class ChatMessageStore: Sendable {
 
     private func write(_ url: URL) {
         guard let job = pending.withLock({ $0.removeValue(forKey: url) }) else { return }
+        #if DEBUG
+            savesForTesting.withLock { $0 }?(job.records)
+        #endif
         let result = Result {
             if job.records.isEmpty {
                 EncryptedFileStore.removeTwins(forPlaintextURL: url)

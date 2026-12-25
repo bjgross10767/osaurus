@@ -206,47 +206,153 @@ struct ChatMessagesRouteTests {
         }
     }
 
-    @Test("a stream ends when its key is revoked", .timeLimit(.minutes(1)))
-    func revokedKey() async throws {
+    /// A server that checks keys as the app's does, against the real
+    /// revocations, with a phone's key that is on the Mac's list.
+    private func withListedKey(
+        expiresIn: TimeInterval? = nil,
+        onValidate: @escaping @Sendable (AccessKeyInfo) -> Void = { _ in },
+        _ body: @MainActor @Sendable @escaping (ChatsRouteTestServer, PhoneChat, [String: String], AccessKeyInfo)
+            async throws -> Void
+    ) async throws {
         try await PhoneChat.run {
             let chat = PhoneChat()
-            let revoked = OSAllocatedUnfairLock(initialState: false)
-            let nobody = APIKeyValidator(
-                agentAddresses: [],
-                masterAddress: "0x0000000000000000000000000000000000000001",
-                effectiveWhitelist: [],
-                revocationSnapshot: RevocationSnapshot(revokedKeys: [], counterThresholds: [:]),
-                hasKeys: true
+            let end = expiresIn.map { Date(timeIntervalSinceNow: $0) }
+            let info = AccessKeyInfo(
+                id: UUID(),
+                label: "Phone",
+                prefix: "",
+                nonce: UUID().uuidString,
+                cnt: 1,
+                iss: TestKeys.aliceAddress,
+                aud: TestKeys.aliceAddress,
+                createdAt: Date(),
+                expiration: .never,
+                expiresAt: end
             )
-            let server = try await startChatsRouteTestServer(
-                validator: .forAlice(),
-                trustLoopback: true,
-                validatorProvider: { revoked.withLock { $0 } ? nobody : .forAlice() }
+            let token = try TokenBuilder.build(
+                privateKey: TestKeys.alicePrivateKey,
+                iss: info.iss,
+                aud: info.aud,
+                nonce: info.nonce,
+                cnt: info.cnt,
+                exp: end.map { Int($0.timeIntervalSince1970) }
             )
-            let result: Result<Void, any Error>
-            do {
-                let path = "/chats/\(chat.id.uuidString)/events"
-                let events = try await events(
-                    server,
-                    path,
-                    headers: try Routes.ownerKey(),
-                    until: { _ in false },
-                    meanwhile: {
-                        try await waitUntil { ChatEventHub.shared.openStreams == 1 }
-                        try await Task.sleep(for: .milliseconds(100))
-                        revoked.withLock { $0 = true }
-                        APIKeyValidatorEpoch.shared.bump()
-                        chat.replies.endAll()
-                        try await chat.post(UUID(), "not for them")
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let list = try encoder.encode([info])
+            try await LockableKeychain.run { _ in
+                Keychain.write(service: OsaurusKeychainServices.accessKeys, account: "key-metadata", data: list)
+                APIKeyManager.shared.reload()
+                defer {
+                    Keychain._setBackendForTesting(nil)
+                    APIKeyManager.shared.reload()
+                }
+                let server = try await startChatsRouteTestServer(
+                    validator: .forAlice(),
+                    trustLoopback: true,
+                    validatorProvider: {
+                        let validator = APIKeyValidator(
+                            agentAddresses: [],
+                            masterAddress: TestKeys.aliceAddress,
+                            effectiveWhitelist: [TestKeys.aliceAddress],
+                            revocationSnapshot: RevocationStore.shared.snapshot(),
+                            hasKeys: true
+                        )
+                        onValidate(info)
+                        return validator
                     }
                 )
-                #expect(events.map(\.name) == ["state"])
-                try await waitUntil { ChatEventHub.shared.openStreams == 0 }
-                try await chat.settled()
-                result = .success(())
-            } catch { result = .failure(error) }
-            await server.shutdown()
-            try result.get()
+                let result: Result<Void, any Error>
+                do {
+                    result = .success(try await body(server, chat, ["Authorization": "Bearer \(token)"], info))
+                } catch { result = .failure(error) }
+                await server.shutdown()
+                try result.get()
+            }
+        }
+    }
+
+    @Test("revoking a key ends its stream and stops the messages it left", .timeLimit(.minutes(1)))
+    func revokedKey() async throws {
+        try await withListedKey { server, chat, phone, info in
+            let base = "/chats/\(chat.id.uuidString)"
+            let (left, other) = (UUID(), UUID())
+            try await chat.busy()
+            let answer = try await Routes.send(
+                server,
+                "POST",
+                "\(base)/messages",
+                headers: phone,
+                body: message("left by the phone", left)
+            )
+            #expect(answer.status == 202)
+            let events = try await events(
+                server,
+                "\(base)/events",
+                headers: phone,
+                until: { _ in false },
+                meanwhile: {
+                    try await waitUntil { ChatEventHub.shared.openStreams == 1 }
+                    try await Task.sleep(for: .milliseconds(100))
+                    APIKeyManager.shared.revoke(id: info.id)
+                    try await chat.post(other, "not for them")
+                }
+            )
+            #expect(events.map(\.name) == ["state"])
+            try await waitUntil { ChatEventHub.shared.openStreams == 0 }
+            #expect(try await Routes.send(server, "GET", "\(base)/messages", headers: phone).status == 401)
+            chat.replies.endAll()
+            try await waitUntil { chat.status(other) == .done }
+            #expect(chat.sent == ["typed on the Mac", "not for them"])
+            let row = try #require(await chat.message(left))
+            #expect(row["reason"] as? String == "key_revoked" && row["text"] as? String == "left by the phone")
+            try await chat.settled()
+        }
+    }
+
+    @Test("a stream ends when its key does, and one revoked while the request came in never begins")
+    func endedKey() async throws {
+        try await withListedKey(expiresIn: 3) { server, chat, phone, _ in
+            let began = ContinuousClock.now
+            let events = try await events(
+                server,
+                "/chats/\(chat.id.uuidString)/events",
+                headers: phone,
+                until: { _ in false }
+            )
+            #expect(events.map(\.name) == ["state"])
+            // Not only at the next heartbeat, 15 seconds in.
+            #expect(began.duration(to: .now) < .seconds(12))
+            try await waitUntil { ChatEventHub.shared.openStreams == 0 }
+        }
+        // Right after the key was let through.
+        try await withListedKey(onValidate: { info in
+            guard !RevocationStore.shared.isRevoked(address: info.iss, nonce: info.nonce, cnt: info.cnt) else { return }
+            RevocationStore.shared.revokeKey(address: info.iss, nonce: info.nonce)
+        }) { server, chat, phone, _ in
+            let events = try await events(
+                server,
+                "/chats/\(chat.id.uuidString)/events",
+                headers: phone,
+                until: { _ in true }
+            )
+            #expect(events.isEmpty)
+            try await waitUntil { ChatEventHub.shared.openStreams == 0 }
+        }
+    }
+
+    @Test("while the queue can't be read a stream is refused like the list, never shown empty")
+    func unreadableQueue() async throws {
+        try await withServer { server, chat, owner in
+            try FileManager.default.createDirectory(at: ChatMessageStore.folder, withIntermediateDirectories: true)
+            try Data("damaged".utf8).write(
+                to: ChatMessageStore.folder.appendingPathComponent("\(chat.id.uuidString).json")
+            )
+            await chat.relaunch()
+            for path in ["messages", "events"] {
+                let answer = try await Routes.send(server, "GET", "/chats/\(chat.id.uuidString)/\(path)", headers: owner)
+                #expect(answer.status == 500 && answer.text.contains("storage_failed"), "\(path)")
+            }
         }
     }
 
@@ -325,7 +431,7 @@ struct ChatMessagesRouteTests {
                     frame = ""
                     if done(frames) { break }
                 }
-            } catch  where !frames.isEmpty {
+            } catch {
                 // The server hung up in the middle of the response.
             }
             return frames

@@ -238,6 +238,7 @@ struct ChatMessagesEventConnectionTests {
         var reads = true
         /// Whether the caller's key is still good.
         var allowed = true
+        var expiresAt: Date?
         lazy var connection = ChatEventConnection(
             loop: loop,
             transport: .init(
@@ -249,7 +250,8 @@ struct ChatMessagesEventConnectionTests {
                 close: { [unowned self] in closed += 1 },
                 resync: { [unowned self] in resyncs += 1 },
                 isAllowed: { [unowned self] in allowed }
-            )
+            ),
+            expiresAt: expiresAt
         )
         func read() {
             let waiting = promises
@@ -273,6 +275,25 @@ struct ChatMessagesEventConnectionTests {
         wire.connection.stop()
         wire.loop.advanceTime(by: .seconds(60))
         #expect(wire.written.count == 5 && wire.closed == 0)
+    }
+
+    @Test func theStreamEndsWithItsKey() {
+        let wire = Wire()
+        wire.expiresAt = Date(timeIntervalSinceNow: 5)
+        wire.connection.receive(["a"], fresh: true)
+        wire.loop.advanceTime(by: .seconds(4))
+        #expect(wire.closed == 0)
+        // Before the next heartbeat.
+        wire.loop.advanceTime(by: .seconds(1))
+        #expect(wire.closed == 1)
+
+        // The timer stood still while the Mac slept.
+        let slept = Wire()
+        slept.expiresAt = Date(timeIntervalSinceNow: 0.05)
+        slept.connection.receive(["a"], fresh: true)
+        Thread.sleep(forTimeInterval: 0.1)
+        slept.connection.receive(["b"], fresh: false)
+        #expect(slept.written == ["a"] && slept.closed == 1)
     }
 
     @Test func aRevokedKeyEndsTheStream() {

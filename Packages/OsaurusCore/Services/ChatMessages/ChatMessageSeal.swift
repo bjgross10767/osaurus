@@ -121,8 +121,8 @@ enum ChatMessageSeal {
     /// take it: an older copy would then pass after a relaunch.
     @discardableResult
     static func noteNumber(_ number: UInt64, of name: String) -> Bool {
-        guard var all = try? numbers() else { return false }
-        all[name] = max(all[name] ?? 0, number)
+        guard let known = try? numbers() else { return false }
+        let all = known.merging([name: number]) { max($0, $1) }
         cachedNumbers.withLock { $0 = all }
         guard let data = try? JSONEncoder().encode(all) else { return false }
         return write(data, account: numbersAccount)

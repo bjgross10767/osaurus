@@ -260,6 +260,11 @@ final class ChatSessionsManager: ObservableObject {
         upsertInMemory(session)
     }
 
+    #if DEBUG
+        /// Drops the chat from the list only, as before the list was read.
+        func _forgetForTesting(_ id: UUID) { sessions.removeAll { $0.id == id } }
+    #endif
+
     /// Delete a session by ID
     func delete(id: UUID) {
         ChatSessionStore.delete(id: id)
