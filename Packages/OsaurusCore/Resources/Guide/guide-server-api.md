@@ -144,10 +144,12 @@ None of them return thinking, tool arguments or output or document text unless y
  "model": "gemma-4-12b-it-4bit", "coder_model": null, "effort": null,
  "created_at": "2026-12-22T23:12:48.920Z", "updated_at": "2026-12-22T23:20:58.921Z",
  "archived": false, "pinned": false, "source": "chat", "project_id": null,
- "replying": false, "reply_id": null}
+ "waiting_messages": 0, "running_subagents": 0, "replying": false, "reply_id": null}
 ```
 
 `replying` is `true` while a reply is being written, wherever it began; `reply_id` names that reply (`null` when another device writes it).
+
+`waiting_messages` and `running_subagents` are the sidebar's two badges. `waiting_messages` counts messages from other chats that wait to get into this one (not messages you typed or sent from the phone). `running_subagents` counts the subagents the chat is running now, in its reply or in the background, never shell commands or other jobs; it can be above 0 while the chat is not replying. It is `null` when this Mac cannot tell: a chat on a runtime that does not report subagents, or one that runs on another Mac. Both are read with the list; no event carries them. `GET /agents/{id}` lists `chat_activity_counts` in `features`.
 
 `model` is the model picked in the chat (`null` when none). For an agent that runs on Claude Code, `coder_model` is the model Claude Code launches with (`sonnet` unless the agent sets one) and `effort` its effort setting (`null` when it uses Claude Code's default); both are `null` for every other agent. They come from the agent's current settings, not from when the chat ran.
 

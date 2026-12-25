@@ -281,6 +281,7 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
     /// (each notification's turn ends in one).
     private(set) var awaitsBackgroundFollowUp = false
     var isTurnRunning: Bool { decoder.isTurnRunning }
+    var runningSubagentCount: Int? { decoder.subagents.runningCount }
 
     /// The uuid of the message sent last, until a result answers it.
     private var openMessageId: String?
@@ -488,6 +489,7 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
 
     func interruptRecords() -> [Data] {
         interruptedMessageId = openMessageId
+        decoder.stopForegroundSubagents()
         // `cancel_queued`: a message waiting behind a turn Claude Code
         // started itself must not run after Stop. Older CLIs ignore it.
         let record = try? HarnessJSON.encode([

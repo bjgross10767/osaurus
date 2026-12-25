@@ -3642,6 +3642,7 @@ private struct SessionRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var fileChanges = FileChangeSummaryStore.shared
     @ObservedObject private var relay = ChatRelayService.shared
+    @ObservedObject private var subagents = RunningSubagentStore.shared
     @State private var isHovered = false
     /// Local buffer for the rename TextField. Kept on the row (not the
     /// sidebar) so focus churn during popover dismissal cannot desync it
@@ -3733,6 +3734,7 @@ private struct SessionRow: View {
                         fileChangesBadge(summary)
                     }
                     if waitingMessages > 0 { relayWaitingBadge(waitingMessages) }
+                    if runningSubagents > 0 { runningSubagentsBadge(runningSubagents) }
                     Spacer(minLength: 0)
                 }
                 Group {
@@ -3939,6 +3941,10 @@ private struct SessionRow: View {
                 .compactMap { $0 }.joined(separator: ", ")))
             if waitingMessages > 0 {
                 relayWaitingBadge(waitingMessages)
+                    .padding(.leading, environmentTheme.space.s4)
+            }
+            if runningSubagents > 0 {
+                runningSubagentsBadge(runningSubagents)
                     .padding(.leading, environmentTheme.space.s4)
             }
             // The age and the ⋯ share one slot; the menu stays mounted so it
@@ -4228,6 +4234,30 @@ private struct SessionRow: View {
     /// Messages other chats sent here that wait for this chat to be free or
     /// for the chat relay's pacing. They arrive by themselves.
     private var waitingMessages: Int { relay.waitingCount(for: session.id) }
+
+    private var runningSubagents: Int { subagents.count(for: session.id) }
+
+    /// The waiting badge's shape, in the accent color; information only.
+    private func runningSubagentsBadge(_ count: Int) -> some View {
+        let color = theme.status.info.foreground
+        return HStack(spacing: theme.space.s2) {
+            Image(systemName: "person.2")
+                .glyphSize(.tiny, weight: .bold)
+            Text(verbatim: "\(count)")
+                .componentInspectionText(
+                    41, role: .caption, fallback: .micro, monospacedDigit: true, weight: 600, theme: theme)
+        }
+        .foregroundColor(color)
+        .padding(.horizontal, theme.space.s4)
+        .frame(height: 14)
+        .background(
+            RoundedRectangle(cornerRadius: theme.radius.small, style: .continuous)
+                .fill(theme.wash(behind: color))
+        )
+        .help(Text("\(count) subagents running", bundle: .module))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("\(count) subagents running", bundle: .module))
+    }
 
     private func deliverWaitingMessages() {
         ChatRelayService.shared.deliverWaitingMessages(to: session.id)

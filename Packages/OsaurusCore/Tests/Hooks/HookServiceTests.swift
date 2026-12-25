@@ -13,9 +13,15 @@ import Testing
 
 @testable import OsaurusCore
 
+private struct HookProbeError: LocalizedError {
+    var errorDescription: String? { "probe blew up" }
+}
+
 private final class HookProbeTool: OsaurusTool, PermissionedTool, @unchecked Sendable {
     let name: String
     let description = "Test-only hook probe."
+    /// What the body does instead of succeeding.
+    var failure: (@Sendable () throws -> String)?
     let parameters: JSONValue? = nil
     let requirements: [String] = []
     let defaultPermissionPolicy: ToolPermissionPolicy = .auto
@@ -25,6 +31,7 @@ private final class HookProbeTool: OsaurusTool, PermissionedTool, @unchecked Sen
 
     func execute(argumentsJSON: String) async throws -> String {
         receivedArguments.append(argumentsJSON)
+        if let failure { return try failure() }
         return ToolEnvelope.success(tool: name, text: "ran")
     }
 }
@@ -368,6 +375,271 @@ struct HookServiceTests {
             // The approval phase ran the hook once; execute reused its result.
             #expect(sandbox.loggedInputs.filter { $0["tool_name"] as? String == allowed.name }.count == 1)
             #expect(allowed.receivedArguments.count == 1)
+        }
+    }
+
+    /// A config whose PostToolUseFailure hook echoes `additionalContext`, plus
+    /// a PostToolUse hook that would show up if it fired on a failure.
+    private func failureRuntime(_ sandbox: HookSandbox, note: String = "failure note") throws -> HookRuntime {
+        let failed = try sandbox.script(
+            "failed.sh",
+            #"echo '{"hookSpecificOutput": {"hookEventName": "PostToolUseFailure", "additionalContext": "\#(note)"}}'"#
+        )
+        let succeeded = try sandbox.script("succeeded.sh", "exit 0")
+        return try sandbox.writeConfig(
+            """
+            {"hooks": {
+              "PostToolUseFailure": [{"matcher": "hook_probe_.*", "hooks": [{"type": "command", "command": "\(failed)"}]}],
+              "PostToolUse": [{"hooks": [{"type": "command", "command": "\(succeeded)"}]}]
+            }}
+            """
+        )
+    }
+
+    @Test func thrownErrorFiresPostToolUseFailureOnceWithClaudeCodeInput() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let runtime = try failureRuntime(sandbox)
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_throws")
+            tool.failure = { throw HookProbeError() }
+            try fixture.register(tool)
+            let result = try await HookService.$runtimeOverride.withValue(runtime) {
+                try await ChatExecutionContext.$currentToolCallId.withValue("call_f") {
+                    try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: #"{"x":1}"#)
+                }
+            }
+            #expect(ToolEnvelope.isError(result))
+            let object = try #require(try JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])
+            #expect(object[HookService.resultContextKey] as? [String] == ["failure note"])
+            let inputs = sandbox.loggedInputs
+            #expect(inputs.count == 1)
+            let input = try #require(inputs.first)
+            #expect(input["hook_event_name"] as? String == "PostToolUseFailure")
+            #expect(input["tool_name"] as? String == "hook_probe_throws")
+            #expect((input["tool_input"] as? [String: Any])?["x"] as? Int == 1)
+            #expect(input["tool_use_id"] as? String == "call_f")
+            #expect((input["error"] as? String)?.contains("probe blew up") == true)
+            #expect(input["is_interrupt"] as? Bool == false)
+            #expect(input["duration_ms"] is Int)
+            #expect(input["origin"] as? String == "chat")
+            #expect(input["cwd"] is String)
+        }
+    }
+
+    @Test func aLongNoteOnAnErrorEnvelopeStaysAFailure() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let runtime = try failureRuntime(sandbox, note: String(repeating: "n", count: 5_000))
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_long")
+            tool.failure = { ToolEnvelope.failure(kind: .executionError, message: "no", tool: "hook_probe_long") }
+            try fixture.register(tool)
+            let result = try await HookService.$runtimeOverride.withValue(runtime) {
+                try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+            }
+            #expect(ToolEnvelope.isError(result))
+            #expect(!ToolEnvelope.isSuccess(result))
+            #expect(result.contains("nnnn"))
+        }
+    }
+
+    @Test func exitTwoAndABlockOnlyAddFeedbackToTheFailure() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let two = try sandbox.script("two.sh", "echo 'look here' >&2\nexit 2")
+        let block = try sandbox.script(
+            "block.sh",
+            #"echo '{"decision": "block", "reason": "and here", "hookSpecificOutput": {"hookEventName": "PostToolUseFailure", "updatedToolOutput": "fine"}}'"#
+        )
+        let runtime = try sandbox.writeConfig(
+            #"{"hooks": {"PostToolUseFailure": [{"hooks": [{"type": "command", "command": "\#(two)"}, {"type": "command", "command": "\#(block)"}]}]}}"#
+        )
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_feedback")
+            tool.failure = { throw HookProbeError() }
+            try fixture.register(tool)
+            let result = try await HookService.$runtimeOverride.withValue(runtime) {
+                try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+            }
+            #expect(ToolEnvelope.isError(result))
+            let object = try #require(try JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])
+            #expect(object[HookService.resultContextKey] as? [String] == ["look here", "and here"])
+        }
+    }
+
+    @Test func successRefusalsAndUnstartedCallsDoNotFirePostToolUseFailure() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let runtime = try failureRuntime(sandbox)
+        let deny = try sandbox.script("deny.sh", "exit 2")
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_quiet")
+            try fixture.register(tool)
+            func call(_ runtime: HookRuntime) async throws -> String {
+                try await HookService.$runtimeOverride.withValue(runtime) {
+                    try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+                }
+            }
+            func fired() -> Bool {
+                sandbox.loggedInputs.contains { $0["hook_event_name"] as? String == "PostToolUseFailure" }
+            }
+            _ = try await call(runtime)
+            #expect(!fired())
+            for kind in [ToolEnvelope.Kind.rejected, .userDenied, .permissionDenied] {
+                tool.failure = { ToolEnvelope.failure(kind: kind, message: "no") }
+                #expect(ToolEnvelope.isError(try await call(runtime)))
+            }
+            tool.failure = { throw CancellationError() }
+            #expect(ToolEnvelope.isError(try await call(runtime)))
+            #expect(!fired())
+
+            // Denied on the approval card, and by policy: the body never runs.
+            tool.failure = { throw HookProbeError() }
+            let ran = tool.receivedArguments.count
+            ToolRegistry.shared.setPolicy(.deny, for: tool.name)
+            await #expect(throws: (any Error).self) { try await call(runtime) }
+            ToolRegistry.shared.setPolicy(.ask, for: tool.name)
+            await #expect(throws: (any Error).self) {
+                try await ChatExecutionContext.$denyUnapprovedToolPrompts.withValue(true) {
+                    try await call(runtime)
+                }
+            }
+            ToolRegistry.shared.setPolicy(.auto, for: tool.name)
+
+            let denied = try sandbox.writeConfig(
+                """
+                {"hooks": {
+                  "PreToolUse": [{"hooks": [{"type": "command", "command": "\(deny)"}]}],
+                  "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "\(deny)"}]}]
+                }}
+                """
+            )
+            #expect(ToolEnvelope.isError(try await call(denied)))
+            #expect(tool.receivedArguments.count == ran)
+            #expect(!fired())
+        }
+    }
+
+    @Test func postToolUseFailureSkipsOutsideSurfacesAndFailsOpen() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let runtime = try failureRuntime(sandbox)
+        let crash = try sandbox.script("crash.sh", "echo '{broken'\nexit 1")
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_open")
+            tool.failure = { throw HookProbeError() }
+            try fixture.register(tool)
+            let external = try await HookService.$runtimeOverride.withValue(runtime) {
+                try await ChatExecutionContext.$isExternalSurface.withValue(true) {
+                    try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+                }
+            }
+            #expect(!external.contains("failure note"))
+            #expect(sandbox.loggedInputs.isEmpty)
+
+            let crashing = try sandbox.writeConfig(
+                #"{"hooks": {"PostToolUseFailure": [{"hooks": [{"type": "command", "command": "\#(crash)"}]}]}}"#
+            )
+            let result = try await HookService.$runtimeOverride.withValue(crashing) {
+                try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+            }
+            #expect(sandbox.loggedInputs.count == 1)
+            #expect(ToolEnvelope.isError(result))
+            #expect(!result.contains(HookService.resultContextKey))
+        }
+    }
+
+    /// The exact field set of the two tool events. The hook scripts pin the
+    /// same shape (MCP-Server, tests/test_hook_osaurus_skill_tools.py).
+    @Test func toolEventInputShapeIsPinned() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let runtime = try failureRuntime(sandbox)
+        let common: Set<String> = [
+            "hook_event_name", "cwd", "origin", "session_id", "tool_name", "tool_input", "tool_use_id",
+            "duration_ms",
+        ]
+        let optional: Set<String> = ["model", "osaurus_agent_id"]
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_shape")
+            try fixture.register(tool)
+            func call() async throws {
+                _ = try await HookService.$runtimeOverride.withValue(runtime) {
+                    try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+                }
+            }
+            try await call()
+            tool.failure = { throw HookProbeError() }
+            try await call()
+            let inputs = sandbox.loggedInputs
+            try #require(inputs.count == 2)
+            #expect(Set(inputs[0].keys).subtracting(optional) == common.union(["tool_response"]))
+            #expect(Set(inputs[1].keys).subtracting(optional) == common.union(["error", "is_interrupt"]))
+            let response = try #require(inputs[0]["tool_response"] as? [String: Any])
+            #expect(response["ok"] as? Bool == true)
+            #expect((response["result"] as? [String: Any])?["text"] as? String == "ran")
+            let error = try #require(inputs[1]["error"] as? String)
+            #expect(error.hasPrefix(#"{"ok":false,"#))
+        }
+    }
+
+    @Test func aNonZeroExitFiresOnlyPostToolUseFailure() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let runtime = try failureRuntime(sandbox)
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_exit")
+            try fixture.register(tool)
+            func call(_ payload: [String: any Sendable]) async throws -> String {
+                let envelope = ToolEnvelope.success(tool: tool.name, result: payload)
+                tool.failure = { envelope }
+                return try await HookService.$runtimeOverride.withValue(runtime) {
+                    try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+                }
+            }
+            let failed = try await call(["exit_code": 2, "stderr": "no such thing", "stdout": "partial"])
+            #expect(ToolEnvelope.isSuccess(failed))
+            #expect(failed.contains("failure note"))
+            #expect(sandbox.loggedInputs.count == 1)
+            #expect(sandbox.loggedInputs.first?["hook_event_name"] as? String == "PostToolUseFailure")
+            #expect(sandbox.loggedInputs.first?["error"] as? String == "Exit code 2\nno such thing\npartial")
+
+            // A clean exit, and a command the person stopped, are not failures.
+            _ = try await call(["exit_code": 0, "stdout": "fine"])
+            _ = try await call(["exit_code": 15, "killed_by": "user"])
+            let later = sandbox.loggedInputs.dropFirst().compactMap { $0["hook_event_name"] as? String }
+            #expect(later == ["PostToolUse", "PostToolUse"])
+        }
+    }
+
+    @Test func aSlowFailureHookIsCutOffAtItsTimeoutAndHooksOffRunsNothing() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let slow = try sandbox.script("slow.sh", "sleep 30")
+        let runtime = try sandbox.writeConfig(
+            #"{"hooks": {"PostToolUseFailure": [{"hooks": [{"type": "command", "command": "\#(slow)", "timeout": 1}]}]}}"#
+        )
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_slow")
+            tool.failure = { throw HookProbeError() }
+            try fixture.register(tool)
+            func call(_ runtime: HookRuntime) async throws -> String {
+                try await HookService.$runtimeOverride.withValue(runtime) {
+                    try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+                }
+            }
+            var off = runtime
+            off.enabled = false
+            let untouched = try await call(off)
+            #expect(sandbox.loggedInputs.isEmpty)
+
+            let started = Date()
+            let result = try await call(runtime)
+            // 1 s timeout, then at most the kill and drain graces.
+            #expect(Date().timeIntervalSince(started) < 10)
+            #expect(sandbox.loggedInputs.count == 1)
+            #expect(result == untouched)
         }
     }
 

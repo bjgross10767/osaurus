@@ -155,6 +155,14 @@ public struct ClaudeCodeStreamDecoder: Sendable {
 
     public init() {}
 
+    /// The subagents running now, followed from the same frames.
+    private(set) var subagents = ClaudeCodeSubagentTracker()
+
+    /// Stop was sent: the reply's own subagents end with it.
+    mutating func stopForegroundSubagents() {
+        subagents.endForegroundCalls()
+    }
+
     /// Decode one NDJSON line. Returns zero or more events.
     ///
     /// Unparseable or unrecognized lines yield `[]` rather than throwing: the
@@ -167,6 +175,7 @@ public struct ClaudeCodeStreamDecoder: Sendable {
             let type = root["type"] as? String
         else { return [] }
         lineMessageIds = Self.messageIds(root)
+        subagents.note(type: type, frame: root)
 
         switch type {
         case "stream_event":

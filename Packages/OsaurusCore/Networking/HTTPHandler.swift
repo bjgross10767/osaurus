@@ -5355,13 +5355,14 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// prompt into that chat (`DispatchSessionContinuation`).
     /// `run_attachments`, `dispatch_attachments`: those routes take
     /// `osaurus_attachments` from the owner (`RequestAttachments`).
+    /// `chat_activity_counts`: chat rows carry `waiting_messages` and `running_subagents`.
     /// `chat_messages`: `/chats/{id}/messages`, `/events` and `/stop`, and `replying` on chat rows
     /// (`ChatMessagesAPI`), once those are released.
     static var connectFeatures: [String] {
         [
             "session_create", "host_history", "conversation_events", "caller_v2", "context_usage",
             "voice_call_context", HostedWorkflowHost.feature, "dispatch_continue", "run_attachments",
-            "dispatch_attachments",
+            "dispatch_attachments", "chat_activity_counts",
         ] + (ChatMessagesAPI.isAvailable ? ["chat_messages"] : [])
     }
 

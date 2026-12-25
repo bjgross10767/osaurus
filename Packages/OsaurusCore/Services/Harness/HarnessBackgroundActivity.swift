@@ -83,6 +83,25 @@ enum HarnessActivityRelay {
         }
     }
 
+    private static var lastSubagentSequence: [UUID: UInt64] = [:]
+
+    /// The harness's running subagents, ordered the same way.
+    nonisolated static func reportSubagents(chatId: UUID, count: Int) {
+        let sequence = counter.withLock { value -> UInt64 in
+            value += 1
+            return value
+        }
+        Task { @MainActor in
+            applySubagents(chatId: chatId, count: count, sequence: sequence, store: .shared)
+        }
+    }
+
+    static func applySubagents(chatId: UUID, count: Int, sequence: UInt64, store: RunningSubagentStore) {
+        if let last = lastSubagentSequence[chatId], last >= sequence { return }
+        lastSubagentSequence[chatId] = sequence
+        store.reportHarness(chatId, count: count)
+    }
+
     static func apply(chatId: UUID, active: Bool, sequence: UInt64, monitor: SessionActivityMonitor) {
         if let last = lastSequence[chatId], last >= sequence { return }
         lastSequence[chatId] = sequence

@@ -35,6 +35,10 @@ extension View {
     func composerSessionEnvironment(_ session: ChatSession) -> some View {
         environment(\.composerGeneration, session.composerGeneration)
             .environment(
+                \.composerQuestionOpen,
+                session.promptQueue.current != nil || !session.hostApprovals.isEmpty || !session.hostPrompts.isEmpty
+            )
+            .environment(
                 \.composerFastMode,
                 ComposerFastModeContext(
                     chatId: session.sessionId,

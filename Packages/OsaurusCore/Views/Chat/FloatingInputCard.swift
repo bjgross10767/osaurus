@@ -34,6 +34,9 @@ enum ModelPinReason: Equatable {
 
 struct FloatingInputCard: View {
     @Environment(\.composerAllowsWorkflowSelection) private var allowsWorkflowSelection
+    @Environment(\.composerQuestionOpen) private var questionCardOpen
+    /// The "?" shortcuts card. The "?" itself is held back while it is open.
+    @State private var showShortcutsPanel = false
     @ObservedObject private var alignmentPreparation = AlignmentPreparationState.shared
     @Binding var text: String
     @Binding var selectedModel: String?
@@ -949,8 +952,22 @@ struct FloatingInputCard: View {
         .animation(theme.motion.springAnimation, value: composerLock == nil)
     }
 
-    private var inputCardWithAnchoredMenus: some View {
+    private var inputCardWithShortcuts: some View {
         inputCard
+            .composerShortcutsCard(
+                isPresented: $showShortcutsPanel,
+                context: ComposerShortcutsCardContext(
+                    conversation: inputHistoryKey,
+                    generation: composerGeneration,
+                    attachmentCount: pendingAttachments.count,
+                    questionOpen: questionCardOpen,
+                    locked: !composerEditable
+                )
+            )
+    }
+
+    private var inputCardWithAnchoredMenus: some View {
+        inputCardWithShortcuts
         // Seasonal snow settles on this card's top edge (see `WrappedSnowPile`).
         .wrappedSnowPileSurface(cornerRadius: composerRadius)
         .lessonAnchor("lessons.composer", radius: composerRadius)
@@ -1006,6 +1023,8 @@ struct FloatingInputCard: View {
         )
         .onChange(of: composerText.text) { _, newValue in
             onDraftChange?(newValue)
+                // Text that arrived some other way (paste, dictation, recall).
+                if !newValue.isEmpty { showShortcutsPanel = false }
             // Reset popup selection whenever the typed query changes.
             // Attached here (inside the text observation scope) so the
             // change is detected on scope re-renders — the card itself
@@ -1248,6 +1267,7 @@ struct FloatingInputCard: View {
                 }
             }
             .onChange(of: showVoiceOverlay) { _, isShowing in
+                showShortcutsPanel = false
                 if isShowing {
                     pauseTimerCancellable = Timer.publish(every: 0.1, on: .main, in: .common)
                         .autoconnect()
@@ -2016,6 +2036,7 @@ extension FloatingInputCard {
         // new run kickoff). 300 ms covers the longest observed
         // cascade with margin. Covers both fresh sends and queueing.
         textViewFocusController.lockFocus(for: 0.3)
+        showShortcutsPanel = false
         localText = ""
         text = ""
         // Sending resets history navigation; the sent text becomes the
@@ -2193,7 +2214,9 @@ extension FloatingInputCard {
     /// Return/Enter in the text field: apply the highlighted popup entry when a
     /// popup is open, otherwise send the message.
     private func handleInputCommit() {
-        if showSlashPopup {
+        if showShortcutsPanel {
+            showShortcutsPanel = false
+        } else if showSlashPopup {
             let cmds = slashFilteredCommands
             if cmds.indices.contains(slashSelectedIndex) {
                 applySlashCommand(cmds[slashSelectedIndex])
@@ -2235,6 +2258,10 @@ extension FloatingInputCard {
 
     /// Dismiss completion without rewriting any part of the draft.
     private func handlePopupEscape() -> Bool {
+        if showShortcutsPanel {
+            showShortcutsPanel = false
+            return true
+        }
         if showSlashPopup {
             dismissedSlashQuery = activeSlashQuery
             return true
@@ -2244,6 +2271,26 @@ extension FloatingInputCard {
             return true
         }
         return false
+    }
+
+    /// "?" in the empty composer. See `ComposerShortcutsTrigger`.
+    private func handleTypedText(_ typed: String) -> ComposerShortcutsTrigger.Action {
+        let action = ComposerShortcutsTrigger.action(
+            typed: typed,
+            context: .init(
+                isPanelOpen: showShortcutsPanel,
+                isDraftEmpty: localText.isEmpty,
+                hasAttachments: !pendingAttachments.isEmpty,
+                isComposing: isComposing,
+                hasCompetingPopup: showSlashPopup || showAtPopup || showWorkflowPicker || questionCardOpen
+            )
+        )
+        switch action {
+        case .open: showShortcutsPanel = true
+        case .close, .closeAndInsert: showShortcutsPanel = false
+        case .passThrough: break
+        }
+        return action
     }
 
     private func handleBuiltInSlashAction(_ name: String) {
@@ -7132,7 +7179,8 @@ extension FloatingInputCard {
             onShiftCommit: nil,
             onArrowUp: { handleInputArrowUp() },
             onArrowDown: { handleInputArrowDown() },
-            onEscape: (showSlashPopup || showAtPopup) ? { handlePopupEscape() } : nil,
+            onEscape: (showSlashPopup || showAtPopup || showShortcutsPanel) ? { handlePopupEscape() } : nil,
+            onTypedText: { handleTypedText($0) },
             onPasteText: { pasted in
                 // Off in Settings ▸ Conversation ▸ Collapse Long Pastes: return false so
                 // the text view inserts the paste as plain text. Dictation tools that

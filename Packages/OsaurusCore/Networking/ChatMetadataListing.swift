@@ -25,22 +25,43 @@ enum ChatMetadataListing {
         var search: String?
     }
 
-    /// What rows say about agents: names, and the Claude Code settings of
-    /// the agents a Claude Code harness runs.
+    /// The live numbers on a row, from the same stores as the sidebar's
+    /// badges.
+    struct Activity {
+        var waitingMessages: [UUID: Int] = [:]
+        var runningSubagents: [UUID: Int] = [:]
+
+        @MainActor
+        static func current() -> Activity {
+            Activity(
+                waitingMessages: ChatRelayService.shared.waitingCounts,
+                runningSubagents: RunningSubagentStore.shared.counts
+            )
+        }
+    }
+
+    /// What rows say about agents: names, the Claude Code settings of the
+    /// agents a Claude Code harness runs, and those whose subagents the app
+    /// can't see. Carries the rows' live activity too.
     struct Agents {
         var names: [UUID: String] = [:]
         var claudeCode: [UUID: ClaudeCodeAgentConfig] = [:]
+        /// Agents run by a harness that doesn't report its subagents.
+        var unreportedSubagents: Set<UUID> = []
+        var activity = Activity()
 
         @MainActor
         static func current() -> Agents {
             let manager = AgentManager.shared
             var agents = Agents()
+            agents.activity = .current()
             for agent in manager.agents where agents.names[agent.id] == nil {
                 agents.names[agent.id] = agent.name
-                if let harness = manager.effectiveRuntime(for: agent).harnessId,
-                    HarnessRuntimeStore.shared.runtime(id: harness)?.kind == .claudeCode
-                {
+                guard let harness = manager.effectiveRuntime(for: agent).harnessId else { continue }
+                if HarnessRuntimeStore.shared.runtime(id: harness)?.kind == .claudeCode {
                     agents.claudeCode[agent.id] = manager.effectiveClaudeCodeConfig(for: agent.id)
+                } else {
+                    agents.unreportedSubagents.insert(agent.id)
                 }
             }
             return agents
@@ -119,6 +140,8 @@ enum ChatMetadataListing {
     /// metadata the chat window already shows. `model` is the chat's selected
     /// model; `coder_model` and `effort` are what a Claude Code harness agent
     /// launches with now (null for other agents, and `effort` when unset).
+    /// `running_subagents` is null when the app can't tell: a harness that
+    /// doesn't report them, or a chat that runs on another Mac.
     /// `replying` and `reply_id` say whether a reply is being written now;
     /// left out without `replies` (a caller who may not read chat content).
     static func row(
@@ -129,6 +152,10 @@ enum ChatMetadataListing {
         let agentId = session.agentId ?? Agent.defaultId
         let model = session.selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let claudeCode = agents.claudeCode[agentId]
+        // A count the sidebar shows is always sent; only a zero can be unknown.
+        let subagents = agents.activity.runningSubagents[session.id] ?? 0
+        let runsElsewhere = session.workspace.map { !$0.isServedForTeammate } ?? false
+        let unknown = subagents == 0 && (runsElsewhere || agents.unreportedSubagents.contains(agentId))
         let row: [String: Any] = [
             "id": session.id.uuidString,
             "title": session.title,
@@ -143,6 +170,8 @@ enum ChatMetadataListing {
             "pinned": session.pinned,
             "source": session.source.rawValue,
             "project_id": session.projectId.map { $0.uuidString as Any } ?? NSNull(),
+            "waiting_messages": agents.activity.waitingMessages[session.id] ?? 0,
+            "running_subagents": unknown ? NSNull() as Any : subagents,
         ]
         return row.merging(replies?.fields(for: session.id) ?? [:]) { row, _ in row }
     }
