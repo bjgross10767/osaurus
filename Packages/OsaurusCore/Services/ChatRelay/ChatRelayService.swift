@@ -294,7 +294,7 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
         let turnId = offered[chatId].flatMap { $0.text == text ? $0.turnId : nil } ?? UUID()
         offered[chatId] = (text, turnId)
         HostTurnDelivery.offer(text, turnId: turnId, to: chatId) { [weak self] outcome in
-            if outcome != .busy { self?.offered[chatId] = nil }
+            if outcome == .accepted || outcome == .gone { self?.offered[chatId] = nil }
             done(outcome)
         }
     }
@@ -326,6 +326,10 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
             return .recorded
         }
         guard var stored = ChatSessionStore.load(id: chatId) else {
+            // Not gone while the store is still opening, or it could not read a chat it lists.
+            guard ConversationStores.current.isOpenNonBlocking, ChatSessionStore.pendingSave(id: chatId) == nil,
+                !ChatSessionsManager.shared.sessions.contains(where: { $0.id == chatId })
+            else { return .busy }
             Self.log.notice("dropped an acknowledgement for \(chatId, privacy: .public): the chat is gone")
             return .gone
         }

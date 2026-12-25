@@ -267,6 +267,7 @@ final class ChatSessionsManager: ObservableObject {
         }
         sessions.removeAll { $0.id == id }
         AttentionProducers.conversationDeleted(id)
+        ChatDraftStore.shared.discardQueue(for: .session(id))
         // Drop the session's file history and collect its now-unreferenced
         // snapshot blobs.
         Task { await FileChangeJournal.shared.purgeSession(id.uuidString) }
@@ -307,6 +308,7 @@ final class ChatSessionsManager: ObservableObject {
         sessions.removeAll { idSet.contains($0.id) }
         for id in ids {
             AttentionProducers.conversationDeleted(id)
+            ChatDraftStore.shared.discardQueue(for: .session(id))
             Task { await FileChangeJournal.shared.purgeSession(id.uuidString) }
             Task { await HarnessSessionManager.shared.close(chatId: id) }
         }

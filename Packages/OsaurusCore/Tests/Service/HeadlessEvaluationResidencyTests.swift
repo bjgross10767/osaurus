@@ -224,8 +224,14 @@ struct HeadlessEvaluationResidencyTests {
             #expect(values.first?.requestSource == .evaluation)
             #expect(session.source == .delegation)
             #expect(!session.isStreaming)
-            session.queuedSend = .init(text: "Reply ok again.", attachments: [], oneOffSkillId: nil,
-                inferenceSourceOverride: .evaluation)
+            session.queuedSends = [
+                .init(
+                    text: "Reply ok again.",
+                    attachments: [],
+                    oneOffSkillId: nil,
+                    inferenceSourceOverride: .evaluation
+                )
+            ]
             session.sendNowInterrupting()
             let sendTask2 = try #require(session.currentSendTaskForTesting)
             await sendTask2.value

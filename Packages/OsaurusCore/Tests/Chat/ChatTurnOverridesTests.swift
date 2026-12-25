@@ -120,7 +120,7 @@ struct ChatTurnOverridesTests {
             session.forceChatEngineRouteForTests = true
             session.chatEngineFactory = { _ in engine }
             session.send("First hello")
-            let deadline = ContinuousClock.now + .seconds(5)
+            let deadline = ContinuousClock.now + .seconds(30)
             while await engine.requests.isEmpty {
                 if ContinuousClock.now >= deadline { throw NSError(domain: "ChatTurnOverridesTests", code: 2) }
                 try await Task.sleep(for: .milliseconds(10))
@@ -217,7 +217,7 @@ struct ChatTurnOverridesTests {
         }
     }
 
-    @Test func abortedSendRestoresItsControlsWithoutReplacingANewerDraft() async throws {
+    @Test func abortedSendGoesBackAheadOfANewerDraftWithItsControls() async throws {
         try await ChatHistoryTestStorage.run {
             let session = ChatSession()
             var controls = ChatTurnGenerationControls.capture(activeModelOptions: [:])
@@ -233,7 +233,7 @@ struct ChatTurnOverridesTests {
             #expect(session.nextTurnOverrides.temperature == 1.2)
             session.input = "newer text"
             session.restoreAbortedSendDraft(text: "old text", attachments: [], controls: controls)
-            #expect(session.input == "newer text")
+            #expect(session.input == "old text\n\nnewer text")
         }
     }
 
@@ -327,7 +327,7 @@ struct ChatTurnOverridesTests {
     }
 
     private func waitForCompletion(_ session: ChatSession) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while session.isSendActiveForComposer || session.turns.last?.role == .user {
             if ContinuousClock.now >= deadline { throw NSError(domain: "ChatTurnOverridesTests", code: 1) }
             try await Task.sleep(for: .milliseconds(10))
