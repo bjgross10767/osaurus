@@ -210,7 +210,9 @@ struct ChatMessagesRouteTests {
     /// revocations, with a phone's key that is on the Mac's list.
     private func withListedKey(
         expiresIn: TimeInterval? = nil,
-        revocations: @escaping @Sendable (AccessKeyInfo) -> RevocationSnapshot = { _ in RevocationStore.shared.snapshot() },
+        revocations: @escaping @Sendable (AccessKeyInfo) -> RevocationSnapshot = { _ in
+            RevocationStore.shared.snapshot()
+        },
         _ body:
             @MainActor @Sendable @escaping (ChatsRouteTestServer, PhoneChat, [String: String], AccessKeyInfo)
             async throws -> Void
