@@ -69,8 +69,8 @@ PreToolUse, PostToolUse and PostToolUseFailure match the Osaurus tool name (`she
 | Event | When | Can block |
 | :- | :- | :- |
 | `PreToolUse` | After a tool call's arguments pass validation, before the approval card and the tool body. | Yes |
-| `PostToolUse` | After a tool call succeeds. Not after a failed one. | No (feedback only) |
-| `PostToolUseFailure` | After a tool call that ran ends in failure (a thrown error or an error result). See [Failed calls](#failed-calls). | No (feedback only) |
+| `PostToolUse` | After a tool call succeeds. Not after a failed one, or a command that exited non-zero. | No (feedback only) |
+| `PostToolUseFailure` | After a tool call that ran ends in failure (a thrown error, an error result or a non-zero exit). See [Failed calls](#failed-calls). | No (feedback only) |
 | `UserPromptSubmit` | When you send a typed message in a chat, before the model sees it. | Yes |
 | `SessionStart` | Before the first message of a new chat reaches the model (source `startup`). | No |
 | `Stop` | When a turn ends cleanly (not after you press Stop or on an error). | Yes (keeps the agent working) |
@@ -85,9 +85,9 @@ In a parallel tool batch, PreToolUse runs for each call while approvals are reso
 
 PostToolUseFailure fires once for a call whose tool body ran and came back as a failure. It does not fire when the call never ran or was refused: an unknown tool, arguments that fail validation before the tool starts, a PreToolUse deny, a Deny on the approval card or a policy refusal. A result of kind `rejected`, `user_denied` or `permission_denied` counts as a refusal even when the tool itself returns it. A cancelled call does not fire it either.
 
-A shell command that exits non-zero is a successful `shell_run` result in Osaurus (with `exit_code` in it), so it fires PostToolUse, not PostToolUseFailure. Claude Code treats that as a failure.
+A command that exits non-zero (`shell_run`, `sandbox_exec`) fires PostToolUseFailure instead of PostToolUse, as in Claude Code, although Osaurus still shows the model a successful result carrying `exit_code`. Its `error` is `Exit code N` on the first line, then stderr and stdout. A command you stop yourself is not a failure.
 
-The hook cannot block or change the result; the call stays failed.
+The hook cannot block or change the result; it can only add text next to it.
 
 ## Input
 
@@ -110,7 +110,7 @@ Event fields:
 | :- | :- |
 | PreToolUse | `tool_name`, `tool_input` (the validated arguments), `tool_use_id` |
 | PostToolUse | `tool_name`, `tool_input`, `tool_response` (the tool's result envelope), `tool_use_id`, `duration_ms` |
-| PostToolUseFailure | `tool_name`, `tool_input`, `tool_use_id`, `error` (the failed result as the model receives it, usually the JSON envelope with `ok: false`, `kind` and `message`), `is_interrupt` (always `false`), `duration_ms` |
+| PostToolUseFailure | `tool_name`, `tool_input`, `tool_use_id`, `error` (the failed result as the model receives it, usually the JSON envelope with `ok: false`, `kind` and `message`; for a non-zero exit, `Exit code N` and the output), `is_interrupt` (always `false`), `duration_ms` |
 | UserPromptSubmit | `prompt` |
 | SessionStart | `source` (`startup`) |
 | Stop | `stop_hook_active`, `last_assistant_message` |

@@ -61,8 +61,9 @@ extension ToolRegistry {
     }
 
     /// PostToolUse for a call that succeeded, or PostToolUseFailure for one
-    /// whose body ran and failed, then any PreToolUse context. A failure hook
-    /// only adds notes: the result stays the failure it was.
+    /// whose body ran and failed (a non-zero exit counts), then any
+    /// PreToolUse context. A failure hook only adds notes: the result stays
+    /// what it was.
     func applyPostToolHooks(
         name: String,
         argumentsJSON: String,
@@ -74,27 +75,47 @@ extension ToolRegistry {
         var final = result
         var notes = preToolContext
         let durationMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
-        if !ToolEnvelope.isError(result) {
-            if let post = await HookService.postToolUse(
+        let isError = ToolEnvelope.isError(result)
+        let failure =
+            isError
+            ? (bodyRan && Self.isHookableFailure(result) ? result : nil)
+            : Self.nonZeroExitError(result)
+        if let failure {
+            if !Task.isCancelled,
+                let post = await HookService.postToolUseFailure(
+                    toolName: name,
+                    argumentsJSON: argumentsJSON,
+                    error: failure,
+                    durationMs: durationMs
+                )
+            {
+                notes += post.feedback + post.additionalContext
+            }
+        } else if !isError,
+            let post = await HookService.postToolUse(
                 toolName: name,
                 argumentsJSON: argumentsJSON,
                 result: result,
                 durationMs: durationMs
-            ) {
-                if let replacement = post.updatedToolOutput { final = replacement }
-                notes += post.feedback + post.additionalContext
-            }
-        } else if bodyRan, !Task.isCancelled, Self.isHookableFailure(result),
-            let post = await HookService.postToolUseFailure(
-                toolName: name,
-                argumentsJSON: argumentsJSON,
-                error: result,
-                durationMs: durationMs
             )
         {
+            if let replacement = post.updatedToolOutput { final = replacement }
             notes += post.feedback + post.additionalContext
         }
         return HookService.attach(notes, to: final)
+    }
+
+    /// The `error` text for a command that exited non-zero. Osaurus reports
+    /// it as a success envelope with `exit_code`; Claude Code treats it as a
+    /// failed call whose text starts `Exit code N`. `nil` for anything else,
+    /// including a command the person stopped.
+    nonisolated static func nonZeroExitError(_ result: String) -> String? {
+        guard let payload = ToolEnvelope.successPayload(result) as? [String: Any],
+            let code = payload["exit_code"] as? Int, code != 0,
+            payload["killed_by"] as? String != "user"
+        else { return nil }
+        let output = ["stderr", "stdout"].compactMap { payload[$0] as? String }.filter { !$0.isEmpty }
+        return (["Exit code \(code)"] + output).joined(separator: "\n")
     }
 
     /// False for a failure that is really a refusal (policy, the person, a

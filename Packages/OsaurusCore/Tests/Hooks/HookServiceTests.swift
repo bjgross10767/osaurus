@@ -550,6 +550,99 @@ struct HookServiceTests {
         }
     }
 
+    /// The exact field set of the two tool events. The hook scripts pin the
+    /// same shape (MCP-Server, tests/test_hook_osaurus_skill_tools.py).
+    @Test func toolEventInputShapeIsPinned() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let runtime = try failureRuntime(sandbox)
+        let common: Set<String> = [
+            "hook_event_name", "cwd", "origin", "session_id", "tool_name", "tool_input", "tool_use_id",
+            "duration_ms",
+        ]
+        let optional: Set<String> = ["model", "osaurus_agent_id"]
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_shape")
+            try fixture.register(tool)
+            func call() async throws {
+                _ = try await HookService.$runtimeOverride.withValue(runtime) {
+                    try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+                }
+            }
+            try await call()
+            tool.failure = { throw HookProbeError() }
+            try await call()
+            let inputs = sandbox.loggedInputs
+            try #require(inputs.count == 2)
+            #expect(Set(inputs[0].keys).subtracting(optional) == common.union(["tool_response"]))
+            #expect(Set(inputs[1].keys).subtracting(optional) == common.union(["error", "is_interrupt"]))
+            let response = try #require(inputs[0]["tool_response"] as? [String: Any])
+            #expect(response["ok"] as? Bool == true)
+            #expect((response["result"] as? [String: Any])?["text"] as? String == "ran")
+            let error = try #require(inputs[1]["error"] as? String)
+            #expect(error.hasPrefix(#"{"ok":false,"#))
+        }
+    }
+
+    @Test func aNonZeroExitFiresOnlyPostToolUseFailure() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let runtime = try failureRuntime(sandbox)
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_exit")
+            try fixture.register(tool)
+            func call(_ payload: [String: any Sendable]) async throws -> String {
+                let envelope = ToolEnvelope.success(tool: tool.name, result: payload)
+                tool.failure = { envelope }
+                return try await HookService.$runtimeOverride.withValue(runtime) {
+                    try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+                }
+            }
+            let failed = try await call(["exit_code": 2, "stderr": "no such thing", "stdout": "partial"])
+            #expect(ToolEnvelope.isSuccess(failed))
+            #expect(failed.contains("failure note"))
+            #expect(sandbox.loggedInputs.count == 1)
+            #expect(sandbox.loggedInputs.first?["hook_event_name"] as? String == "PostToolUseFailure")
+            #expect(sandbox.loggedInputs.first?["error"] as? String == "Exit code 2\nno such thing\npartial")
+
+            // A clean exit, and a command the person stopped, are not failures.
+            _ = try await call(["exit_code": 0, "stdout": "fine"])
+            _ = try await call(["exit_code": 15, "killed_by": "user"])
+            let later = sandbox.loggedInputs.dropFirst().compactMap { $0["hook_event_name"] as? String }
+            #expect(later == ["PostToolUse", "PostToolUse"])
+        }
+    }
+
+    @Test func aSlowFailureHookIsCutOffAtItsTimeoutAndHooksOffRunsNothing() async throws {
+        let sandbox = try HookSandbox()
+        defer { sandbox.remove() }
+        let slow = try sandbox.script("slow.sh", "sleep 30")
+        let runtime = try sandbox.writeConfig(
+            #"{"hooks": {"PostToolUseFailure": [{"hooks": [{"type": "command", "command": "\#(slow)", "timeout": 1}]}]}}"#
+        )
+        try await DynamicToolProbeFixture.run { fixture in
+            let tool = HookProbeTool(name: "hook_probe_slow")
+            tool.failure = { throw HookProbeError() }
+            try fixture.register(tool)
+            func call(_ runtime: HookRuntime) async throws -> String {
+                try await HookService.$runtimeOverride.withValue(runtime) {
+                    try await ToolRegistry.shared.execute(name: tool.name, argumentsJSON: "{}")
+                }
+            }
+            var off = runtime
+            off.enabled = false
+            let untouched = try await call(off)
+            #expect(sandbox.loggedInputs.isEmpty)
+
+            let started = Date()
+            let result = try await call(runtime)
+            // 1 s timeout, then at most the kill and drain graces.
+            #expect(Date().timeIntervalSince(started) < 10)
+            #expect(sandbox.loggedInputs.count == 1)
+            #expect(result == untouched)
+        }
+    }
+
     @Test func testProcessesNeverReadTheRealHooksFile() {
         let real = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".osaurus/config/hooks.json")

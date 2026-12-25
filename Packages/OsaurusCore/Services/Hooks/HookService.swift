@@ -142,7 +142,7 @@ enum HookService {
                     let outcome = HookHandlerOutcome.interpret(result, event: event)
                     if let failure = outcome.failure {
                         log.error(
-                            "\(event.rawValue, privacy: .public) hook failed (\(failure, privacy: .public)): \(handler.command, privacy: .private)"
+                            "\(event.rawValue, privacy: .public) hook failed (\(failure, privacy: .private)): \(handler.command, privacy: .private)"
                         )
                     }
                     if let message = outcome.systemMessage {
@@ -261,7 +261,8 @@ enum HookService {
     }
 
     /// PostToolUseFailure after a tool that ran ended in failure. `error` is
-    /// the failed result the model receives. `nil` when no hook ran.
+    /// the failed result the model receives, or `Exit code N` and the output
+    /// for a command that exited non-zero. `nil` when no hook ran.
     static func postToolUseFailure(
         toolName: String,
         argumentsJSON: String,
