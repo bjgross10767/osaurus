@@ -163,7 +163,8 @@ struct ScriptedClaude {
     private let agentId = UUID()
     let runtime: HarnessRuntime
 
-    init() throws {
+    /// `exitDelay`: how many seconds the process takes to end when asked to.
+    init(exitDelay: Double = 0) throws {
         directory = try HarnessFixtures.temporaryDirectory("scripted-claude")
         let script = #"""
             #!/bin/sh
@@ -184,13 +185,16 @@ struct ScriptedClaude {
               done
             ) &
             while IFS= read -r line; do printf '%s\n' "$line" >> "$FAKE_DIR/in.$n"; done
+            sleep $FAKE_EXIT_DELAY
             """#
         let executable = try HarnessFixtures.writeExecutable(script, named: "claude", in: directory)
         runtime = HarnessRuntime(
             name: "Fake Claude",
             kind: .claudeCode,
             executable: executable.path,
-            environment: ["FAKE_DIR": directory.path, "CLAUDE_CONFIG_DIR": directory.path]
+            environment: [
+                "FAKE_DIR": directory.path, "CLAUDE_CONFIG_DIR": directory.path, "FAKE_EXIT_DELAY": "\(exitDelay)",
+            ]
         )
     }
 
@@ -253,6 +257,11 @@ struct ScriptedClaude {
     static func text(_ text: String) -> String {
         #"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""#
             + text + #""}},"parent_tool_use_id":null}"#
+    }
+
+    /// Text on a frame that names the message it answers.
+    static func reply(_ text: String, to id: String) -> String {
+        self.text(text).dropLast() + #","user_message_uuid":"\#(id)","user_message_uuids":["\#(id)"]}"#
     }
 
     static func result(

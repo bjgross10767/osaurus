@@ -416,6 +416,13 @@ struct ChatsRouteTests {
             #expect(plainRow["model"] as? String == "gemma-4-12b-it-4bit")
             #expect(plainRow["coder_model"] is NSNull)
             #expect(plainRow["effort"] is NSNull)
+            // What a chat is doing now is for callers who may read it.
+            #expect(plainRow["replying"] == nil && plainRow["reply_id"] == nil)
+            let app = [LocalAPIKeyPolicy.appTokenHeaderName: LocalAPIKeyPolicy.appSessionToken]
+            let appRow = try Self.chats(try await Self.get(server, "/chats", headers: app).body).rows.first
+            #expect(appRow?["id"] != nil && appRow?["replying"] == nil && appRow?["reply_id"] == nil)
+            let ownerRow = try Self.chats(try await Self.get(server, "/chats", headers: auth).body).rows.first
+            #expect(ownerRow?["replying"] as? Bool == false && ownerRow?["reply_id"] is NSNull)
             let harnessRow = try #require(rows.first { $0["id"] as? String == harness.id.uuidString })
             #expect(harnessRow["model"] is NSNull)
             #expect(harnessRow["coder_model"] as? String == "opus")

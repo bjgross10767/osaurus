@@ -343,8 +343,8 @@ struct HarnessOwnTurnSessionTests {
         let session: HarnessSession
         let offers = Offers()
 
-        init(grace: TimeInterval = 30, silentGrace: TimeInterval = 300) throws {
-            claude = try ScriptedClaude()
+        init(grace: TimeInterval = 30, silentGrace: TimeInterval = 300, exitDelay: Double = 0) throws {
+            claude = try ScriptedClaude(exitDelay: exitDelay)
             session = HarnessSession(
                 chatId: UUID(),
                 unansweredGrace: grace,
@@ -379,6 +379,53 @@ struct HarnessOwnTurnSessionTests {
             try? await Task.sleep(nanoseconds: 25_000_000)
         }
         return false
+    }
+
+    // MARK: - One message at a time
+
+    /// "Send now" while the process is still being replaced: the stopped
+    /// message is never written, and the new one is alone.
+    @Test func aMessageStoppedDuringTheLaunchNeverRuns() async throws {
+        let bench = try Bench(exitDelay: 1)
+        try await bench.start()
+        let stopped = Task { try await bench.open("STOPPED", systemPrompt: "changed") }
+        try await Task.sleep(for: .milliseconds(300))
+        stopped.cancel()
+        let reply = try await bench.open("NEW", systemPrompt: "changed")
+        let id = try await bench.claude.message(process: 2)
+        try bench.claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]), process: 2)
+        #expect(try await reply.value.visibleText == "ok")
+        await #expect(throws: CancellationError.self) { _ = try await stopped.value }
+        try await Task.sleep(for: .milliseconds(300))
+        let written = "\(bench.claude.received(process: 2))"
+        #expect(written.contains("NEW") && !written.contains("STOPPED"))
+        #expect(bench.claude.received(process: 3).isEmpty)
+        await bench.close()
+    }
+
+    /// The run that was stopped lets go of its reply a moment later.
+    @Test func aMessageRightAfterAStopWaitsForTheStoppedOne() async throws {
+        let bench = try Bench()
+        try await bench.start()
+        let context = bench.claude.context(chatId: bench.session.chatId)
+        var stream: AsyncThrowingStream<HarnessEvent, Error>? =
+            try await bench.session.send(HarnessUserMessage(text: "one"), context: context)
+        let first = try await bench.claude.message(2)
+        let next = Task { try await bench.open("two") }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(stream != nil)
+        stream = nil
+        #expect(
+            await eventually {
+                bench.claude.received().contains { $0["type"] as? String == "control_request" }
+            }
+        )
+        try bench.claude.emit(Frame.initFrame, Frame.result([first], error: "aborted"))
+        let reply = try await next.value
+        let second = try await bench.claude.message(3)
+        try bench.claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([second]))
+        #expect(try await reply.value.visibleText == "ok")
+        await bench.close()
     }
 
     // MARK: - The person's turn ends on its own result

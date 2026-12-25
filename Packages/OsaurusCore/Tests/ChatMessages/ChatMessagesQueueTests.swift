@@ -671,6 +671,26 @@ struct ChatMessagesQueueTests {
         }
     }
 
+    @Test("taking a message back that can't be saved says so, and the message still goes")
+    func deleteFails() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let client = UUID()
+            try await chat.busy()
+            try await chat.post(client, "still here", files())
+            ChatMessageStore.shared.failsForTesting.withLock { $0 = true }
+            defer { ChatMessageStore.shared.failsForTesting.withLock { $0 = false } }
+            let failed = await chat.delete(client)
+            #expect(failed.status == 500 && failed.code == "storage_failed")
+            ChatMessageStore.shared.failsForTesting.withLock { $0 = false }
+            #expect(await chat.message(client)?["status"] as? String == "queued")
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent.last == "still here")
+            #expect(chat.session.turns.last { $0.role == .user }?.attachments.count == 1)
+        }
+    }
+
     @Test("deleting the chat erases its messages")
     func chatDeleted() async throws {
         try await PhoneChat.run {
