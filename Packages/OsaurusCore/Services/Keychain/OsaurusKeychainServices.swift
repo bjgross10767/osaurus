@@ -63,7 +63,8 @@ public enum OsaurusKeychainServices {
     public static let sync = "ai.osaurus.sync"
 
     /// The key that marks the phone's queued messages as this app's
-    /// (`ChatMessageSeal`).
+    /// (`ChatMessageSeal`), and the one its folder ids are made with
+    /// (`ParityItemIds`).
     public static let chatMessages = "ai.osaurus.chat-messages"
 
     /// Everything factory reset must wipe.

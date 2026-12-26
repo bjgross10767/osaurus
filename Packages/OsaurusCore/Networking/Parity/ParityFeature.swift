@@ -36,7 +36,9 @@ struct ParityFeature: Sendable {
 }
 
 enum ParityFeatures {
-    private static let table: [ParityFeature] = []
+    private static let table: [ParityFeature] = [
+        ChatProjectsFeature.feature,
+    ]
 
     /// Every feature there is, available or not.
     static var all: [ParityFeature] {
