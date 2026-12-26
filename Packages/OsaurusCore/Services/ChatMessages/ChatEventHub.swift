@@ -393,8 +393,8 @@ final class ChatEventHub: @unchecked Sendable {
             "arguments": arguments.text.isEmpty ? NSNull() as Any : arguments.text,
             "output": ChatMessagesAPI.orNull(output?.text),
             "truncated": tool.isCut || arguments.truncated || output?.truncated == true,
-            "duration_ms": ChatMessagesAPI.orNull(tool.durationMs),
         ]
+        if ChatToolDetailsFeature.isOn { object["duration_ms"] = ChatMessagesAPI.orNull(tool.durationMs) }
         if let changes = tool.changes, !isHidden {
             object["changes"] = changes.map { change in
                 var change = change
@@ -456,8 +456,9 @@ final class ChatEventHub: @unchecked Sendable {
             live
             ? log.textOrder.map { ["turn_id": $0.uuidString, "text": log.texts[$0]?.text ?? ""] }
             : [[String: String]]()
-        let older = log.tools.dropLast(Self.maxDetailedTools).map { Self.brief($0.raw, data: $0.data) }
-        let tools = live ? (older + log.tools.suffix(Self.maxDetailedTools).map(\.data)).joined(separator: ",") : ""
+        let detailed = ChatToolDetailsFeature.isOn ? Self.maxDetailedTools : log.tools.count
+        let older = log.tools.dropLast(detailed).map { Self.brief($0.raw, data: $0.data) }
+        let tools = live ? (older + log.tools.suffix(detailed).map(\.data)).joined(separator: ",") : ""
         let fields = log.fields.isEmpty ? "" : "," + log.fields
         let json = "\(Self.json(data).dropLast()),\"tools\":[\(tools)],\"messages\":\(log.messages)\(fields)}"
         return own("state", json: json, log: log)

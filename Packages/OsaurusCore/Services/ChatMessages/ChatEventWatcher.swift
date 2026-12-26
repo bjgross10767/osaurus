@@ -27,9 +27,13 @@ final class ChatEventWatcher {
     private struct Watched {
         /// As it was when first followed.
         let chat: ChatSessionData
+        /// Where its secrets are: the loop has no store of its own.
+        let store = CredentialStore.current
         var secrets: ToolSecrets
         /// When they were read last.
         var secretsReadAt = ContinuousClock.now
+        /// One changed since: nothing more is shown until they are read.
+        var secretsAreOld = false
         /// When last looked at, as `fields`.
         var isReplying = false
         /// What each of `sources` showed.
@@ -41,13 +45,54 @@ final class ChatEventWatcher {
     private var watched: [UUID: Watched] = [:]
     private var loop: Task<Void, Never>?
 
-    private init() {}
+    /// How often a stored secret changed.
+    private var secretChanges = 0
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: .credentialsDidChange, object: nil, queue: .main) { note in
+            let store = note.object as? CredentialStore ?? .shared
+            MainActor.assumeIsolated { ChatEventWatcher.shared.secretsChanged(in: store) }
+        }
+    }
+
+    /// A secret stored since a stream opened is masked too.
+    private func secretsChanged(in store: CredentialStore) {
+        secretChanges += 1
+        for chat in watched.keys {
+            watched[chat]?.secretsAreOld = true
+            Task { @MainActor in
+                await refreshSecrets(of: chat, store: store)
+                sample(chat)
+            }
+        }
+    }
+
+    private func refreshSecrets(of chat: UUID, store: CredentialStore? = nil) async {
+        let session = ChatSessionsManager.shared.session(for: chat) ?? watched[chat]?.chat
+        guard let session else { return }
+        watched[chat]?.secretsReadAt = .now
+        let secrets = await secrets(for: session, store: store ?? watched[chat]?.store ?? .current)
+        watched[chat]?.secrets = secrets
+        watched[chat]?.secretsAreOld = false
+        hub.setSecrets(secrets.values, hidesDetails: !secrets.isComplete, for: chat)
+    }
+
+    /// With what the features prepare for them. Read again when one changed
+    /// meanwhile, so an older set never wins.
+    private func secrets(for chat: ChatSessionData, store: CredentialStore = .current) async -> ToolSecrets {
+        while true {
+            let seen = secretChanges
+            let secrets = await ToolSecrets.load(agentId: chat.agentId ?? Agent.defaultId, store: store)
+            for source in sources { await source.prepare?(chat, secrets) }
+            if seen == secretChanges { return secrets }
+        }
+    }
 
     /// Connects a stream `ChatEventHub.reserve` gave a place.
     func follow(_ chat: ChatSessionData, token: UUID, receiver: any ChatEventReceiver, lastEventId: String?) async {
-        let secrets = await ToolSecrets.load(agentId: chat.agentId ?? Agent.defaultId)
         _ = await ChatMessageQueue.shared.messages(in: chat.id)
-        for source in sources { await source.prepare?(chat) }
+        // Last: nothing can change them between here and the first event.
+        let secrets = await secrets(for: chat)
         let frame = frame(of: chat.id)
         if watched[chat.id] == nil {
             watched[chat.id] = Watched(chat: chat, secrets: secrets)
@@ -55,6 +100,7 @@ final class ChatEventWatcher {
             watched[chat.id]?.fields = fields
         } else {
             watched[chat.id]?.secrets = secrets
+            watched[chat.id]?.secretsAreOld = false
             // A change since the last look is an event for who followed already.
             sampleFields(chat.id)
         }
@@ -82,17 +128,9 @@ final class ChatEventWatcher {
         guard watched[chat] != nil else { return }
         Task { @MainActor in
             sample(chat)
-            // A secret stored since the stream opened is masked too.
-            await readSecrets(of: chat)
+            // The chat can have another agent by now.
+            await refreshSecrets(of: chat)
         }
-    }
-
-    private func readSecrets(of chat: UUID) async {
-        guard let session = ChatSessionsManager.shared.session(for: chat) else { return }
-        watched[chat]?.secretsReadAt = .now
-        let secrets = await ToolSecrets.load(agentId: session.agentId ?? Agent.defaultId)
-        watched[chat]?.secrets = secrets
-        hub.setSecrets(secrets.values, hidesDetails: !secrets.isComplete, for: chat)
     }
 
     func replyEnded(_ id: UUID, answering turnId: UUID?, in chat: UUID, _ end: ChatReplyEnd) {
@@ -127,15 +165,15 @@ final class ChatEventWatcher {
     /// Hands over what the chat shows now.
     func sample(_ chat: UUID) {
         guard let wasReplying = watched[chat]?.isReplying else { return }
+        if let entry = watched[chat], !entry.secrets.isComplete,
+            ContinuousClock.now - entry.secretsReadAt > Self.secretsInterval
+        {
+            watched[chat]?.secretsReadAt = .now
+            Task { await refreshSecrets(of: chat) }
+        }
         sampleFields(chat)
         let frame = frame(of: chat)
         guard wasReplying || frame.reply != nil else { return }
-        if let watched = watched[chat], !watched.secrets.isComplete,
-            ContinuousClock.now - watched.secretsReadAt > Self.secretsInterval
-        {
-            self.watched[chat]?.secretsReadAt = .now
-            Task { await readSecrets(of: chat) }
-        }
         watched[chat]?.isReplying = frame.reply != nil
         hub.update(chat, to: frame)
     }
@@ -143,11 +181,11 @@ final class ChatEventWatcher {
     private func fields(of chat: UUID) -> [ChatEventSource.Fields] {
         guard !sources.isEmpty, let entry = watched[chat] else { return [] }
         let current = ChatSessionsManager.shared.session(for: chat) ?? entry.chat
-        return sources.map { $0.state(current, entry.secrets.values) }
+        return sources.map { $0.state(current, entry.secrets) }
     }
 
     private func sampleFields(_ chat: UUID) {
-        guard let old = watched[chat]?.fields else { return }
+        guard let old = watched[chat]?.fields, watched[chat]?.secretsAreOld == false else { return }
         let new = fields(of: chat)
         let changed = zip(sources, zip(old, new)).filter { !($1.0 as NSDictionary).isEqual(to: $1.1) }
         guard !changed.isEmpty else { return }

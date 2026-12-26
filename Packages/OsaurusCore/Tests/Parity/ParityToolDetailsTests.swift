@@ -673,6 +673,56 @@ struct ParityToolDetailsTests {
         }
     }
 
+    /// What a Release build does until the features are released.
+    @Test func whileItIsNotReleasedNothingIsKeptOrShown() async throws {
+        #expect(!ChatToolDetailsFeature.isOn(in: ParityFeatures.available(released: false)))
+        #expect(ChatToolDetailsFeature.isOn(in: ParityFeatures.available(released: true)))
+        try await ChatHistoryTestStorage.run {
+            let native = ToolCall(id: "n", type: "function", function: .init(name: "todo", arguments: "{}"))
+            let (chat, key) = try Self.chat(calls: [native])
+            @MainActor func write(_ traces: Traces) async {
+                traces.begin(key, folder: nil, secrets: Self.secrets)
+                traces.started("a", name: "Bash", in: key)
+                traces.result(.init(callId: "a", isError: false, output: "x"), in: key)
+                let trace = StreamingAgentToolHint.Trace(
+                    phase: "started",
+                    name: "read",
+                    callId: "b",
+                    isError: false,
+                    endRun: false
+                )
+                traces.note(trace, as: "b", in: key)
+                await traces.drainForTesting()
+            }
+            let off = Traces(isOn: { false })
+            await write(off)
+            #expect(off.current(key) == nil)
+            off.end(key.chat)
+            await off.drainForTesting()
+            #expect(Self.filesOnDisk().isEmpty)
+
+            // Kept by an earlier build: not shown, and gone with the chat.
+            let on = Traces()
+            await write(on)
+            on.end(key.chat)
+            await on.drainForTesting()
+            #expect(Self.filesOnDisk().count == 1)
+            #expect(await off.calls(in: key.chat, turns: [key.turn]).isEmpty)
+            try await withParityTable([]) {
+                let (turn, _) = try await Self.get(chat.id)
+                #expect(turn["tool_calls_total"] == nil && Self.calls(turn).count == 1)
+                #expect(
+                    Set(try #require(Self.calls(turn).first).keys) == [
+                        "id", "name", "status", "arguments", "output", "truncated",
+                    ]
+                )
+            }
+            off.chatDeleted(key.chat)
+            await off.drainForTesting()
+            #expect(Self.filesOnDisk().isEmpty)
+        }
+    }
+
     @Test func isConvertedWithTheRestOfTheHistory() {
         let folder = Traces.folder.standardizedFileURL.path
         #expect(StorageDatabaseCatalog.policyAwareDirectories().contains { $0.url.standardizedFileURL.path == folder })

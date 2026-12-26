@@ -57,7 +57,10 @@ struct ParityToolMaskTests {
         "password=hunter2hunter", "db_password=hunter2hunter", "db_password: hunter2hunter",
         "spring.datasource.password=hunter2;hunter2", "token: hunter2hunter1234", "secret_key_base: some hunter2",
         "+  password: some hunter2", "12:db_password = some hunter2", #"{"password":12345678,"a":"b"}"#,
-        "ACCESS_TOKEN: hunter2", #"password: str = "hunter2hunter""#, #"os.environ["TOKEN"] = "hunter2""#,
+        "ACCESS_TOKEN: hunter2", #"password: str = "hunter2hunter""#,
+        // Brackets that are no code.
+        "password: Xy7(kQ2]hunter2", "password: Tr0ub4dor[3]hunter2", "db.password=Ab9(hunter2", "password: (hunter2",
+        #"os.environ["TOKEN"] = "hunter2""#,
     ])
     func findsWhatANameGivesAway(_ text: String) {
         let masked = plain.mask(text)
@@ -73,7 +76,9 @@ struct ParityToolMaskTests {
             "http://127.0.0.1:1337/chats/a@b", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             #""max_tokens": "4096""#, #"let tokenizer = "cl100k_base""#, "const TOKEN_LIMIT = 100000", "tokens: 4096",
             "PRIMARY KEY = users_pk", "sk-learn-is-a-long-package-name", "pip install sk-learn", "monkey: banana",
-            "func login(password: String, user: User)", "password: str = None", "password = self.password",
+            "password = getPassword(user)", "password = config[name]", "PASSWORD=<your-password>", "password: [a, b],",
+            "pip install pypi-server", "func login(password: String, user: User)", "password: str = None",
+            "password = self.password",
             "KEYBOARD=qwerty", "PWD=/Users/bob/dev", "secretary: bob smith", "http://localhost:8080",
             "commit 2f21663bdeadbeef2f21663bdeadbeef2f21663b", "the bearer of good news", "\u{1F9A5} text\r\n\ttabs",
         ] {
@@ -143,6 +148,19 @@ struct ParityToolMaskTests {
         #expect(two.contains("between!") && !two.contains("MIIEvQ"))
     }
 
+    @Test func findsMoreVendorsKeys() {
+        let body = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6"
+        for prefix in [
+            "hvs.", "dop_v1_", "pypi-", "shpat_", "sq0atp-", "lin_api_", "ntn_", "xai-", "gsk_", "r8_", "tskey-auth-",
+            "AGE-SECRET-KEY-1", "https://discord.com/api/webhooks/123456789012/", "https://x.example/c?sv=1&sig=",
+            "https://user:x@y/ ghp_",
+        ] {
+            let masked = plain.mask("a \(prefix)\(body) b")
+            #expect(!masked.contains(body.prefix(6)) && masked.hasSuffix("] b"), "\(masked)")
+        }
+        #expect(plain.mask("dapi" + String(repeating: "0a", count: 16)) == "[REDACTED:databricks]")
+    }
+
     /// What follows a value stays readable.
     @Test func aMaskedValueEndsWhereTheNextThingBegins() {
         for (text, expected) in [
@@ -204,7 +222,10 @@ struct ParityToolMaskTests {
         "_eyJ",
         "-eyJaaaa.", "://", "://a:", "://a:b", "KEY_", "TOKEN=\\\"", "token.", "token=a,", "token: ", "secret-secret_",
         "password", "password=", "password='x\n", "password=\"a\\\"", "password=a;b ", "password: string = ", "api_key",
-        "--password ", "--token", "sk-", "-sk-", "sk-proj-", "-osk-", "-osh_", "-sk-ant-", "-ghp_", "github_pat_",
+        "--password ", "--token",
+        "--token=", "--password=a(", "token_limit=", "token_limit=1,", "max_tokens=1&", "password=[REDACTED:",
+        "password=[REDACTED:a]", "token=[", "password=<", "secret=a(", "password: string,", "password=$a", "sk-",
+        "-sk-", "sk-proj-", "-osk-", "-osh_", "-sk-ant-", "-ghp_", "github_pat_",
         "-glpat-", "-xoxb-", "xapp-", "hooks.slack.com/services/", "-AKIA", "-AIza", "ya29.", "-GOCSPX-",
         "private_key_id\"   ", "sk_live_", "whsec_", "AccountKey=", "-AC0", "SG.", "npm_", "-hf_", "\\nM9",
         "12345678:AA", "Bearer ", "bearer", "authorization: ", "api-key:", "-----BEGIN ",

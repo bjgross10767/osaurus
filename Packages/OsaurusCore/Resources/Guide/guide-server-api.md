@@ -26,7 +26,7 @@ On this Mac the inference routes need no key: listing models (`/v1/models`, `/ap
 Without one they return `401`.
 
 - Browser requests to those routes need their origin listed by name in **Allowed Origins (CORS)** (`*` does not count) as well as a key; others get `403` (`browser_origin_refused`). The inference routes answer any local page.
-- An all-agents key reaches everything. An agent-scoped key is confined exactly as it is for a remote caller.
+- An all-agents key reaches everything, and whoever holds one counts as you: a service that uses one to pass on messages from other people makes their chats yours too (their answers may then draw on your projects). Give such a service a key for one agent. An agent-scoped key is confined exactly as it is for a remote caller.
 - Local harness tokens keep reaching the inference and MCP routes. Scripts can pass `--access-key KEY` or `OSAURUS_API_KEY` to the `osaurus` command. Without either, `osaurus import` still queues the bundle, and it applies the next time Osaurus opens.
 - The old 6-digit iPhone pairing (`/pair/hello`, `/pair/code`, `/pair/confirm`, `/pair/unpair`) answers `410 update_required`; the iPhone app connects through Sync instead.
 

@@ -22,6 +22,7 @@
 //
 
 import Foundation
+import os
 
 struct ToolDetailMask: Sendable {
     let secrets: [String: String]
@@ -38,7 +39,7 @@ struct ToolDetailMask: Sendable {
 
     init(secrets: [String: String]) {
         self.secrets = secrets
-        var (variants, cuttable) = (Set<[String]>(), Set<[String]>())
+        var variants: Set<[String]> = []
         for (key, value) in secrets where value.count >= SecretScrubber.minimumValueLength {
             var forms = [value]
             // `cat` and `grep` show a value of several lines line by line.
@@ -51,11 +52,9 @@ struct ToolDetailMask: Sendable {
                     variants.insert([key, text])
                 }
             }
-            cuttable.formUnion(Self.jsonEscaped(value).map { [key, $0] })
         }
         self.variants = variants.map { ($0[0], $0[1]) }.sorted { ($0.1.utf8.count, $1.0) > ($1.1.utf8.count, $0.0) }
-        self.cuttable = cuttable.map { ($0[0], Array($0[1].utf8)) }.filter { $0.1.count > Self.minimumPiece }
-            .sorted { ($0.1.count, $1.0) > ($1.1.count, $0.0) }
+        cuttable = self.variants.map { ($0.key, Array($0.value.utf8)) }
     }
 
     /// How far behind a cut the text is still masked.
@@ -84,7 +83,15 @@ struct ToolDetailMask: Sendable {
         return (ChatsAPI.cappedText(mask(String(head.text[..<end])), to: limit).text, true)
     }
 
+    #if DEBUG
+        /// Told of every `mask`, and whether it runs on the main thread.
+        static let onMaskForTesting = OSAllocatedUnfairLock<(@Sendable (Bool) -> Void)?>(initialState: nil)
+    #endif
+
     func mask(_ text: String) -> String {
+        #if DEBUG
+            Self.onMaskForTesting.withLock { $0 }?(Thread.isMainThread)
+        #endif
         guard !text.isEmpty else { return text }
         let known = maskValues(text)
         // Masking adds none of the hints.
@@ -96,21 +103,23 @@ struct ToolDetailMask: Sendable {
 
     /// Only the secrets, for a text whose formats were masked before.
     func maskValues(_ text: String) -> String {
+        guard !text.isEmpty, !variants.isEmpty else { return text }
         var result = text
-        var bytes = Array(text.utf8)
-        for (key, value) in variants where Self.contains(value, in: bytes) {
+        // Masking adds none of the values.
+        let bytes = Array(text.utf8)
+        for (key, value) in variants where Self.mayContain(bytes, value) {
             result = result.replacingOccurrences(of: value, with: "[REDACTED:\(key)]")
-            bytes = Array(result.utf8)
         }
         return maskPieces(result)
     }
 
-    /// Much quicker than asking a `String`; a value can have many forms.
-    private static func contains(_ text: String, in bytes: [UInt8]) -> Bool {
-        bytes.withUnsafeBytes { all in
-            guard let start = all.baseAddress else { return false }
-            return memmem(start, all.count, text, text.utf8.count) != nil
-        }
+    /// Many times quicker than `String.contains`. Beyond ASCII the same text
+    /// can have other bytes.
+    private static func mayContain(_ bytes: [UInt8], _ value: String) -> Bool {
+        value.utf8.contains { $0 >= 0x80 }
+            || bytes.withUnsafeBytes { all in
+                all.baseAddress.map { memmem($0, all.count, value, value.utf8.count) != nil } ?? false
+            }
     }
 
     /// A value the text ends in the middle of, or begins in the middle of.
@@ -183,7 +192,7 @@ struct ToolDetailMask: Sendable {
 
         func isPossible(in bytes: [UInt8]) -> Bool {
             hints.isEmpty
-                || hints.contains { ToolDetailMask.contains($0, in: bytes) }
+                || hints.contains { ToolDetailMask.mayContain(bytes, $0) }
         }
 
         func apply(to text: inout Units) {
@@ -365,15 +374,24 @@ struct ToolDetailMask: Sendable {
         }
     }()
 
+    @Sendable private static func hasMoreThanSmallLetters(_ body: ArraySlice<UInt16>) -> Bool {
+        body.contains { (0x30 ... 0x39).contains($0) || (0x41 ... 0x5A).contains($0) }
+    }
+
     private static let rules: [Rule] = [
         privateKey, privateKeyLine,
         key("osaurus", ["osk-"], "osk-", "._-", atLeast: 8),
         key("osaurus", ["osh_"], "osh_", "_=-", atLeast: 8),
         key("anthropic", ["sk-ant-"], "sk-ant-", "_-", atLeast: 8),
         // Package names begin like this too; a key has more than small letters.
-        key("openai", ["sk-"], "sk-(?!ant-)(?:proj-|svcacct-|admin-|or-v1-)?", "_-", atLeast: 20) { body in
-            body.contains { (0x30 ... 0x39).contains($0) || (0x41 ... 0x5A).contains($0) }
-        },
+        key(
+            "openai",
+            ["sk-"],
+            "sk-(?!ant-)(?:proj-|svcacct-|admin-|or-v1-)?",
+            "_-",
+            atLeast: 20,
+            accepts: hasMoreThanSmallLetters
+        ),
         key("github", ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], "gh[pousr]_", "", atLeast: 8),
         key("github", ["github_pat_"], "github_pat_", "_", atLeast: 8),
         key("gitlab", ["glpat-"], "glpat-", "_-", atLeast: 8),
@@ -411,6 +429,34 @@ struct ToolDetailMask: Sendable {
             "(?i)AccountKey=",
             Characters(Characters.letters + Characters.digits + "+/="),
             atLeast: 8
+        ),
+        key("vault", ["hvs."], #"hvs\."#, "_-", atLeast: 16),
+        key("digitalocean", ["do", "_v1_"], "do[opr]_v1_", "", atLeast: 16),
+        key("shopify", ["shp"], "shp(?:at|ca|pa|ss)_", "", atLeast: 16),
+        key("square", ["sq0"], "sq0(?:atp|csp)-", "_-", atLeast: 16),
+        key("linear", ["lin_api_"], "lin_api_", "", atLeast: 16),
+        key("notion", ["ntn_"], "ntn_", "", atLeast: 16),
+        key("groq", ["gsk_"], "gsk_", "", atLeast: 16),
+        key("replicate", ["r8_"], "r8_", "", atLeast: 16),
+        key("tailscale", ["tskey-"], "tskey-", "-", atLeast: 16),
+        key("age", ["AGE-SECRET-KEY-"], "AGE-SECRET-KEY-", "", atLeast: 16),
+        // Packages have such names too.
+        key("pypi", ["pypi-"], "pypi-", "_-", atLeast: 16, accepts: hasMoreThanSmallLetters),
+        key("xai", ["xai-"], "xai-", "", atLeast: 16, accepts: hasMoreThanSmallLetters),
+        whole("databricks", ["dapi"], "\(start)dapi[0-9a-f]{32}"),
+        after(
+            "discord",
+            ["/api/webhooks/"],
+            #"/api/webhooks/\d{5,25}/"#,
+            Characters.word,
+            atLeast: 16
+        ),
+        after(
+            "azure",
+            ["sig="],
+            "[?&;]sig=",
+            Characters(Characters.letters + Characters.digits + "%+/="),
+            atLeast: 16
         ),
         whole("twilio", ["AC", "SK"], "\(start)(?:AC|SK)[0-9a-fA-F]{32}"),
         key("sendgrid", ["SG."], #"SG\."#, "._-", atLeast: 20),
@@ -465,7 +511,7 @@ extension ToolDetailMask {
     )
 
     private static let assignment = Rule(kind: "secret") { text in
-        var (found, done) = ([Range<Int>](), 0)
+        var (found, done, ends) = ([Range<Int>](), 0, Value.Ends())
         for match in name.matches(in: text) {
             guard let head = match[0], head.lowerBound >= done, let separator = match[5] else { continue }
             var begin = head.lowerBound
@@ -478,7 +524,7 @@ extension ToolDetailMask {
             value.beginsLine = !value.isQuotedName && beginsLine(begin, in: text)
             value.isCount = isCount(name)
             value.isKey = match[3].map { text[$0].count > 5 } ?? false
-            guard let range = value.range(in: text, from: head.upperBound) else { continue }
+            guard let range = value.range(in: text, from: head.upperBound, ends: &ends) else { continue }
             found.append(range)
             done = range.upperBound
         }
@@ -489,10 +535,10 @@ extension ToolDetailMask {
         #"(?i)--[a-z\-]{0,20}(?:password|passwd|passphrase|token|secret|api-key)(?:=|[ \t]{1,4})(?!--)"#
     )
     private static let flag = Rule(kind: "secret", hints: ["--"]) { text in
-        var done = 0
+        var (done, ends) = (0, Value.Ends())
         return flagName.matches(in: text).compactMap { match in
             guard let start = match[0]?.upperBound, start >= done else { return nil }
-            guard let range = Value(isStrong: true).range(in: text, from: start) else { return nil }
+            guard let range = Value(isStrong: true).range(in: text, from: start, ends: &ends) else { return nil }
             done = range.upperBound
             return range
         }
@@ -540,7 +586,21 @@ extension ToolDetailMask {
         /// `api_key`, not only `token`.
         var isKey = false
 
-        func range(in text: Units, from start: Int) -> Range<Int>? {
+        /// Where values without quotes ended, for each way to read them: when
+        /// one isn't masked, the names in it are looked at too, and most of
+        /// their values end there as well.
+        struct Ends {
+            private var known: [[Bool]: Range<Int>] = [:]
+
+            mutating func end(from start: Int, as way: [Bool], read: () -> Int) -> Int {
+                if let known = known[way], known.contains(start) { return known.upperBound }
+                let end = read()
+                known[way] = start ..< end
+                return end
+            }
+        }
+
+        func range(in text: Units, from start: Int, ends: inout Ends) -> Range<Int>? {
             guard start < text.count else { return nil }
             var first = start
             while first < text.count, first - start < 3, text[first] == 0x5C { first += 1 }
@@ -548,9 +608,11 @@ extension ToolDetailMask {
                 let end = quotedEnd(in: text, from: first + 1, slashes: first - start)
                 return check(first + 1 ..< end, in: text, isQuoted: true)
             }
-            guard !"([{<".utf16.contains(text[start]) || Self.isMarker(at: start, in: text) else { return nil }
-            var end = bareEnd(in: text, from: start)
-            while end > start, isSpace(text[end - 1]) { end -= 1 }
+            let end = ends.end(from: start, as: [isStrong, isQuotedName, isEnvironment, beginsLine]) {
+                var end = bareEnd(in: text, from: start)
+                while end > start, isSpace(text[end - 1]) { end -= 1 }
+                return end
+            }
             return check(start ..< end, in: text, isQuoted: false)
         }
 
@@ -653,21 +715,38 @@ extension ToolDetailMask {
             let head = Units(value.prefix(200))
             if head[0] == UInt16(ascii: "$"), value.count <= 200, !variable.matches(in: head).isEmpty { return nil }
             if isQuoted { return range }
-            if !isEnvironment, !code.matches(in: head).isEmpty { return nil }
+            let beginsWithBracket = Self.brackets[head[0]] != nil
+            if beginsWithBracket || !isEnvironment, !type.matches(in: head).isEmpty || isCode(head) { return nil }
             if isStrong { return range }
-            let hasDigit = value.contains { (0x30 ... 0x39).contains($0) }
-            return value.count >= 8 && hasDigit || value.count >= 16 && isKey ? range : nil
+            let hasDigit = head.contains { (0x30 ... 0x39).contains($0) }
+            return value.count >= 8 && (hasDigit || value.count > head.count) || value.count >= 16 && isKey
+                ? range : nil
+        }
+
+        private static let brackets: [UInt16: UInt16] = [0x28: 0x29, 0x5B: 0x5D, 0x7B: 0x7D, 0x3C: 0x3E]
+
+        /// A list, a placeholder, a call or an index. Passwords have brackets
+        /// too: behind a strong name, only when they close, and without a
+        /// digit before them.
+        private func isCode(_ head: Units) -> Bool {
+            if let close = Self.brackets[head[0]] {
+                return !isStrong || head.last { !",;".utf16.contains($0) } == close
+            }
+            guard let call = call.matches(in: head).first?[0] else { return false }
+            guard isStrong else { return true }
+            return !head[call].contains { (0x30 ... 0x39).contains($0) }
+                && head[call.upperBound...].contains(Self.brackets[head[call.upperBound - 1]] ?? 0)
         }
     }
 
     /// A variable or a command, nothing else.
     private static let variable = Pattern(#"\A\$(?:[A-Za-z_][A-Za-z0-9_]{0,199}|\{[^}]{0,197}\}|\(.{0,198})\z"#)
-    /// A type, nothing, a call, an index or a member.
-    private static let code = Pattern(
+    /// A type, nothing or a member.
+    private static let type = Pattern(
         #"(?i)\A(?:(?:string|str|nsstring|secretstr|char|varchar|text|null|none|nil|undefined|true|false|bool|boolean|int|"#
-            + #"integer|number|float|any|object)[?!]?[ \t]{0,8}(?:[,;)=|}/#&\]>\[]|\z)|"#
-            + #"(?:(?:await|try|new) )?[a-z_][a-z0-9_.?!]{0,80}[(\[]|(?:self|this)\.)"#
+            + #"integer|number|float|any|object)[?!]?[ \t]{0,8}(?:[,;)=|}/#&\]>\[]|\z)|(?:self|this)\.)"#
     )
+    private static let call = Pattern(#"(?i)\A(?:(?:await|try|new) )?[a-z_][a-z0-9_.?!]{0,80}[(\[]"#)
 }
 
 extension UInt16 {

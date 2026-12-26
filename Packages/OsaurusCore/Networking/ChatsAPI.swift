@@ -257,9 +257,6 @@ enum ChatsAPI {
         ])
     }
 
-    /// Built off the main thread, then handed over whole.
-    private struct Detail: @unchecked Sendable { let result: Result<[String: Any], Reply> }
-
     private static func start(of page: Page, in newestFirst: [ChatTurnData]) -> Int? {
         guard let before = page.before else { return 0 }
         return newestFirst.firstIndex { $0.id == before }.map { $0 + 1 }
@@ -330,13 +327,12 @@ enum ChatsAPI {
                 full: full,
                 mask: mask
             ),
-            "tool_calls_total": calls.count,
             "images": images,
         ]
+        if ChatToolDetailsFeature.isOn { object["tool_calls_total"] = calls.count }
         guard full else { return object }
-        let thinking = mask.cut(turn.thinking, to: maxFullTextBytes)
-        let shown = SyncHostPaths.replyText(thinking.text)
-        object["thinking"] = shown.isEmpty ? NSNull() as Any : shown
+        let thinking = mask.cut(SyncHostPaths.replyText(turn.thinking), to: maxFullTextBytes)
+        object["thinking"] = thinking.text.isEmpty ? NSNull() as Any : thinking.text
         object["thinking_truncated"] = thinking.truncated
         let allDocuments = turn.attachments.filter { $0.isDocument && hasValidBlobHash($0) }
         object["truncated"] = calls.count > maxFullToolCalls || allDocuments.count > maxFullDocuments
@@ -355,14 +351,12 @@ enum ChatsAPI {
 
     /// A tool call's arguments as they leave the Mac.
     static func shownArguments(_ text: String, mask: ToolDetailMask) -> (text: String, truncated: Bool) {
-        let cut = mask.cut(text, to: maxFullTextBytes)
-        return (SyncHostPaths.relativeToDataFolder(cut.text), cut.truncated)
+        mask.cut(SyncHostPaths.relativeToDataFolder(text), to: maxFullTextBytes)
     }
 
     /// A tool's result as it leaves the Mac.
     static func shownResult(_ text: String, mask: ToolDetailMask) -> (text: String, truncated: Bool) {
-        let cut = mask.cut(text, to: maxFullTextBytes)
-        return (SyncHostPaths.toolResult(cut.text), cut.truncated)
+        mask.cut(SyncHostPaths.toolResult(text), to: maxFullTextBytes)
     }
 
     /// False for a blob reference whose hash is not a content hash: a synced
@@ -451,6 +445,9 @@ enum ChatsAPI {
     }
 
     // MARK: - Handling
+
+    /// Built off the main thread, then handed over whole.
+    private struct Detail: @unchecked Sendable { let result: Result<[String: Any], Reply> }
 
     /// Does the work for an authenticated owner's request.
     @MainActor

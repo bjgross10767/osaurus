@@ -20,6 +20,12 @@ enum ChatToolDetailsFeature {
         ]
     )
 
+    /// Whether calls are kept and shown at all, given the features there are.
+    /// While this one isn't released nothing of it is written, and turns look
+    /// as they did before it.
+    static func isOn(in features: [ParityFeature]) -> Bool { features.contains { $0.flag == feature.flag } }
+    static var isOn: Bool { isOn(in: ParityFeatures.available) }
+
     static let maxPage = ChatsAPI.maxFullToolCalls
     static let maxOffset = 99_999
 
@@ -124,6 +130,7 @@ enum ChatToolDetailsFeature {
         object["arguments"] = arguments.text
         object["output"] = ChatMessagesAPI.orNull(output?.text)
         object["truncated"] = arguments.truncated || output?.truncated == true
+        guard isOn else { return object }
         let duration = turn.toolCallDurations[call.id].flatMap { $0.isFinite ? Int(($0 * 1000).rounded()) : nil }
         object["duration_ms"] = ChatMessagesAPI.orNull(duration)
         return object

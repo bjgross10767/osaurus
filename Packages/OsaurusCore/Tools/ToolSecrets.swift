@@ -22,9 +22,8 @@ struct ToolSecrets: Equatable, Sendable {
         return ToolSecrets(values: stored.values, isComplete: stored.isComplete)
     }
 
-    static func load(agentId: UUID) async -> ToolSecrets {
-        let store = CredentialStore.current
-        return await Task.detached(priority: .userInitiated) { read(agentId: agentId, store: store) }.value
+    static func load(agentId: UUID, store: CredentialStore = .current) async -> ToolSecrets {
+        await Task.detached(priority: .userInitiated) { read(agentId: agentId, store: store) }.value
     }
 }
 

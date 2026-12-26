@@ -18,17 +18,16 @@ enum ChatTodoFeature {
         flag: "chat_todo",
         needsMessageQueue: false,
         detailFields: { chat in
-            let list = await ChatTodoLists.shared.load(chat)
             // The Keychain is only read when there is something to mask.
-            guard list != nil else { return ["todo": NSNull()] }
+            guard let list = await ChatTodoLists.shared.load(chat) else { return ["todo": NSNull()] }
             let secrets = await ToolSecrets.load(agentId: chat.agentId ?? Agent.defaultId)
-            // Left out, not null: there is a list, but it can't be masked.
-            return secrets.isComplete ? ["todo": object(list, secrets: secrets.values)] : [:]
+            return await ChatTodoLists.fields(list, secrets: secrets)
         },
         events: ChatEventSource(
-            prepare: { chat in _ = await ChatTodoLists.shared.load(chat) },
-            state: { chat, secrets in ["todo": object(ChatTodoLists.shared.current(chat), secrets: secrets)] },
-            events: { _, _, new in [.init(name: "todo", data: new)] }
+            prepare: { chat, secrets in await ChatTodoLists.shared.prepare(chat, secrets: secrets) },
+            state: { chat, secrets in ChatTodoLists.shared.fields(chat, secrets: secrets) },
+            // Left out for now: whoever follows keeps what was shown.
+            events: { _, _, new in new.isEmpty ? [] : [.init(name: "todo", data: new)] }
         )
     )
 
@@ -79,14 +78,14 @@ enum ChatTodoFeature {
         return nil
     }
 
-    static func object(_ list: List?, secrets: [String: String]) -> Any {
+    static func object(_ list: List?, mask: ToolDetailMask) -> Any {
         guard let list else { return NSNull() }
-        let mask = ToolDetailMask(secrets: secrets)
         var truncated = list.items.count > maxItems
         let items = list.items.prefix(maxItems).enumerated().map { index, item -> [String: Any] in
             // Masked before it is cut, so no secret is left cut in half.
-            let text = SyncHostPaths.relativeToDataFolder(mask.mask(item.text))
-            if text.count > maxTextLength { truncated = true }
+            let cut = mask.cut(SyncHostPaths.relativeToDataFolder(item.text), to: 4 * maxTextLength)
+            let text = cut.text
+            if cut.truncated || text.count > maxTextLength { truncated = true }
             return [
                 "id": String(index + 1),
                 "text": String(text.prefix(maxTextLength)),
@@ -142,6 +141,54 @@ final class ChatTodoLists {
     private var stored: [UUID: Stored] = [:]
     private var parsed: [String: Parsed] = [:]
     private var loading: Set<UUID> = []
+
+    /// What a followed chat shows of its list. Made off the main thread: it is
+    /// looked at ten times a second, and a text can be long.
+    private struct Shown {
+        var list: ChatTodoFeature.List
+        var secrets: ToolSecrets
+        var fields: ChatEventSource.Fields
+    }
+
+    private struct Made: @unchecked Sendable { let fields: ChatEventSource.Fields }
+
+    private var shown: [UUID: Shown] = [:]
+    private var masking: Set<UUID> = []
+
+    /// Without `todo` while a secret can't be read, not null: there is a list,
+    /// but it can't be masked.
+    static func fields(_ list: ChatTodoFeature.List, secrets: ToolSecrets) async -> ChatEventSource.Fields {
+        await Task.detached(priority: .userInitiated) {
+            Made(fields: ToolDetailMask(secrets).map { ["todo": ChatTodoFeature.object(list, mask: $0)] } ?? [:])
+        }.value.fields
+    }
+
+    func prepare(_ chat: ChatSessionData, secrets: ToolSecrets) async {
+        guard let list = await load(chat) else { return }
+        await show(list, of: chat.id, secrets: secrets)
+    }
+
+    private func show(_ list: ChatTodoFeature.List, of chat: UUID, secrets: ToolSecrets) async {
+        guard secrets.isComplete, shown[chat]?.list != list || shown[chat]?.secrets != secrets else { return }
+        let fields = await Self.fields(list, secrets: secrets)
+        if shown.count >= Self.maxChats, shown[chat] == nil { shown.removeAll() }
+        shown[chat] = Shown(list: list, secrets: secrets, fields: fields)
+    }
+
+    /// What is ready now. A list that isn't shows at a later look; the one
+    /// before stays until then.
+    func fields(_ chat: ChatSessionData, secrets: ToolSecrets) -> ChatEventSource.Fields {
+        guard let list = current(chat) else { return ["todo": NSNull()] }
+        guard secrets.isComplete else { return [:] }
+        let ready = shown[chat.id].flatMap { $0.secrets == secrets ? $0 : nil }
+        if ready?.list != list, masking.insert(chat.id).inserted {
+            Task { @MainActor in
+                await show(list, of: chat.id, secrets: secrets)
+                masking.remove(chat.id)
+            }
+        }
+        return ready?.fields ?? [:]
+    }
 
     func load(_ chat: ChatSessionData) async -> ChatTodoFeature.List? {
         if hasNoList(chat) { return nil }

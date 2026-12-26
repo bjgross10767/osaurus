@@ -121,6 +121,7 @@ final class ChatToolTraces: @unchecked Sendable {
     )
     /// Changed on `queue` only, read from anywhere.
     private let live = OSAllocatedUnfairLock<[Key: Live]>(initialState: [:])
+    private let isOn: @Sendable () -> Bool
     private let retryInterval: TimeInterval
     private let maxDiskBytes: Int
     // On `queue`.
@@ -134,7 +135,12 @@ final class ChatToolTraces: @unchecked Sendable {
     private var diskBytes = 0
 
     /// `maxDiskBytes`: for all chats; the oldest turns go first.
-    init(retryInterval: TimeInterval = 2, maxDiskBytes: Int = 256 * 1024 * 1024) {
+    init(
+        retryInterval: TimeInterval = 2,
+        maxDiskBytes: Int = 256 * 1024 * 1024,
+        isOn: @escaping @Sendable () -> Bool = { ChatToolDetailsFeature.isOn }
+    ) {
+        self.isOn = isOn
         self.retryInterval = retryInterval
         self.maxDiskBytes = maxDiskBytes
     }
@@ -249,7 +255,9 @@ final class ChatToolTraces: @unchecked Sendable {
         }
     }
 
+    /// Everything kept begins here, so nothing is while the feature is off.
     private func open(_ key: Key) {
+        guard isOn() else { return }
         readFolder()
         // What comes after a turn was saved is too late.
         guard work[key] == nil, files[key] == nil else { return }
@@ -464,6 +472,7 @@ final class ChatToolTraces: @unchecked Sendable {
         detailed: Range<Int> = 0 ..< 0,
         mask: ToolDetailMask = .none
     ) async -> [UUID: [ChatToolCallRecord]] {
+        guard isOn() else { return [:] }
         await settle(within: Self.readWait)
         return await withCheckedContinuation { continuation in
             readers.async { [self] in
