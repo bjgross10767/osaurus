@@ -26,7 +26,7 @@ On this Mac the inference routes need no key: listing models (`/v1/models`, `/ap
 Without one they return `401`.
 
 - Browser requests to those routes need their origin listed by name in **Allowed Origins (CORS)** (`*` does not count) as well as a key; others get `403` (`browser_origin_refused`). The inference routes answer any local page.
-- An all-agents key reaches everything. An agent-scoped key is confined exactly as it is for a remote caller.
+- An all-agents key reaches everything, and whoever holds one counts as you: a service that uses one to pass on messages from other people makes their chats yours too (their answers may then draw on your projects). Give such a service a key for one agent. An agent-scoped key is confined exactly as it is for a remote caller.
 - Local harness tokens keep reaching the inference and MCP routes. Scripts can pass `--access-key KEY` or `OSAURUS_API_KEY` to the `osaurus` command. Without either, `osaurus import` still queues the bundle, and it applies the next time Osaurus opens.
 - The old 6-digit iPhone pairing (`/pair/hello`, `/pair/code`, `/pair/confirm`, `/pair/unpair`) answers `410 update_required`; the iPhone app connects through Sync instead.
 
@@ -157,7 +157,7 @@ None of them return thinking, tool arguments or output or document text unless y
   ```json
   {"chats": [<chat row>], "truncated": false}
   ```
-- `GET /chats/{id}` returns the row and its turns, **newest first**. Query: `limit` (default 50, at most 200) and `before` (a turn id: the page of turns older than it). `next_before` is the `before` for the next, older page, `null` when there is none. Tool results are folded into the turn that called the tool. `tool_calls[].status` is `ok`, `error` or `pending` (no result recorded). `images[].url` is the image route below. `detail=full` adds, per turn, `thinking` (the reasoning text, `null` when none) with `thinking_truncated`, each tool call's `arguments` and `output` (`null` with no result yet) with `truncated`, and `documents` (`filename`, `size` in bytes, `text`, `truncated`) for attached documents. Each of those texts stops at 64 KB and its flag is then `true`. Secrets your agent can use when running code are masked in thinking and tool arguments and output (`[REDACTED:NAME]`). With `detail=full` a page holds at most 20 turns (a larger `limit` is lowered to 20) and a turn at most 50 tool calls and 50 documents; the turn's `truncated` is `true` when either list was cut. Any page also stops at about 8 MB: fewer turns than `limit` come back, and `next_before` continues from the first turn left out:
+- `GET /chats/{id}` returns the row and its turns, **newest first**. Query: `limit` (default 50, at most 200) and `before` (a turn id: the page of turns older than it). `next_before` is the `before` for the next, older page, `null` when there is none. Tool results are folded into the turn that called the tool. `tool_calls[].status` is `ok`, `error` or `pending` (no result recorded). `images[].url` is the image route below. `detail=full` adds, per turn, `thinking` (the reasoning text, `null` when none) with `thinking_truncated`, each tool call's `arguments` and `output` (`null` with no result yet) with `truncated`, and `documents` (`filename`, `size` in bytes, `text`, `truncated`) for attached documents. Each of those texts stops at 64 KB and its flag is then `true`. The secrets saved for your agent or for all agents are masked in thinking and tool arguments and output (`[REDACTED:NAME]`); `503` (`secrets_unreadable`) means one can't be read now, so nothing was sent. With `detail=full` a page holds at most 20 turns (a larger `limit` is lowered to 20) and a turn at most 50 tool calls and 50 documents; the turn's `truncated` is `true` when either list was cut. Any page also stops at about 8 MB: fewer turns than `limit` come back, and `next_before` continues from the first turn left out:
   ```json
   {"chat": <chat row>,
    "turns": [
@@ -180,6 +180,15 @@ None of them return thinking, tool arguments or output or document text unless y
      "tokens": 812, "tint": "purple"}], "messages": [{"id": "conversation", "label": "Conversation", "tokens": 2210,
      "tint": "blue"}], "auto_disabled": null}}
   ```
+
+### Projects, checklist and export
+
+For the same callers as the other single-chat routes. `GET /agents/{id}` lists `chat_projects`, `chat_todo` and `chat_export` in `features`. Errors are `{"error": {"code": "...", "message": "...", "type": "..."}}`; `403` (`key_not_accepted`) means the key is not on this Mac's own list, `503` (`key_list_unreadable`) that the list can't be read now: try again.
+
+- `GET /projects` lists this Mac's projects: `{"projects": [{"project_id", "name", "default_agent_id", "folder", "chat_count", "updated_at"}]}`. `folder` is `null` or `{"folder_id", "name", "hint"}`, never a path. `chat_count` leaves out archived chats.
+- `PUT /chats/{id}/project` with `{"project_id": "..."}` moves the chat into a project, with `{"project_id": null}` out of it, and returns the chat. When the project changes something for the chat, the answer is first `409` (`confirmation_required`) with `error.confirm`: `project_instructions` (they join the chat's prompt), `project_knowledge` (the agent may read more collections), `project_memory` (it recalls what the project's other chats said), `project_shares_chat` (what is said in this chat from then on goes into the project's shared memory, Claude Code chats included), `project_folder` (new chats you start on the Mac from this one open the project's folder, which turns the agent's sandbox off). To go on, send the same codes back as `"confirm": [...]` and `error.digest` as `"digest"`; when the project changed in between you are asked again. The move itself never changes the chat's folder, the sandbox or tool permissions. Other refusals: `404` (`chat_not_found`, `project_not_found`), `409` (`chat_open_to_others`: people outside can write in the chat or read it, through a channel, plugin, webhook, mail or a paired peer, or it is a helper's chat, and its answers could show them the project; `session_hosted_elsewhere`).
+- `GET /chats/{id}` has `todo` beside `chat`: the agent's checklist, `{"items": [{"id": "1", "text": "Read the spec", "status": "completed"}], "updated_at": "...", "truncated": false}`, or `null`. `status` is `pending` or `completed`. Claude Code chats have none.
+- `GET /chats/{id}/export` returns the chat as Markdown. The agent's stored secrets are masked (`503`, `secrets_unreadable`, when one can't be read now), system turns are left out and long tool texts are cut. A password the agent has no record of can still be in it: check it before you share it. `413` (`export_too_large`) over 10 MB.
 
 ### Live chat
 

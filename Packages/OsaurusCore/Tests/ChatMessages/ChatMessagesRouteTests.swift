@@ -208,7 +208,7 @@ struct ChatMessagesRouteTests {
 
     /// A server that checks keys as the app's does, against the real
     /// revocations, with a phone's key that is on the Mac's list.
-    private func withListedKey(
+    func withListedKey(
         expiresIn: TimeInterval? = nil,
         revocations: @escaping @Sendable (AccessKeyInfo) -> RevocationSnapshot = { _ in
             RevocationStore.shared.snapshot()

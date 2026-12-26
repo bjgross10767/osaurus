@@ -13,7 +13,6 @@
 //  `GET /chats/{id}/events` is in `ChatEventHub`.
 //
 
-import CryptoKit
 import Foundation
 import NIOHTTP1
 import os
@@ -132,6 +131,21 @@ enum ChatMessagesAPI {
             status: .forbidden,
             code: "key_not_accepted",
             message: "The access key is not on this Mac's own list, or was revoked. Create one on this Mac."
+        )
+        static let keyListUnreadable = Refusal(
+            status: .serviceUnavailable,
+            code: "key_list_unreadable",
+            message: "This Mac can't read its list of access keys now. Nothing was done. Try again."
+        )
+        static let secretsUnreadable = Refusal(
+            status: .serviceUnavailable,
+            code: "secrets_unreadable",
+            message: "This Mac can't read one of the agent's stored secrets now, so it can't mask it. Try again."
+        )
+        static let hostedElsewhere = Refusal(
+            status: .conflict,
+            code: ChatMessageRecord.Reason.hostedElsewhere.rawValue,
+            message: "Another of your Macs answers this chat. Do this there."
         )
         static let tooManyStreams = Refusal(
             status: .tooManyRequests,
@@ -256,22 +270,15 @@ enum ChatMessagesAPI {
 
     /// What makes two requests the same message: everything but `interrupt`.
     static func digest(of body: Body) -> String {
-        var hash = SHA256()
-        func add(_ data: Data?) {
-            withUnsafeBytes(of: Int64(data?.count ?? -1).littleEndian) { hash.update(bufferPointer: $0) }
-            if let data { hash.update(data: data) }
-        }
-        for text in [body.text, body.model, body.reasoning] { add(text.map { Data($0.utf8) }) }
+        var parts = [body.text, body.model, body.reasoning].map { $0.map { Data($0.utf8) } }
         for item in body.items {
             switch item {
-            case .image(let data, _): add(data)
+            case .image(let data, _): parts.append(data)
             case .document(let filename, let fileExtension, let data):
-                add(Data(filename.utf8))
-                add(Data(fileExtension.utf8))
-                add(data)
+                parts += [Data(filename.utf8), Data(fileExtension.utf8), data]
             }
         }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return RequestDigest.of(parts)
     }
 
     // MARK: - Checks
