@@ -394,11 +394,14 @@ enum ChatSessionStore {
     /// Returns how many turns the chat still has. Throws when the store is
     /// closed or refuses: the caller then still has its turns, and says so.
     /// With `deletesFiles`, cached files only those turns named go after them.
-    static func removeTurns(_ ids: Set<UUID>, from id: UUID, deletesFiles: Bool = true) throws -> Int {
+    /// `shown`: the turns the caller keeps, see `ConversationStore`.
+    static func removeTurns(
+        _ ids: Set<UUID>, from id: UUID, shown: Set<UUID> = [], deletesFiles: Bool = true
+    ) throws -> Int {
         guard !pendingDeletes.contains(id) else { return 0 }
         ensureOpen()
         guard didOpen else { throw SyncConversationStoreError.notOpen }
-        let removal = try store.removeTurns(ids, fromSession: id)
+        let removal = try store.removeTurns(ids, fromSession: id, shown: shown)
         let left = removal.left
         if deletesFiles, !removal.files.isEmpty { deleteUnusedFiles(among: removal.files) }
         guard var pending = pendingSaves[id] else {

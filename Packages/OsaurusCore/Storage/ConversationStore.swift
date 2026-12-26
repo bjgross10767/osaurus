@@ -60,7 +60,9 @@ protocol ConversationStore: AnyObject, Sendable {
     /// Deletes the turns named in `ids` and nothing else: a turn the caller
     /// doesn't name, one another device just added say, stays. The way to
     /// delete every turn a caller has: a save without turns never deletes any.
-    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID) throws -> TurnRemoval
+    /// `shown` are the turns the caller keeps. Any other turn left counts as
+    /// one it never saw, whoever read it: its next save must not remove it.
+    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID, shown: Set<UUID>) throws -> TurnRemoval
     /// Which of these cached attachment files (content hashes) no stored turn
     /// of any chat names. None when that can't be told. Reads every chat: off
     /// the main thread.

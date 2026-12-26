@@ -102,15 +102,29 @@ struct ChatDeleteFromFirstTurnTests {
         }
     }
 
+    /// The same with messages kept, when something else (memory, context
+    /// usage) read the chat before this window could show the turn.
+    @Test func aPartialDeleteKeepsATurnTheWindowNeverShowed() async throws {
+        try await withOpenChat { live, data, core in
+            try addFromElsewhere("from the phone", to: data.id, core)
+            SyncConversationStore.shared.invalidate(sessionId: data.id)
+            #expect(SyncConversationStore.shared.loadSession(id: data.id)?.turns.count == 5)
+            live.deleteTurn(id: data.turns[1].id)
+            live.turns.append(ChatTurn(role: .user, content: "next"))
+            live.save()
+            #expect(Self.stored(data.id) == ["zebra0", "from the phone", "next"])
+        }
+    }
+
     /// The store deletes the turns it is given and no others.
     @Test func removesOnlyTheNamedTurns() async throws {
         try await withOpenChat { _, data, _ in
             let other = ChatSessionData(title: "Other", turns: [ChatTurnData(role: .user, content: "other")])
             let store = SyncConversationStore.shared
             try store.saveSession(other)
-            #expect(try store.removeTurns([], fromSession: data.id).left == 4)
-            #expect(try store.removeTurns([UUID(), other.turns[0].id], fromSession: data.id).left == 4)
-            #expect(try store.removeTurns([data.turns[0].id, data.turns[2].id], fromSession: data.id).left == 2)
+            #expect(try store.removeTurns([], fromSession: data.id, shown: []).left == 4)
+            #expect(try store.removeTurns([UUID(), other.turns[0].id], fromSession: data.id, shown: []).left == 4)
+            #expect(try store.removeTurns([data.turns[0].id, data.turns[2].id], fromSession: data.id, shown: []).left == 2)
             #expect(Self.stored(data.id) == ["zebra1", "zebra3"])
             #expect(Self.stored(other.id) == ["other"])
         }
@@ -190,7 +204,7 @@ struct ChatDeleteFromFirstTurnTests {
             let data = ChatSessionData(title: "Photos", turns: turns)
             try store.saveSession(data)
             for turn in turns { SyncLocalSessionStore.saveHostPaths(["p": "x"], forTurn: turn.id, session: data.id) }
-            #expect(try store.removeTurns([turns[0].id], fromSession: data.id).left == 1)
+            #expect(try store.removeTurns([turns[0].id], fromSession: data.id, shown: []).left == 1)
             let local = try #require(SyncLocalSessionStore.load(data.id))
             #expect(local.hostPathsObject(forTurn: turns[0].id) == nil)
             #expect(local.hostPathsObject(forTurn: turns[1].id) != nil)

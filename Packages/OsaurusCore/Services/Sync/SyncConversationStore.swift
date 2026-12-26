@@ -1117,7 +1117,7 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
 
     // MARK: - Deleting
 
-    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID) throws -> TurnRemoval {
+    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID, shown: Set<UUID>) throws -> TurnRemoval {
         try queue.sync {
             let core = try requireCore()
             guard let scope = scope(for: id, core: core) else {
@@ -1140,6 +1140,13 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
                 removed.insert(turnId)
                 removal.left -= 1
                 removal.files.formUnion(Self.attachmentHashes(of: message))
+            }
+            let unseen = Set(messages.map { Self.turnId(of: $0) }).subtracting(ids).subtracting(shown)
+            lock.withLock {
+                known[id]?.subtract(unseen)
+                // A failed save tried again compares against these.
+                droppedSeen[id]?.before.subtract(unseen)
+                droppedSeen[id]?.all.subtract(unseen)
             }
             return removal
         }

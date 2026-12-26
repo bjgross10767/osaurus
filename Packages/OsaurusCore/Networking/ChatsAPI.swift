@@ -614,17 +614,15 @@ enum ChatsAPI {
             removed = cut.filter(isListed).count
             session.turns.removeSubrange(index...)
             session.updatedAt = Date()
-            var left = session.turns.count
-            if session.turns.isEmpty {
-                // A save without turns deletes none.
-                do {
-                    left = try ChatSessionStore.removeTurns(Set(cut.map(\.id)), from: id)
-                } catch {
-                    return turnsNotDeleted
-                }
+            let left: Int
+            do {
+                left = try ChatSessionStore.removeTurns(
+                    Set(cut.map(\.id)), from: id, shown: Set(session.turns.map(\.id)))
+            } catch {
+                return turnsNotDeleted
             }
-            // Turns added meanwhile stay; the chat is then as they left it.
-            if left == session.turns.count { ChatSessionsManager.shared.saveAsync(session) }
+            // Turns added meanwhile stay. With none kept here the chat is as they left it.
+            if left == 0 || !session.turns.isEmpty { ChatSessionsManager.shared.saveAsync(session) }
             NotificationCenter.default.post(name: ChatHistoryWriter.didPersistExternallyNotification, object: nil)
             updated = session
         }

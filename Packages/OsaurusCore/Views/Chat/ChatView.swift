@@ -5078,27 +5078,28 @@ final class ChatSession: ObservableObject {
         return deleteTurns(at: IndexSet(index ..< turns.count))
     }
 
-    /// `save()` takes no turns for a chat not read yet, never for a deletion.
-    /// So when none stay, the store is told which ones go.
+    /// The store is told which turns go. `save()` can't say it: it takes no
+    /// turns for a chat not read yet, and a stored turn this window doesn't
+    /// have for one it removed.
     private func deleteTurns(at offsets: IndexSet) -> TurnDeletion {
         var kept = turns
         kept.remove(atOffsets: offsets)
-        guard kept.allSatisfy(\.isRemotePreview) else {
-            turns = kept
-            isDirty = true
-            rebuildVisibleBlocks()
-            save()
-            return .done
-        }
         var left = 0
         if let sessionId {
             do {
-                left = try ChatSessionStore.removeTurns(Set(offsets.map { turns[$0].id }), from: sessionId)
+                left = try ChatSessionStore.removeTurns(
+                    Set(offsets.map { turns[$0].id }), from: sessionId, shown: Set(kept.map(\.id)))
             } catch {
                 return .failed
             }
         }
         turns = kept
+        guard kept.allSatisfy(\.isRemotePreview) else {
+            isDirty = true
+            rebuildVisibleBlocks()
+            save()
+            return .done
+        }
         showEmptied(left: left)
         return .done
     }
