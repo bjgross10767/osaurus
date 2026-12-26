@@ -368,6 +368,23 @@ struct ParityToolDetailsTests {
         }
     }
 
+    /// No save says so when a chat is emptied: it changes nothing without turns.
+    @Test func detailsGoWithTheMessagesWhenAChatIsEmptied() async throws {
+        try await ChatHistoryTestStorage.run {
+            let (chat, key) = try Self.chat()
+            let traces = Traces.shared
+            traces.begin(key, folder: nil, secrets: Self.secrets)
+            traces.started("a", name: "Bash", in: key)
+            traces.result(.init(callId: "a", isError: false, output: "done"), in: key)
+            traces.end(key.chat)
+            await traces.drainForTesting()
+            #expect(Self.filesOnDisk().count == 1)
+            #expect(try ChatSessionStore.removeTurns(Set(chat.turns.map(\.id)), from: chat.id) == 0)
+            await traces.drainForTesting()
+            #expect(Self.filesOnDisk().isEmpty)
+        }
+    }
+
     /// What was masked and kept in memory is not written once a secret can't
     /// be read.
     @Test func aSecretThatCannotBeReadAtTheEndKeepsTheDetailsOffTheDisk() async throws {

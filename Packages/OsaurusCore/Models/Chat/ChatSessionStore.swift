@@ -392,6 +392,84 @@ enum ChatSessionStore {
         }
     }
 
+    /// Deletes the turns named in `ids` from a stored chat, and no others.
+    /// Returns how many turns the chat still has. Throws when the store is
+    /// closed or refuses: the caller then still has its turns, and says so.
+    /// Cached files of those turns stay on disk. With `deletesFiles` the ones
+    /// nothing uses any more go, but the search for uses misses some (a
+    /// shortened tool result, a database set aside, a run without a window),
+    /// so no caller asks for it yet.
+    /// `shown`: the turns the caller keeps, see `ConversationStore`.
+    static func removeTurns(
+        _ ids: Set<UUID>,
+        from id: UUID,
+        shown: Set<UUID> = [],
+        deletesFiles: Bool = false
+    ) throws -> Int {
+        guard !pendingDeletes.contains(id) else { return 0 }
+        ensureOpen()
+        guard didOpen else { throw SyncConversationStoreError.notOpen }
+        let removal = try store.removeTurns(ids, fromSession: id, shown: shown)
+        ChatToolTraces.shared.turnsDeleted(ids, in: id)
+        let left = removal.left
+        if deletesFiles, !removal.files.isEmpty { deleteUnusedFiles(among: removal.files) }
+        guard var pending = pendingSaves[id] else {
+            if left == 0 { startOver(id) }
+            return left
+        }
+        // A save handed over before, written or failed by now. Its outcome is
+        // no longer waited for: tried again, it would bring the turns back.
+        pending.turns.removeAll { ids.contains($0.id) }
+        saveVersions.removeValue(forKey: id)
+        pendingSaves.removeValue(forKey: id)
+        ChatPersistenceStatus.shared.unsaved.remove(id)
+        if pending.turns.isEmpty {
+            if left == 0 { startOver(id) }
+            save(pending)
+        } else {
+            saveAsync(pending, retrying: true)
+        }
+        return max(left, pending.turns.count)
+    }
+
+    /// Nothing is left of the chat: Claude Code must not go on remembering it.
+    private static func startOver(_ id: UUID) {
+        ClaudeCodeSessionIdStore.shared.startOver(chatId: id)
+        HarnessContextUsageStore.shared.remove(chatIds: [id])
+    }
+
+    private static func deleteUnusedFiles(among hashes: Set<String>) {
+        let db = store
+        fileCleanup = Task { [previous = fileCleanup] in
+            await previous?.value
+            let unused = await Task.detached(priority: .utility) { db.unusedAttachmentFiles(among: hashes) }.value
+            guard !unused.isEmpty else { return }
+            // What isn't stored yet counts too: an open chat, a draft, a queue.
+            let texts = heldTexts()
+            for hash in unused where !texts.contains(where: { $0.contains(hash) }) {
+                AttachmentBlobStore.delete(hash)
+            }
+        }
+    }
+
+    private(set) static var fileCleanup: Task<Void, Never>?
+
+    /// Every place outside the store that may name an attachment file.
+    private static func heldTexts() -> [String] {
+        let windows = ChatWindowManager.shared.allWindowStates.flatMap(\.tabSessions)
+        let registered = LiveChatSessionRegistry.shared.sessionIds
+            .compactMap { LiveChatSessionRegistry.shared.registeredSession(for: $0) }
+        let tasks = BackgroundTaskManager.sharedIfInitialized?.backgroundTasks.values.compactMap(\.chatSession) ?? []
+        let sessions = windows + registered + tasks
+        let turns = sessions.flatMap(\.turns).map { ChatTurnData(from: $0) } + pendingSaves.values.flatMap(\.turns)
+        let attachments =
+            turns.flatMap(\.attachments) + sessions.flatMap(\.unsentAttachments)
+            + ChatDraftStore.shared.heldAttachments
+        let holder = ChatTurnData(role: .user, content: "", attachments: attachments)
+        return AttachmentBlobStore.referencedHashes(in: [holder])
+            + turns.flatMap { [$0.content] + $0.toolResults.values }
+    }
+
     /// Delete a session by ID. Also removes the session's artifacts dir
     /// on disk (best-effort) so old shared artifacts don't accumulate.
     static func delete(id: UUID) {

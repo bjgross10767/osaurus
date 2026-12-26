@@ -14,6 +14,7 @@ import os
 
 enum SyncConversationStoreError: Error {
     case notOpen
+    case conversationNotFound
 }
 
 final class SyncConversationStore: ConversationStore, @unchecked Sendable {
@@ -1124,6 +1125,95 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
 
     // MARK: - Deleting
 
+    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID, shown: Set<UUID>) throws -> TurnRemoval {
+        try queue.sync {
+            let core = try requireCore()
+            guard let scope = scope(for: id, core: core) else {
+                // Turns were stored: a chat that can't be found isn't an empty one.
+                if lock.withLock({ known[id]?.isEmpty == false }) {
+                    throw SyncConversationStoreError.conversationNotFound
+                }
+                // The lookup hides a failed read, which this repeats.
+                _ = try core.conversations()
+                return TurnRemoval()
+            }
+            // Read now, not from the index: what is left decides whether the chat is empty.
+            let messages = try allMessages(scope: scope, core: core)
+            var removed: Set<UUID> = []
+            var removal = TurnRemoval(left: messages.count)
+            defer { noteRemoved(removed, fromSession: id, scope: scope) }
+            // Last first, so a delete that fails midway leaves the start of the chat.
+            for message in messages.reversed() {
+                let turnId = Self.turnId(of: message)
+                guard ids.contains(turnId) else { continue }
+                try ignoringNotFound { try core.deleteMessage(id: message.id) }
+                removed.insert(turnId)
+                removal.left -= 1
+                removal.files.formUnion(Self.attachmentHashes(of: message))
+            }
+            let stored = Set(messages.map { Self.turnId(of: $0) }).subtracting(ids)
+            let unseen = stored.subtracting(shown)
+            lock.withLock {
+                // No record yet, just after the store reopened: without one the
+                // caller's next save would take what it lacks for deleted.
+                // Only stored ones: one not saved yet would count as deleted
+                // on another device.
+                if known[id] == nil { known[id] = stored.intersection(shown) }
+                known[id]?.subtract(unseen)
+                // A failed save tried again compares against these.
+                droppedSeen[id]?.before.subtract(unseen)
+                droppedSeen[id]?.all.subtract(unseen)
+            }
+            return removal
+        }
+    }
+
+    func unusedAttachmentFiles(among hashes: Set<String>) -> Set<String> {
+        // Chats not imported yet name files too, in the old database.
+        guard !hashes.isEmpty, SyncLegacyImporter.Ledger.load().isFinished, let core = currentCore() else { return [] }
+        var unused = hashes
+        do {
+            for conversation in try core.conversations() where !unused.isEmpty {
+                let id = SyncConversationMapper.sessionId(of: conversation)
+                for message in try allMessages(scope: conversation.scope, core: core) {
+                    // A tool's result names its images inside the turn, or in
+                    // a blob of its own when it is long.
+                    var texts = message.appData.map(\.bytes) + [Data(message.content.utf8)]
+                    for data in message.appData {
+                        guard let object = SyncConversationMapper.parseObject(data.bytes) else { continue }
+                        var isComplete = true
+                        _ = SyncConversationMapper.resolveBlobReferences(in: object, blobs: data.blobs) { blob in
+                            let bytes = self.readBlob(blob, scope: conversation.scope, core: core, sessionId: id)
+                            if let bytes { texts.append(bytes) } else { isComplete = false }
+                            return bytes
+                        }
+                        guard isComplete else { return [] }
+                    }
+                    unused = unused.filter { hash in !texts.contains { $0.range(of: Data(hash.utf8)) != nil } }
+                }
+                unused = try SyncLocalSessionStore.filesNotNamed(in: id, among: unused)
+            }
+        } catch {
+            Self.log.info("attachment files kept: \(Self.describe(error), privacy: .public)")
+            return []
+        }
+        return unused
+    }
+
+    /// Runs on `queue`. As after a save that dropped `turns`.
+    private func noteRemoved(_ turns: Set<UUID>, fromSession id: UUID, scope: String) {
+        guard !turns.isEmpty else { return }
+        Self.log.notice("removed \(turns.count) turns from \(id, privacy: .public)")
+        noteLocalWrite(scope)
+        encodedTurnMemos[id] = nil
+        lock.withLock {
+            indexes[id] = nil
+            known[id]?.subtract(turns)
+            removedHere[id, default: []].formUnion(turns)
+        }
+        SyncLocalSessionStore.removeTurns(turns, fromSession: id)
+    }
+
     func deleteSession(id: UUID) throws {
         try queue.sync { try delete(id) }
     }
@@ -1195,12 +1285,14 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
     private func attachmentHashes(scope: String, core: SyncCore) -> Set<String> {
         var hashes: Set<String> = []
         for message in (try? allMessages(scope: scope, core: core)) ?? [] {
-            let object = SyncConversationMapper.parseObject(message.appData(SyncConversationMapper.turnNamespace)?.bytes)
-            for entry in (object?["attachments"] as? [JSONObject]) ?? [] {
-                if let hash = entry["sha256"] as? String { hashes.insert(hash) }
-            }
+            hashes.formUnion(Self.attachmentHashes(of: message))
         }
         return hashes
+    }
+
+    private static func attachmentHashes(of message: SyncMessage) -> Set<String> {
+        let object = SyncConversationMapper.parseObject(message.appData(SyncConversationMapper.turnNamespace)?.bytes)
+        return Set(((object?["attachments"] as? [JSONObject]) ?? []).compactMap { $0["sha256"] as? String })
     }
 
     // MARK: - Blobs

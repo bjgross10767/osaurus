@@ -60,6 +60,32 @@ enum SyncLocalSessionStore {
         EncryptedFileStore.removeTwins(forPlaintextURL: url(for: sessionId))
     }
 
+    /// The hashes this chat's local state doesn't name. Throws when there is
+    /// a state that can't be read.
+    static func filesNotNamed(in sessionId: UUID, among hashes: Set<String>) throws -> Set<String> {
+        let url = url(for: sessionId)
+        guard EncryptedFileStore.existingTwin(forPlaintextURL: url) != nil else { return hashes }
+        let state = try JSONDecoder().decode(
+            SyncLocalSessionState.self,
+            from: EncryptedFileStore.readPolicyAware(plaintextURL: url)
+        )
+        let texts =
+            try [JSONEncoder().encode(state.toolCallLogs)] + state.overflow.values
+            + (state.hostPaths ?? [:]).values
+        return hashes.filter { hash in !texts.contains { $0.range(of: Data(hash.utf8)) != nil } }
+    }
+
+    /// Drops what is kept for `turns`, and nothing of the session's other turns.
+    static func removeTurns(_ turns: Set<UUID>, fromSession sessionId: UUID) {
+        guard var state = load(sessionId) else { return }
+        for key in turns.map({ $0.uuidString.lowercased() }) {
+            state.toolCallLogs[key] = nil
+            state.overflow[key] = nil
+            state.hostPaths?[key] = nil
+        }
+        save(state, for: sessionId)
+    }
+
     /// Local state for `session`: its bookmark, step logs, and the overflow
     /// and host paths of each turn as it was just encoded.
     static func state(

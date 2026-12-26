@@ -523,6 +523,21 @@ final class ChatToolTraces: @unchecked Sendable {
         }
     }
 
+    /// These turns were deleted by name. Emptying a chat isn't followed by a
+    /// save that says what is left.
+    func turnsDeleted(_ turns: Set<UUID>, in chat: UUID) {
+        guard !turns.isEmpty else { return }
+        queue.async { [self] in
+            readFolder()
+            for key in turns.map({ Key(chat: chat, turn: $0) }) {
+                work[key] = nil
+                live.withLock { $0[key] = nil }
+                unsaved.remove(key)
+                if files[key] != nil { remove(key) }
+            }
+        }
+    }
+
     /// The chat's transcript now has these turns: what was kept for others
     /// goes. A save without any turns changes only what the chat is called.
     func transcriptChanged(_ chat: UUID, turns: [ChatTurnData]) {

@@ -572,6 +572,10 @@ enum ChatsAPI {
         .error(.conflict, type: "conflict_error", "The chat is replying. Try again when it finishes.")
     }
 
+    private static var turnsNotDeleted: Reply {
+        .error(.internalServerError, type: "server_error", "Not every turn could be deleted. Try again.")
+    }
+
     @MainActor
     static func row(for session: ChatSessionData) -> [String: Any] {
         ChatMetadataListing.row(
@@ -637,6 +641,7 @@ enum ChatsAPI {
     /// save cannot put the turns back; otherwise the stored chat is cut.
     /// Refused with `409` while the chat is replying, or when it changed
     /// while the transcript was being read. `removed` counts listed turns.
+    /// Cut from its first turn, the chat stays, without turns.
     @MainActor
     private static func truncate(_ id: UUID, fromTurnId turnId: UUID) async -> Reply {
         guard await listedChat(id) != nil, let stored = await ChatSessionStore.loadAsync(id: id) else {
@@ -651,7 +656,7 @@ enum ChatsAPI {
         if let first = live.first {
             guard let index = first.turns.firstIndex(where: { $0.id == turnId }) else { return turnNotFound }
             removed = first.turns[index...].filter { $0.role != .tool && $0.role != .system }.count
-            for session in live { session.deleteTurn(id: turnId) }
+            for session in live where session.deleteTurn(id: turnId) == .failed { return turnsNotDeleted }
             updated = ChatSessionsManager.shared.session(for: id) ?? stored
         } else {
             // A save that landed while the store was read (a reply that just
@@ -661,10 +666,22 @@ enum ChatsAPI {
             }
             var session = stored
             guard let index = session.turns.firstIndex(where: { $0.id == turnId }) else { return turnNotFound }
-            removed = session.turns[index...].filter(isListed).count
+            let cut = session.turns[index...]
+            removed = cut.filter(isListed).count
             session.turns.removeSubrange(index...)
             session.updatedAt = Date()
-            ChatSessionsManager.shared.saveAsync(session)
+            let left: Int
+            do {
+                left = try ChatSessionStore.removeTurns(
+                    Set(cut.map(\.id)),
+                    from: id,
+                    shown: Set(session.turns.map(\.id))
+                )
+            } catch {
+                return turnsNotDeleted
+            }
+            // Turns added meanwhile stay. With none kept here the chat is as they left it.
+            if left == 0 || !session.turns.isEmpty { ChatSessionsManager.shared.saveAsync(session) }
             NotificationCenter.default.post(name: ChatHistoryWriter.didPersistExternallyNotification, object: nil)
             updated = session
         }

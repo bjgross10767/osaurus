@@ -147,6 +147,10 @@ struct HarnessLaunchContext: Sendable {
     /// The chat's Claude Code fast mode (`/fast`). Part of the fingerprint:
     /// a non-interactive session reads it only at launch.
     var fastMode = false
+    /// The chat's Claude Code session when it isn't the chat's own id
+    /// (`ClaudeCodeSessionIdStore`). Part of the fingerprint: a process that
+    /// still runs holds the session it was launched with.
+    var claudeSessionId: UUID?
 
     struct Fingerprint: Hashable {
         let runtime: HarnessRuntime
@@ -158,6 +162,7 @@ struct HarnessLaunchContext: Sendable {
         let osaurusToolNames: Set<String>
         let teammateRoutingNote: String?
         let fastMode: Bool
+        let claudeSessionId: UUID?
     }
 
     /// The Architect keeps its fixed persona and tool surface on every
@@ -174,7 +179,8 @@ struct HarnessLaunchContext: Sendable {
             serverReachable: serverReachable,
             osaurusToolNames: osaurusToolNames,
             teammateRoutingNote: teammateRoutingNote,
-            fastMode: fastMode
+            fastMode: fastMode,
+            claudeSessionId: claudeSessionId
         )
     }
 }
