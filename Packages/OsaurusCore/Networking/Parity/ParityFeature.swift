@@ -39,6 +39,7 @@ enum ParityFeatures {
     private static let table: [ParityFeature] = [
         ChatProjectsFeature.feature,
         ChatTodoFeature.feature,
+        ChatExportFeature.feature,
     ]
 
     /// Every feature there is, available or not.
