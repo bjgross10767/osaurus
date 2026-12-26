@@ -126,6 +126,7 @@ struct ChatMessagesStoreTests {
                 // Reading made no key.
                 #expect(backend.all().isEmpty)
                 let kept = try Data(contentsOf: file(chat.id))
+                other.replies.endAll()
                 #expect(try await other.post(UUID(), "from now on").status == 202)
                 try await other.settled()
                 #expect(other.sent == ["from now on"] && !backend.all().isEmpty)

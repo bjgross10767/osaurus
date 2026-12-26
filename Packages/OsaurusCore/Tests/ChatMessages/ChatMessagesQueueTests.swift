@@ -585,6 +585,8 @@ struct ChatMessagesQueueTests {
             }
             #expect(kept.count == 1)
             ChatTranscriptFlush.failsForTesting.withLock { $0 = false }
+            // On a slow machine the queue's own next look is 30 seconds away.
+            HostTurnDelivery.nudge()
             try await chat.settled()
             ChatMessageStore.shared.flushSync(timeout: 5)
             #expect(await chat.saved(client)?.text == nil)
@@ -703,7 +705,9 @@ struct ChatMessagesQueueTests {
             try await chat.post(next, "mine", key: self.key())
             RevocationStore.shared.revokeKey(address: lost.issuer, nonce: lost.nonce)
             for id in taken { scheduler.finish(id) }
-            try await waitUntil(timeout: .seconds(30)) { [client, next].allSatisfy { chat.status($0)?.isFinal == true } }
+            try await waitUntil(timeout: .seconds(30)) {
+                [client, next].allSatisfy { chat.status($0)?.isFinal == true }
+            }
             #expect(await chat.message(client)?["reason"] as? String == "key_revoked")
             #expect(await chat.message(client)?["text"] as? String == "from the lost phone")
             try await chat.settled()
