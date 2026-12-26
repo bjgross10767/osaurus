@@ -393,13 +393,16 @@ enum ChatSessionStore {
     /// Deletes the turns named in `ids` from a stored chat, and no others.
     /// Returns how many turns the chat still has. Throws when the store is
     /// closed or refuses: the caller then still has its turns, and says so.
-    /// With `deletesFiles`, cached files only those turns named go after them.
+    /// Cached files of those turns stay on disk. With `deletesFiles` the ones
+    /// nothing uses any more go, but the search for uses misses some (a
+    /// shortened tool result, a database set aside, a run without a window),
+    /// so no caller asks for it yet.
     /// `shown`: the turns the caller keeps, see `ConversationStore`.
     static func removeTurns(
         _ ids: Set<UUID>,
         from id: UUID,
         shown: Set<UUID> = [],
-        deletesFiles: Bool = true
+        deletesFiles: Bool = false
     ) throws -> Int {
         guard !pendingDeletes.contains(id) else { return 0 }
         ensureOpen()

@@ -11466,8 +11466,7 @@ final class ChatSession: ObservableObject {
         let calledOff = before.filter { !kept.contains($0.id) && !$0.isRemotePreview }
         let left = try? ChatSessionStore.removeTurns(
             Set(calledOff.map(\.id)),
-            from: id,
-            deletesFiles: false
+            from: id
         )
 
         // Only a chat this send itself made goes with its message.

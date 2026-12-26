@@ -116,6 +116,19 @@ struct ChatDeleteFromFirstTurnTests {
         }
     }
 
+    /// Just after the store reopened it has no record of what was shown. A
+    /// turn from elsewhere stays, and so does one not saved yet.
+    @Test func aPartialDeleteAfterTheStoreReopenedKeepsBothSidesTurns() async throws {
+        try await withOpenChat { live, data, core in
+            try addFromElsewhere("from the phone", to: data.id, core)
+            live.turns.append(ChatTurn(role: .user, content: "not saved yet"))
+            SyncConversationStore.shared.invalidateCaches()
+            #expect(live.removeTurn(id: data.turns[1].id) == .done)
+            let expected: Set = ["zebra0", "zebra2", "zebra3", "from the phone", "not saved yet"]
+            #expect(Set(Self.stored(data.id)) == expected)
+        }
+    }
+
     /// The store deletes the turns it is given and no others.
     @Test func removesOnlyTheNamedTurns() async throws {
         try await withOpenChat { _, data, _ in
@@ -274,7 +287,7 @@ struct ChatDeleteFromFirstTurnTests {
             if holder == .composer {
                 live.pendingAttachments = [Attachment(kind: .imageRef(hash: hash, byteCount: 20_000))]
             }
-            _ = try ChatSessionStore.removeTurns([turns.last!.id], from: chat.id)
+            _ = try ChatSessionStore.removeTurns([turns.last!.id], from: chat.id, deletesFiles: true)
             await ChatSessionStore.fileCleanup?.value
             #expect(AttachmentBlobStore.exists(hash) == (holder != .none))
         }

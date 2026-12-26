@@ -1143,8 +1143,14 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
                 removal.left -= 1
                 removal.files.formUnion(Self.attachmentHashes(of: message))
             }
-            let unseen = Set(messages.map { Self.turnId(of: $0) }).subtracting(ids).subtracting(shown)
+            let stored = Set(messages.map { Self.turnId(of: $0) }).subtracting(ids)
+            let unseen = stored.subtracting(shown)
             lock.withLock {
+                // No record yet, just after the store reopened: without one the
+                // caller's next save would take what it lacks for deleted.
+                // Only stored ones: one not saved yet would count as deleted
+                // on another device.
+                if known[id] == nil { known[id] = stored.intersection(shown) }
                 known[id]?.subtract(unseen)
                 // A failed save tried again compares against these.
                 droppedSeen[id]?.before.subtract(unseen)
