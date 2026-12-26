@@ -83,8 +83,8 @@ still `queued` on disk.
 - **Four lost tries** (`ChatMessageQueue.maxAttempts`, the relay's number; the count is saved): `failed`,
   `not_delivered`. It never goes again by itself.
 - **Stopped by the owner:** `failed`, `stopped`, whether the process had it or not. The turn stays in the chat.
-- **Osaurus quits:** messages not yet offered stay in line for the next launch. One the process was given and hasn't
-  confirmed keeps its mark (below).
+- **Osaurus quits:** messages that no chat has taken stay in line for the next launch, also when their run still waited
+  for a slot. One the process was given and hasn't confirmed keeps its mark (below).
 
 Waiting for a busy chat is not a try and has no limit.
 
@@ -103,6 +103,13 @@ A record holds the id of its access key (`ChatMessageKey`: nonce, issuer, counte
 when the request comes, when the message's turn comes, and as the turn enters the chat (`ChatSession.takeOwnerTurn`), since
 a closed chat's run can wait long for its slot. Revoked, deleted or expired: the message fails with its text. While the
 Mac's list of keys can't be read, it waits.
+
+It is checked twice more after that (`ChatSession.checkPhoneKey`), as loading and preparing take time: when the run begins,
+and right before `HarnessSession.send` or the first call of the model. The reply then ends as `key_revoked` or
+`key_expired`. In a Claude Code or Pi chat the message leaves the chat again and keeps its text in the queue. In a native
+chat it stays where it is (its `turn_id` is set), marked so that no model reads it, now or in a later turn; others sent
+together with it end the same way. Once the model or the process has the message, revoking the key no longer stops the
+reply. Stop does.
 
 A key with a good signature that is not on this Mac's own list (made on another Mac with the same Osaurus ID) is refused
 with `403`, `key_not_accepted`.
@@ -140,6 +147,10 @@ Each file begins with a number and an HMAC over its name (the chat's or message'
 with a key only the app reads from its Keychain (`ChatMessageSeal`). The newest number of each chat is kept in the
 Keychain too, so an old genuine copy is refused.
 
+This keeps out a program that only writes files, such as an agent's tool. It is no protection from another program that runs as
+the same user: one that can change the app's Keychain items may plant a key of its own, or remove the numbers so that old
+copies pass.
+
 **A file that can't be used stays where it is**: damaged, not this app's, an old copy, or its key is gone. It is never
 taken for an empty queue: the chat's queue answers `storage_failed`, takes nothing in and sends nothing, and a notice in
 that chat on the Mac says so. The Access Keys tab (Server → Network & Access) lists all such chats, also those not on this Mac any more.
@@ -148,10 +159,12 @@ chat again.
 
 **A lost key** concerns only the chats whose files it sealed. Reading never makes a key. The next save for another chat
 makes a new one, which changes nothing for the old files: they can't be read without their own key, stay as they are, and
-open again if the Keychain is restored. A new key is only ever added (`Keychain.addItem`), never put in place of one.
+open again if their key is restored. Files sealed since then with the new key are then the ones that can't be read; they
+are kept too. A new key is only ever added (`Keychain.addItem`), never put in place of one.
 
 **A locked Keychain** says nothing about a file. It is tried again by itself. Until then no chat takes messages
-from the phone, as there may be a key.
+from the phone, as there may be a key. The Access Keys tab says so, with or without saved files
+(`ChatMessageQueue.isKeyBlocked`: looked up when the tab opens and when a save fails).
 
 **Encrypted** when at-rest encryption is on, and converted with the rest of the storage
 (`StorageDatabaseCatalog.policyAwareDirectories`). A plaintext file next to an encrypted one is set aside.

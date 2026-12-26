@@ -9,6 +9,13 @@
 
 import Foundation
 
+/// The key a reply's message came with no longer lets it run.
+struct ChatMessageKeyEnded: LocalizedError {
+    var errorDescription: String? {
+        L("Not sent: the access key this message from your phone came with was revoked or has expired.")
+    }
+}
+
 struct ChatMessageKey: Codable, Equatable, Sendable {
     let nonce: String
     let issuer: String
@@ -29,6 +36,16 @@ struct ChatMessageKey: Codable, Equatable, Sendable {
         // Deleted without a trace, or all of them were.
         case false?: return .revoked
         case nil: return .unknown
+        }
+    }
+
+    /// Why the message can't run any more; nil while it can, or while that
+    /// can't be told.
+    var refusal: ChatMessageRecord.Reason? {
+        switch state {
+        case .revoked: return .keyRevoked
+        case .expired: return .keyExpired
+        case .active, .unknown: return nil
         }
     }
 }

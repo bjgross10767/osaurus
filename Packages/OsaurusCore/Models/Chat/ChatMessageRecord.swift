@@ -136,9 +136,13 @@ struct ChatReplyEnd: Equatable, Sendable {
     var detail: String?
     /// The harness never took the message.
     var wasNotTaken = false
+    /// The access key of the message it answers ended before the model was
+    /// asked.
+    var keyRefusal: ChatMessageRecord.Reason?
 
     var status: ChatMessageRecord.Status { outcome == .done ? .done : .failed }
     var reason: ChatMessageRecord.Reason? {
+        if let keyRefusal { return keyRefusal }
         if wasNotTaken { return .notTaken }
         switch outcome {
         case .done: return nil
