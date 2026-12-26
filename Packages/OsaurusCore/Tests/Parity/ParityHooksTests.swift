@@ -33,7 +33,10 @@ struct ParityHooksTests {
         let answer: ParityRoute.Handler = { .json(["ids": $0.ids]) }
         let one = ParityRoute(.GET, "/chats/{chat}/things/{thing}", handle: answer)
         let start = ParityRoute(.POST, "/chats", handle: answer)
-        try await withParityTable([.init(flag: "one", routes: [one]), .init(flag: "start", routes: [start])]) {
+        try await withParityTable([
+            .init(flag: "one", needsMessageQueue: false, routes: [one]),
+            .init(flag: "start", needsMessageQueue: false, routes: [start]),
+        ]) {
             func route(_ method: HTTPMethod, _ path: String) -> Result<ChatsAPI.Route, ChatsAPI.Reply>? {
                 ParityFeatures.route(method: method, path: path)
             }
@@ -121,6 +124,34 @@ struct ParityHooksTests {
         }
     }
 
+    /// The first segments of `features` that must not be in the table.
+    private static func strayRoots(_ features: [ParityFeature]) -> Set<String> {
+        Set(features.flatMap(\.routes).map { $0.segments.first ?? "" }).subtracting(ParityFeatures.allowedRoots)
+    }
+
+    @Test func routesStayUnderTheirRoots() {
+        #expect(ParityFeatures.allowedRoots == ["chats", "projects", "folders"])
+        #expect(Self.strayRoots(ParityFeatures.all) == [], "a whole path would become owner only")
+        let stray = ParityRoute(.GET, "/agents/{agent}/thing") { _ in .json([:]) }
+        #expect(Self.strayRoots([.init(flag: "stray", needsMessageQueue: false, routes: [stray])]) == ["agents"])
+    }
+
+    @MainActor
+    @Test func aChatOfAnotherMacCanBeReadButNotChanged() async throws {
+        try await ChatHistoryTestStorage.run {
+            try ConversationStores.current.open()
+            let chat = ChatSessionData(title: "There", turns: [], hostDevice: "device-of-another-mac")
+            ChatSessionsManager.shared.save(chat)
+            try #require(await ChatMessagesAPI.chat(chat.id) != nil)
+            for (method, status) in [(HTTPMethod.GET, 200), (.PUT, 409), (.POST, 409), (.DELETE, 409)] {
+                let route = ParityRoute.chat(method, "thing") { _, _ in .json([:]) }
+                let answer = PhoneChat.Answer(await route.handle(ParityRequest(ids: [chat.id.uuidString])))
+                #expect(answer.status == status, "\(method)")
+                #expect(status == 200 || answer.code == "session_hosted_elsewhere")
+            }
+        }
+    }
+
     @MainActor
     @Test func unknownPathsAnswerAsWithoutFeatures() async throws {
         let owner = try ChatsAPIRouteTests.ownerKey()
@@ -191,7 +222,7 @@ struct ParityHooksTests {
                     [.init(name: "light", data: ["was": old["light"] ?? NSNull(), "is": new["light"] ?? NSNull()])]
                 }
             )
-            try await withParityTable([ParityFeature(flag: "light", events: source)]) {
+            try await withParityTable([ParityFeature(flag: "light", needsMessageQueue: false, events: source)]) {
                 let (first, token) = try await follow()
                 #expect(first.events.map(\.name) == ["state"])
                 #expect(first.events[0].data["light"] as? Bool == false && first.events[0].data["titled"] is String)
@@ -231,7 +262,8 @@ struct ParityHooksTests {
         )
         await hub.drain()
         let expected =
-            #"data: {"reply_id":null,"replying":false,"text":[],"turn_id":null,"tools":[],"messages":[]}"# + "\n\n"
+            #"data: {"reply_id":null,"replying":false,"set_aside_at":null,"text":[],"turn_id":null,"tools":[],"#
+            + #""messages":[]}"# + "\n\n"
         #expect(receiver.raw.first?.hasSuffix(expected) == true, "\(receiver.raw)")
     }
 
@@ -277,26 +309,55 @@ struct ParityHooksTests {
         }
     }
 
+    private static func answers(max: Int = 9, bytes: Int = 9_999) -> ResendAnswers {
+        ResendAnswers(lifetime: 600, maxAnswers: max, maxBytes: bytes)
+    }
+
     @Test func aResendGetsTheFirstAnswer() async throws {
-        let (answers, work, id) = (ResendAnswers(lifetime: 600), Work(), UUID())
-        async let one = answers.answer(id, digest: "a") { await work.run() }
-        async let two = answers.answer(id, digest: "a") { await work.run() }
+        let (answers, work, id) = (Self.answers(), Work(), ResendAnswers.Request(keyNonce: "k", id: UUID()))
+        async let one = answers.answer(id, chat: nil, digest: "a") { await work.run() }
+        async let two = answers.answer(id, chat: nil, digest: "a") { await work.run() }
         let both = [try #require(await one), try #require(await two)].map(PhoneChat.Answer.init)
         #expect(both.allSatisfy { $0.object["run"] as? Int == 1 }, "the second waits for the first")
         #expect(both.compactMap { $0.object["duplicate"] as? Bool }.sorted { !$0 && $1 } == [false, true])
-        #expect(await answers.answer(id, digest: "b") { await work.run() } == nil, "another request")
+        #expect(await answers.answer(id, chat: nil, digest: "b") { await work.run() } == nil, "another request")
+        #expect(await answers.answer(id, chat: UUID(), digest: "a") { await work.run() } == nil, "another chat")
 
         let later = Date().addingTimeInterval(601)
-        let again = try #require(await answers.answer(id, digest: "a", now: later) { await work.run() })
-        #expect(PhoneChat.Answer(again).object["run"] as? Int == 2, "forgotten after its lifetime")
+        let again = await answers.answer(id, chat: nil, digest: "a", now: later) { await work.run() }
+        #expect(PhoneChat.Answer(try #require(again)).object["run"] as? Int == 2, "forgotten after its lifetime")
     }
 
     @Test func aRefusalIsNotKept() async throws {
-        let (answers, work, id) = (ResendAnswers(), Work(), UUID())
-        let refused = try #require(await answers.answer(id, digest: "a") { await work.run(.conflict) })
+        let (answers, work, id) = (Self.answers(), Work(), ResendAnswers.Request(keyNonce: "k", id: UUID()))
+        let refused = try #require(await answers.answer(id, chat: nil, digest: "a") { await work.run(.conflict) })
         #expect(refused.status == .conflict && PhoneChat.Answer(refused).object["duplicate"] == nil)
-        let done = try #require(await answers.answer(id, digest: "a") { await work.run() })
+        let done = try #require(await answers.answer(id, chat: nil, digest: "a") { await work.run() })
         #expect(PhoneChat.Answer(done).object["run"] as? Int == 2)
         #expect(PhoneChat.Answer(done).object["duplicate"] as? Bool == false)
+    }
+
+    @Test func anotherKeyNeverGetsTheAnswer() async throws {
+        let (answers, work, id) = (Self.answers(), Work(), UUID())
+        for (run, key) in ["mine", "other"].enumerated() {
+            let reply = await answers.answer(.init(keyNonce: key, id: id), chat: nil, digest: "a") { await work.run() }
+            #expect(PhoneChat.Answer(try #require(reply)).object["run"] as? Int == run + 1)
+        }
+    }
+
+    @Test func whenFullItRefusesInsteadOfForgetting() async throws {
+        for answers in [Self.answers(max: 1), Self.answers(bytes: 1)] {
+            let (work, first) = (Work(), ResendAnswers.Request(keyNonce: "k", id: UUID()))
+            _ = await answers.answer(first, chat: nil, digest: "a") { await work.run() }
+            let next = ResendAnswers.Request(keyNonce: "k", id: UUID())
+            let refused = try #require(await answers.answer(next, chat: nil, digest: "a") { await work.run() })
+            #expect(refused.status == .tooManyRequests)
+            let again = try #require(await answers.answer(first, chat: nil, digest: "a") { await work.run() })
+            #expect(PhoneChat.Answer(again).object["run"] as? Int == 1)
+            #expect(await work.runs == 1)
+            let later = Date().addingTimeInterval(601)
+            let free = await answers.answer(next, chat: nil, digest: "a", now: later) { await work.run() }
+            #expect(free?.status == .ok)
+        }
     }
 }

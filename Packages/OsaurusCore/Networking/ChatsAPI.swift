@@ -18,7 +18,7 @@
 //  references. `detail=full` adds thinking, tool arguments and output (more:
 //  `ChatToolDetailsFeature`) and
 //  attached documents' text, each capped, with the agent's secrets masked
-//  (`SecretScrubber`). Never encrypted reasoning, folder or attachment
+//  (`ToolDetailMask`). Never encrypted reasoning, folder or attachment
 //  paths. A page stops at `maxResponseBytes`. `HTTPHandler` authenticates
 //  the caller (the owner's all-agents key only) and hands the request here;
 //  this file parses it, does the work through the same managers the app's
@@ -212,9 +212,8 @@ enum ChatsAPI {
 
     /// `{"chat": row, "turns": [...], "next_before": id or null}`. Turns are
     /// newest first, listed turns only (`isListed`), at most `page.limit` and
-    /// about `byteBudget` bytes of them. `mask` is for full-detail texts, which
-    /// are left out without one. Fails with `404` when `before` is not one of
-    /// the listed turns.
+    /// about `byteBudget` bytes of them. `mask` is for full-detail texts. Fails
+    /// with `404` when `before` is not one of the listed turns.
     static func detailObject(
         session: ChatSessionData,
         page: Page,
@@ -222,7 +221,7 @@ enum ChatsAPI {
         replies: ChatReplies.Listing? = nil,
         extras: ChatRowExtras = .init(),
         traced: [UUID: [ChatToolCallRecord]] = [:],
-        mask: ToolDetailMask? = .formatsOnly,
+        mask: ToolDetailMask = .none,
         byteBudget: Int = maxResponseBytes
     ) -> Result<[String: Any], Reply> {
         let results = toolResults(in: session.turns)
@@ -277,7 +276,7 @@ enum ChatsAPI {
     private static func tracedCalls(
         in session: ChatSessionData,
         page: Page,
-        mask: ToolDetailMask?
+        mask: ToolDetailMask
     ) async -> [UUID: [ChatToolCallRecord]] {
         let newestFirst = Array(session.turns.filter(isListed).reversed())
         guard let start = start(of: page, in: newestFirst) else { return [:] }
@@ -295,19 +294,18 @@ enum ChatsAPI {
     /// are relative, so no Mac path leaves. Tool arguments and output,
     /// thinking and document text only with `full`, cleaned the same way
     /// and capped (`cappedText`); tool arguments and output and thinking
-    /// masked. `traced` are the calls another runtime made, masked already.
+    /// masked (`ToolDetailMask`). `traced` are the calls another runtime made, masked already.
     /// `tool_calls_total` counts them all. A full turn carries at most
     /// `maxFullToolCalls` calls and `maxFullDocuments` documents, and its
     /// `truncated` says when either was cut. A document whose blob hash is
-    /// malformed is left out. Without a `mask` (a secret of the agent can't be
-    /// read) tool arguments and output and thinking are left out.
+    /// malformed is left out.
     static func turnObject(
         _ turn: ChatTurnData,
         chatId: UUID,
         toolResults: [String: String] = [:],
         traced: [ChatToolCallRecord] = [],
         full: Bool = false,
-        mask: ToolDetailMask? = .formatsOnly
+        mask: ToolDetailMask = .none
     ) -> [String: Any] {
         let calls = ChatToolDetailsFeature.Calls(native: turn.toolCalls ?? [], results: toolResults, traced: traced)
         let images: [[String: Any]] = SessionTurnImages.entries(for: turn).enumerated().map { index, image in
@@ -336,10 +334,10 @@ enum ChatsAPI {
             "images": images,
         ]
         guard full else { return object }
-        let thinking = mask?.cut(turn.thinking, to: maxFullTextBytes)
-        let shown = SyncHostPaths.replyText(thinking?.text ?? "")
+        let thinking = mask.cut(turn.thinking, to: maxFullTextBytes)
+        let shown = SyncHostPaths.replyText(thinking.text)
         object["thinking"] = shown.isEmpty ? NSNull() as Any : shown
-        object["thinking_truncated"] = thinking?.truncated ?? !turn.thinking.isEmpty
+        object["thinking_truncated"] = thinking.truncated
         let allDocuments = turn.attachments.filter { $0.isDocument && hasValidBlobHash($0) }
         object["truncated"] = calls.count > maxFullToolCalls || allDocuments.count > maxFullDocuments
         object["documents"] = allDocuments.prefix(maxFullDocuments).map { attachment -> [String: Any] in
@@ -353,6 +351,18 @@ enum ChatsAPI {
             ]
         }
         return object
+    }
+
+    /// A tool call's arguments as they leave the Mac.
+    static func shownArguments(_ text: String, mask: ToolDetailMask) -> (text: String, truncated: Bool) {
+        let cut = mask.cut(text, to: maxFullTextBytes)
+        return (SyncHostPaths.relativeToDataFolder(cut.text), cut.truncated)
+    }
+
+    /// A tool's result as it leaves the Mac.
+    static func shownResult(_ text: String, mask: ToolDetailMask) -> (text: String, truncated: Bool) {
+        let cut = mask.cut(text, to: maxFullTextBytes)
+        return (SyncHostPaths.toolResult(cut.text), cut.truncated)
     }
 
     /// False for a blob reference whose hash is not a content hash: a synced
@@ -461,12 +471,18 @@ enum ChatsAPI {
             guard await listedChat(id) != nil, let session = await ChatSessionStore.loadAsync(id: id) else {
                 return chatNotFound
             }
-            let mask = page.full ? await ToolDetailMask.load(agentId: session.agentId ?? Agent.defaultId) : nil
+            var mask = ToolDetailMask.none
+            if page.full {
+                guard let loaded = await ToolDetailMask.load(agentId: session.agentId ?? Agent.defaultId) else {
+                    return ChatMessagesAPI.Refusal.secretsUnreadable.reply
+                }
+                mask = loaded
+            }
             let traced = await tracedCalls(in: session, page: page, mask: mask)
             let (agents, replies) = (ChatMetadataListing.Agents.current(), ChatReplies.Listing.shown())
             let extras = ChatRowExtras.current()
             // Masking a long text takes time the main thread doesn't have.
-            let detail = await Task.detached(priority: .userInitiated) {
+            let detail = await Task.detached(priority: .userInitiated) { [mask] in
                 Detail(
                     result: detailObject(
                         session: session,
@@ -557,22 +573,6 @@ enum ChatsAPI {
     private static var turnNotFound: Reply { .notFound("No turn with that id in this chat.") }
     private static var chatIsReplying: Reply {
         .error(.conflict, type: "conflict_error", "The chat is replying. Try again when it finishes.")
-    }
-
-    /// The secret values the chat's agent can put in a sandbox exec, the
-    /// set sandbox tools scrub their output with: masked in full-detail
-    /// texts in case a tool printed one. Read off the main actor (Keychain).
-    static func secretValues(agentId: UUID) async -> [String: String] {
-        let store = CredentialStore.current
-        return await Task.detached(priority: .userInitiated) { secretValues(of: agentId, in: store) }.value
-    }
-
-    static func secretValues(of agentId: UUID, in store: CredentialStore) -> [String: String] {
-        CredentialResolver.scrubValues(
-            from: CredentialResolver.sandboxEnvironment(agentId: agentId, store: store),
-            agentId: agentId,
-            store: store
-        )
     }
 
     @MainActor

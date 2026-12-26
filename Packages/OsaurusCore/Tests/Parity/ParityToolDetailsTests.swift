@@ -344,25 +344,30 @@ struct ParityToolDetailsTests {
                     #expect(call["arguments"] is NSNull && call["output"] is NSNull && call["changes"] == nil)
                     #expect(call["truncated"] as? Bool == true && call["status"] as? String == "ok")
                 }
-                let (locked, text) = try await Self.get(chat.id)
-                #expect(Self.calls(locked).count == 2 && Self.isClean(text) && Self.isClean(Self.folderText()))
-                Self.calls(locked).forEach(check)
-                #expect(locked["thinking"] is NSNull && locked["thinking_truncated"] as? Bool == true)
-                #expect(Self.calls(locked).last?["duration_ms"] is Int)
-                Self.calls(await Self.page(key).object).forEach(check)
+                #expect(Self.isClean(Self.folderText()))
+                // Nothing is sent in full; the plain read has no texts of tools.
+                let reply = await ChatsAPI.respond(to: .detail(chat.id), query: ["detail": "full"], body: Data())
+                for answer in [PhoneChat.Answer(reply), await Self.page(key)] {
+                    #expect(answer.status == 503 && answer.code == "secrets_unreadable")
+                }
+                let (plain, text) = try await Self.get(chat.id, full: false)
+                #expect(Self.calls(plain).count == 2 && Self.isClean(text))
 
-                // Unlocked: what was hidden is shown, what wasn't kept isn't.
+                // Unlocked: what is stored is shown, what wasn't kept is gone.
                 store.failsSecretReadsForTesting = false
                 let (open, later) = try await Self.get(chat.id)
                 #expect(Self.calls(open).first?["output"] as? String == "it is [REDACTED:PLAIN]" && Self.isClean(later))
                 #expect(open["thinking"] as? String == "is it [REDACTED:PLAIN]?")
-                check(try #require(Self.calls(open).last))
+                let call = try #require(Self.calls(open).last)
+                #expect(call["arguments"] is NSNull && call["output"] is NSNull && call["changes"] == nil)
+                #expect(call["truncated"] as? Bool == true && call["status"] as? String == "ok")
+                #expect(call["duration_ms"] is Int)
             }
         }
     }
 
-    /// What was masked and kept in memory is not written, nor shown, once a
-    /// secret can't be read.
+    /// What was masked and kept in memory is not written once a secret can't
+    /// be read.
     @Test func aSecretThatCannotBeReadAtTheEndKeepsTheDetailsOffTheDisk() async throws {
         try await ChatHistoryTestStorage.run {
             let (_, key) = try Self.chat()
@@ -373,8 +378,6 @@ struct ParityToolDetailsTests {
             traces.result(.init(callId: "a", isError: false, output: "ordinary"), in: key)
             await traces.drainForTesting()
             known.value = ToolSecrets(isComplete: false)
-            let live = await traces.calls(in: key.chat, turns: [key.turn], detailed: 0 ..< 9, mask: nil)
-            #expect(live[key.turn]?.first?.details == .hidden)
             traces.end(key.chat)
             let saved = await traces.calls(in: key.chat, turns: [key.turn], detailed: 0 ..< 9)
             #expect(saved[key.turn]?.first?.details == .hidden && saved[key.turn]?.first?.status == .ok)

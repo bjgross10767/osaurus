@@ -101,11 +101,12 @@ final class ChatEventHub: @unchecked Sendable {
         var hidesDetails = false
         /// Where in `tools` a turn's call is.
         var toolIndexes: [UUID: [String: Int]] = [:]
-        var mask = ToolDetailMask.formatsOnly
+        var mask = ToolDetailMask.none
         /// The `messages` array, as JSON.
         var messages = "[]"
         /// The features' fields of `state` (`members`), or empty.
         var fields = ""
+        var setAsideAt: String?
     }
 
     private struct Streams {
@@ -169,6 +170,7 @@ final class ChatEventHub: @unchecked Sendable {
         frame: ChatEventFrame,
         messages: String,
         fields: String = "",
+        setAsideAt: String? = nil,
         secrets: [String: String],
         hidesDetails: Bool = false
     ) {
@@ -179,6 +181,7 @@ final class ChatEventHub: @unchecked Sendable {
             setSecrets(secrets, hidesDetails: hidesDetails, log: log)
             log.messages = messages
             log.fields = fields
+            log.setAsideAt = setAsideAt
             apply(frame, to: log)
             defer { log.receivers[token] = receiver }
             guard let lastEventId, !lastEventId.isEmpty else {
@@ -255,6 +258,14 @@ final class ChatEventHub: @unchecked Sendable {
             guard let log = logs[chat] else { return }
             log.fields = fields
             for event in events { send(event.name, json: event.json, log: log) }
+        }
+    }
+
+    func queueSetAside(at time: String, all: String, in chat: UUID) {
+        queue.async { [self] in
+            guard let log = logs[chat] else { return }
+            (log.messages, log.setAsideAt) = (all, time)
+            send("queue_set_aside", ["set_aside_at": time], log: log)
         }
     }
 
@@ -439,6 +450,7 @@ final class ChatEventHub: @unchecked Sendable {
     /// Everything known now, for one stream.
     private func state(of log: Log) -> String {
         var data = replyData(log)
+        data["set_aside_at"] = ChatMessagesAPI.orNull(log.setAsideAt)
         let live = isReplying(log)
         data["text"] =
             live

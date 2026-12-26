@@ -107,6 +107,8 @@ final class ChatMessageStore: Sendable {
     struct Saved: Sendable {
         var chats: [UUID: [ChatMessageRecord]] = [:]
         var unreadable: [UUID: Unreadable] = [:]
+        /// When a chat's messages were last set aside by the person.
+        var setAside: [UUID: Date] = [:]
     }
 
     /// Everything saved, or only what `chats` have. Reading everything also
@@ -122,6 +124,7 @@ final class ChatMessageStore: Sendable {
     private static func read(_ folder: URL, only wanted: Set<UUID>?) -> Saved {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         var saved = Saved()
+        saved.setAside = setAsideTimes(in: folder)
         for name in Set(names.map { $0.hasSuffix(".osec") ? String($0.dropLast(5)) : $0 }) where name.hasSuffix(".json")
         {
             guard let chat = UUID(uuidString: String(name.dropLast(5))), wanted?.contains(chat) != false else {
@@ -175,7 +178,7 @@ final class ChatMessageStore: Sendable {
         let hasEncrypted = manager.fileExists(atPath: encrypted.path)
         if hasEncrypted { StorageMutationGate.blockingAwaitNotMutating() }
         let isEncryptionOn = StorageEncryptionPolicy.shared.isEncryptionEnabled
-        if isEncryptionOn, hasEncrypted, manager.fileExists(atPath: url.path) { setAsideFile(url) }
+        if isEncryptionOn, hasEncrypted, manager.fileExists(atPath: url.path) { setAsideFile(url, as: "copy-") }
         let sealed = try EncryptedFileStore.readPolicyAware(plaintextURL: url)
         let file = try ChatMessageSeal.open(sealed, for: url.lastPathComponent)
         guard !isEncryptionOn || hasEncrypted else { throw NotEncryptedYet() }
@@ -187,28 +190,63 @@ final class ChatMessageStore: Sendable {
     }
 
     /// Moves the chat's unreadable file out of the way of the next save. Only
-    /// by the person's choice. The file is kept, in `set-aside/`.
-    func setAside(chat: UUID) async -> Bool {
+    /// by the person's choice. The file is kept, in `set-aside/`, and its name
+    /// says since when. Nil when that didn't work.
+    func setAside(chat: UUID) async -> Date? {
         let url = Self.chatFile(chat)
         return await withCheckedContinuation { continuation in
             queue.async {
                 for file in [url, EncryptedFileStore.encryptedURL(for: url)]
                 where FileManager.default.fileExists(atPath: file.path) { Self.setAsideFile(file) }
-                continuation.resume(returning: EncryptedFileStore.existingTwin(forPlaintextURL: url) == nil)
+                let isGone = EncryptedFileStore.existingTwin(forPlaintextURL: url) == nil
+                let times = Self.setAsideTimes(in: url.deletingLastPathComponent())
+                continuation.resume(returning: isGone ? times[chat] : nil)
             }
         }
     }
 
-    /// When a file was last set aside: the names begin with it.
-    private static func newestSetAside(in folder: URL) -> Date? {
-        let names = try? FileManager.default.contentsOfDirectory(
-            atPath: folder.appendingPathComponent("set-aside").path
-        )
-        return names?.compactMap { $0.split(separator: "-").first.flatMap { Double($0) } }.max()
-            .map { Date(timeIntervalSince1970: $0 / 1000) }
+    /// The person deleted the chat: what was set aside for it stays, and is
+    /// not told of any more.
+    func forgetSetAside(chat: UUID) {
+        let folder = Self.folder.appendingPathComponent("set-aside", isDirectory: true)
+        queue.async {
+            for (name, file) in Self.setAsideFiles(in: folder) where file.name.hasPrefix("\(chat.uuidString).json") {
+                try? FileManager.default.moveItem(
+                    at: folder.appendingPathComponent(name),
+                    to: folder.appendingPathComponent("\(file.milliseconds)-deleted-\(file.name)")
+                )
+            }
+        }
     }
 
-    private static func setAsideFile(_ file: URL) {
+    /// The files in `set-aside/`: `<milliseconds>-<what it was>.aside`.
+    private static func setAsideFiles(in folder: URL) -> [String: (milliseconds: Int64, name: String)] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.reduce(into: [:]) { files, name in
+            let parts = name.split(separator: "-", maxSplits: 1)
+            if parts.count == 2, let time = Int64(parts[0]) { files[name] = (time, String(parts[1])) }
+        }
+    }
+
+    private static func date(ofMilliseconds time: Int64) -> Date { Date(timeIntervalSince1970: Double(time) / 1000) }
+
+    /// When each chat's messages were last set aside by the person.
+    private static func setAsideTimes(in folder: URL) -> [UUID: Date] {
+        setAsideFiles(in: folder.appendingPathComponent("set-aside")).values.reduce(into: [:]) { times, file in
+            guard file.name.dropFirst(36).hasPrefix(".json"), let chat = UUID(uuidString: String(file.name.prefix(36)))
+            else { return }
+            times[chat] = max(times[chat] ?? .distantPast, date(ofMilliseconds: file.milliseconds))
+        }
+    }
+
+    /// When any file was last set aside.
+    private static func newestSetAside(in folder: URL) -> Date? {
+        setAsideFiles(in: folder.appendingPathComponent("set-aside")).values.map(\.milliseconds).max()
+            .map(date(ofMilliseconds:))
+    }
+
+    /// `kind`: not the chat's messages, only a copy beside them.
+    private static func setAsideFile(_ file: URL, as kind: String = "") {
         let folder = file.deletingLastPathComponent().appendingPathComponent("set-aside", isDirectory: true)
         try? FileManager.default.createDirectory(
             at: folder,
@@ -216,7 +254,7 @@ final class ChatMessageStore: Sendable {
             attributes: [.posixPermissions: 0o700]
         )
         // Not named as an encrypted file: it is none the storage key covers.
-        let name = "\(HostContinuationInbox.nowMs())-\(file.lastPathComponent).aside"
+        let name = "\(HostContinuationInbox.nowMs())-\(kind)\(file.lastPathComponent).aside"
         try? FileManager.default.moveItem(at: file, to: folder.appendingPathComponent(name))
     }
 

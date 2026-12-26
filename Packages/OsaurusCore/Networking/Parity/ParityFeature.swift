@@ -23,7 +23,8 @@ struct ParityFeature: Sendable {
     let flag: String
     /// It can't work without `chat_messages`. While that isn't released its
     /// routes answer as unknown ones do and nothing else of it shows.
-    var needsMessageQueue = false
+    /// No default: whoever adds a feature has to say it.
+    let needsMessageQueue: Bool
     var routes: [ParityRoute] = []
     /// Called once per answer; what it returns adds fields to each chat row.
     var rowFields: (@MainActor @Sendable () -> ChatRowExtras.Fields)?
@@ -55,6 +56,11 @@ enum ParityFeatures {
         static let tableForTesting = OSAllocatedUnfairLock<[ParityFeature]?>(initialState: nil)
     #endif
 
+    /// The only first path segments a route may begin with. They become owner
+    /// only as a whole, and the branches `HTTPHandler` has for other paths
+    /// win over the table, so a new one is a decision, not a side effect.
+    static let allowedRoots: Set<String> = ["chats", "projects", "folders"]
+
     static var available: [ParityFeature] { all.filter(\.isAvailable) }
 
     /// The first path segments the routes use: owner only, and for a remote
@@ -85,10 +91,20 @@ enum ParityFeatures {
     /// Does what an authenticated owner asks. The gate goes by the key's
     /// signature, which one made on another Mac of the owner's has too, and
     /// one the list alone knows was revoked; as with a message, neither gets
-    /// further.
+    /// further. A message may wait until the list can be read; this can't.
     static func answer(_ request: ParityRequest, by route: ParityRoute, key: ChatMessageKey?) async -> ChatsAPI.Reply {
-        switch key?.state {
-        case .active, .unknown: return await route.handle(request)
+        var state = key?.state
+        if state == .unknown {
+            // Not read yet, or not when it was last tried.
+            APIKeyManager.shared.reload()
+            state = key?.state
+        }
+        switch state {
+        case .active:
+            var request = request
+            request.keyNonce = key?.nonce ?? ""
+            return await route.handle(request)
+        case .unknown: return ChatMessagesAPI.Refusal.keyListUnreadable.reply
         case .revoked, .expired, nil: return ChatMessagesAPI.Refusal.keyNotAccepted.reply
         }
     }
@@ -113,6 +129,8 @@ struct ParityRequest: Sendable {
     var body = Data()
     /// The caller is not on this Mac.
     var external = false
+    /// Names the caller's key, for `ResendAnswers`.
+    var keyNonce = ""
 }
 
 struct ParityRoute: Equatable, Sendable {
@@ -130,7 +148,9 @@ struct ParityRoute: Equatable, Sendable {
     }
 
     /// `/chats/{chat}/<rest>`, for a chat of the owner's; else the
-    /// `invalid_request` or `chat_not_found` every such route shares.
+    /// `invalid_request` or `chat_not_found` every such route shares. One
+    /// that changes something is refused when another of the owner's Macs
+    /// answers the chat.
     static func chat(
         _ method: HTTPMethod,
         _ rest: String,
@@ -141,6 +161,10 @@ struct ParityRoute: Equatable, Sendable {
                 return ChatMessagesAPI.Refusal.invalid("The chat id must be a UUID.").reply
             }
             guard let chat = await ChatMessagesAPI.chat(id) else { return ChatMessagesAPI.Refusal.chatNotFound.reply }
+            if method != .GET {
+                let elsewhere = await DispatchSessionContinuation.hostDeviceElsewhere(chat.hostDevice)
+                if elsewhere != nil { return ChatMessagesAPI.Refusal.hostedElsewhere.reply }
+            }
             var request = request
             request.ids.removeFirst()
             return await handle(chat, request)

@@ -75,12 +75,21 @@ enum ParityItemIds {
 struct ParityFolder: Sendable {
     let path: String
 
+    /// Nil for the empty path, which the Mac takes for no folder.
+    init?(path: String?) {
+        guard let path, !path.isEmpty else { return nil }
+        self.path = path
+    }
+
+    var name: String { path.split(separator: "/").last.map(String.init) ?? "/" }
+
+    /// The last two names, or one when two would be the whole path.
+    var hint: String {
+        let names = path.split(separator: "/")
+        return names.count > 2 ? names.suffix(2).joined(separator: "/") : name
+    }
+
     var object: [String: Any] {
-        let names = path.split(separator: "/").suffix(2)
-        return [
-            "folder_id": ChatMessagesAPI.orNull(ParityItemIds.folder(path: path)),
-            "name": names.last.map(String.init) ?? "/",
-            "hint": names.joined(separator: "/"),
-        ]
+        ["folder_id": ChatMessagesAPI.orNull(ParityItemIds.folder(path: path)), "name": name, "hint": hint]
     }
 }

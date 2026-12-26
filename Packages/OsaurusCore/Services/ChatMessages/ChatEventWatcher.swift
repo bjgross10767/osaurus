@@ -67,6 +67,7 @@ final class ChatEventWatcher {
             frame: frame,
             messages: ChatEventHub.json(ChatMessagesAPI.listed(in: chat.id)),
             fields: Self.members(watched[chat.id]?.fields ?? []),
+            setAsideAt: ChatMessagesAPI.setAsideAt(chat.id),
             secrets: secrets.values,
             hidesDetails: !secrets.isComplete
         )
@@ -108,6 +109,12 @@ final class ChatEventWatcher {
             all: ChatEventHub.json(ChatMessagesAPI.listed(in: chat)),
             in: chat
         )
+    }
+
+    /// The person set the chat's unreadable messages aside.
+    func queueSetAside(_ chat: UUID) {
+        guard watched[chat] != nil, let time = ChatMessagesAPI.setAsideAt(chat) else { return }
+        hub.queueSetAside(at: time, all: ChatEventHub.json(ChatMessagesAPI.listed(in: chat)), in: chat)
     }
 
     func chatDeleted(_ chat: UUID) {

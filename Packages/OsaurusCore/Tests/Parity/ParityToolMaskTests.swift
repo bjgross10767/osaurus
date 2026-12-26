@@ -17,7 +17,7 @@ enum FakeKeys {
 
 @Suite("Parity tool mask")
 struct ParityToolMaskTests {
-    private let plain = ToolDetailMask.formatsOnly
+    private let plain = ToolDetailMask.none
     private let own = ToolDetailMask(secrets: ["DB": "correct-horse/battery\"9"])
 
     @Test func findsWhatTheAppsOwnPresetsFind() {
@@ -105,6 +105,14 @@ struct ParityToolMaskTests {
             #expect(own.mask("x " + value.prefix(length)) == "x [REDACTED:DB]", "\(length)")
             #expect(own.mask(value.suffix(length) + " x") == "[REDACTED:DB] x", "\(length)")
         }
+    }
+
+    /// Also as it stands in JSON, and with a name that has a space.
+    @Test func findsAnEscapedValueThatWasCut() {
+        let mask = ToolDetailMask(secrets: ["K (shared)": #"ab"cd"efghijkl"#])
+        #expect(mask.mask(#"{"a":"ab\"cd\"efg"#) == #"{"a":"[REDACTED:K (shared)]"#)
+        let named = mask.mask(#"PASSWORD=ab"cd"efghijkl"#)
+        #expect(named == "PASSWORD=[REDACTED:K (shared)]" && mask.mask(named) == named)
     }
 
     @Test func aCapNeverLeavesPartOfASecret() {

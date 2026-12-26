@@ -457,13 +457,12 @@ final class ChatToolTraces: @unchecked Sendable {
     func current(_ key: Key) -> Live? { live.withLock { $0[key] } }
 
     /// The calls of the turns that made any. Those at `detailed` of each come
-    /// with their details, masked with `mask` once more; without one they are
-    /// left out.
+    /// with their details, masked with `mask` once more.
     func calls(
         in chat: UUID,
         turns: [UUID],
         detailed: Range<Int> = 0 ..< 0,
-        mask: ToolDetailMask? = .formatsOnly
+        mask: ToolDetailMask = .none
     ) async -> [UUID: [ChatToolCallRecord]] {
         await settle(within: Self.readWait)
         return await withCheckedContinuation { continuation in
@@ -473,7 +472,7 @@ final class ChatToolTraces: @unchecked Sendable {
                     let key = Key(chat: chat, turn: turn)
                     guard var calls = current(key)?.calls ?? stored(key, details: !detailed.isEmpty) else { continue }
                     for index in detailed.clamped(to: calls.indices) {
-                        calls[index].details = mask.map(calls[index].details.masked) ?? .hidden
+                        calls[index].details = calls[index].details.masked(by: mask)
                     }
                     found[turn] = calls
                 }

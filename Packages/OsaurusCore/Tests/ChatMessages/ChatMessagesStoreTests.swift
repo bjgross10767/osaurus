@@ -223,6 +223,87 @@ struct ChatMessagesStoreTests {
         }
     }
 
+    @Test("a queue set aside says since when, on every route and after a relaunch, and never what it held")
+    func toldOfWhatWasSetAside() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            let (lost, sent) = (UUID(), UUID())
+            chat.replies.endAll()
+            try await chat.post(sent, "in the chat")
+            try await chat.settled()
+            try await chat.busy()
+            try await chat.post(lost, "zebra")
+            #expect(await chat.list().object["set_aside_at"] is NSNull)
+            // Damaged, with the text still in it.
+            try (Data("x".utf8) + Data(contentsOf: file(chat.id))).write(to: file(chat.id))
+            chat.replies.endAll()
+            try await chat.idle()
+            await chat.relaunch()
+            #expect(await chat.list().code == "storage_failed")
+
+            let listener = EventListener()
+            let token = try #require(ChatEventHub.shared.reserve(chat.id))
+            let stored = try #require(ChatSessionsManager.shared.session(for: chat.id))
+            await ChatEventWatcher.shared.follow(stored, token: token, receiver: listener, lastEventId: nil)
+            // File names have whole milliseconds.
+            let before = Date(timeIntervalSinceNow: -0.01)
+            await ChatMessageQueue.shared.setUnreadableAside(in: chat.id)
+            await ChatEventHub.shared.drain()
+            ChatEventHub.shared.leave(chat.id, token: token)
+            let events = listener.take()
+            #expect(events.first?.name == "state" && events.first?.data["set_aside_at"] is NSNull)
+            let event = try #require(events.first { $0.name == "queue_set_aside" })
+            let time = try #require(event.data["set_aside_at"] as? String)
+            #expect(event.data.count == 1)
+            #expect(time >= ChatMetadataListing.formatDate(before) && time <= ChatMetadataListing.formatDate(Date()))
+
+            for relaunched in [false, true] {
+                if relaunched { await chat.relaunch() }
+                let list = await chat.list()
+                #expect(list.status == 200 && list.object["set_aside_at"] as? String == time)
+                #expect((list.object["messages"] as? [Any])?.isEmpty == true)
+                #expect(!String(decoding: list.body, as: UTF8.self).contains("zebra"))
+                let token = try #require(ChatEventHub.shared.reserve(chat.id))
+                await ChatEventWatcher.shared.follow(stored, token: token, receiver: listener, lastEventId: nil)
+                await ChatEventHub.shared.drain()
+                ChatEventHub.shared.leave(chat.id, token: token)
+                #expect(listener.take().first?.data["set_aside_at"] as? String == time)
+            }
+            // Not known, which a deleted one would be.
+            #expect(await chat.delete(lost).code == "message_not_found")
+
+            // Sent again: the lost one is new, the other is in the chat.
+            for (client, text) in [(sent, "in the chat"), (lost, "zebra")] {
+                #expect(try await chat.post(client, text).status == 202)
+                try await chat.settled()
+                #expect(chat.status(client) == .done)
+            }
+            #expect(chat.sent == ["in the chat", "typed on the Mac", "zebra"])
+            #expect(await chat.list().object["set_aside_at"] as? String == time)
+        }
+    }
+
+    @Test("a chat missing from this Mac still tells of messages it can't read or that were set aside")
+    func missingChat() async throws {
+        try await PhoneChat.run {
+            try FileManager.default.createDirectory(at: ChatMessageStore.folder, withIntermediateDirectories: true)
+            let gone = UUID()
+            func list() async -> PhoneChat.Answer { PhoneChat.Answer(await ChatMessagesAPI.list(gone)) }
+            #expect(await list().status == 404)
+            try Data("damaged".utf8).write(to: file(gone))
+            await ChatMessageQueue.shared._reloadForTesting()
+            #expect(await list().code == "storage_failed")
+            await ChatMessageQueue.shared.setUnreadableAside(in: gone)
+            #expect(await list().object["set_aside_at"] is String)
+
+            // Deleted by the person, it is gone, and the file is kept.
+            ChatMessageQueue.shared.chatDeleted(gone)
+            #expect(await list().status == 404)
+            await ChatMessageQueue.shared._reloadForTesting()
+            #expect(await list().status == 404 && setAside().count == 1)
+        }
+    }
+
     @Test("an old copy put back doesn't bring a deleted message back")
     func oldCopy() async throws {
         try await PhoneChat.run {
@@ -309,7 +390,10 @@ struct ChatMessagesStoreTests {
             try await relaunch(chat)
             try await chat.settled()
             #expect(chat.sent == ["typed on the Mac", "secret plan"])
+            // Only a copy: the messages themselves were never set aside.
             #expect(setAside().count == 1)
+            await chat.relaunch()
+            #expect(await chat.list().object["set_aside_at"] is NSNull)
         }
     }
 

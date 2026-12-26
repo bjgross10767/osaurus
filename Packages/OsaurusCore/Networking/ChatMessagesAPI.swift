@@ -132,6 +132,21 @@ enum ChatMessagesAPI {
             code: "key_not_accepted",
             message: "The access key is not on this Mac's own list, or was revoked. Create one on this Mac."
         )
+        static let keyListUnreadable = Refusal(
+            status: .serviceUnavailable,
+            code: "key_list_unreadable",
+            message: "This Mac can't read its list of access keys now. Nothing was done. Try again."
+        )
+        static let secretsUnreadable = Refusal(
+            status: .serviceUnavailable,
+            code: "secrets_unreadable",
+            message: "This Mac can't read one of the agent's stored secrets now, so it can't mask it. Try again."
+        )
+        static let hostedElsewhere = Refusal(
+            status: .conflict,
+            code: ChatMessageRecord.Reason.hostedElsewhere.rawValue,
+            message: "Another of your Macs answers this chat. Do this there."
+        )
         static let tooManyStreams = Refusal(
             status: .tooManyRequests,
             code: "too_many_streams",
@@ -438,7 +453,10 @@ enum ChatMessagesAPI {
     @MainActor
     private static func canShowMessages(of id: UUID) async -> Bool {
         if await chat(id) != nil { return true }
-        return await ChatMessageQueue.shared.messages(in: id).contains(where: \.isUndelivered)
+        let queue = ChatMessageQueue.shared
+        if await queue.messages(in: id).contains(where: \.isUndelivered) { return true }
+        // Some may have been among those that can't be read, or were set aside.
+        return queue.unreadable(in: id) != nil || queue.setAsideAt[id] != nil
     }
 
     @MainActor
@@ -449,6 +467,7 @@ enum ChatMessagesAPI {
         let reply = ChatReplies.current(in: id)
         return .json([
             "messages": listed(in: id),
+            "set_aside_at": orNull(setAsideAt(id)),
             "replying": reply != nil,
             "reply_id": orNull(reply?.id?.uuidString),
         ])
@@ -487,6 +506,12 @@ enum ChatMessagesAPI {
     }
 
     // MARK: - Records
+
+    /// When the owner last set the chat's unreadable messages aside.
+    @MainActor
+    static func setAsideAt(_ chat: UUID) -> String? {
+        ChatMessageQueue.shared.setAsideAt[chat].map(ChatMetadataListing.formatDate)
+    }
 
     /// The messages a client sees: all that wait or run and the newest
     /// finished, in order, and all that never reached the chat. Deleted ones are gone for it.

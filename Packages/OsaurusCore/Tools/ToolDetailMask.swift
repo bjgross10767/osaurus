@@ -25,35 +25,37 @@ import Foundation
 
 struct ToolDetailMask: Sendable {
     let secrets: [String: String]
-    /// Other ways a value can be written, longest first.
+    /// Every way a value can be written, longest first.
     private let variants: [(key: String, value: String)]
     /// Values worth looking for when only their beginning or end is there.
     private let cuttable: [(key: String, value: [UInt8])]
 
     /// Knows no secret by its value.
-    static let formatsOnly = ToolDetailMask(secrets: [:])
+    static let none = ToolDetailMask(secrets: [:])
 
     /// The shortest piece of a value that is recognized.
     static let minimumPiece = SecretScrubber.minimumValueLength
 
     init(secrets: [String: String]) {
         self.secrets = secrets
-        var variants: Set<[String]> = []
+        var (variants, cuttable) = (Set<[String]>(), Set<[String]>())
         for (key, value) in secrets where value.count >= SecretScrubber.minimumValueLength {
             var forms = [value]
             // `cat` and `grep` show a value of several lines line by line.
             let lines = value.split(whereSeparator: \.isNewline).map(String.init)
             if lines.count > 1 { forms += lines.filter { $0.count >= 16 } }
             for form in forms {
-                let escaped = Self.jsonEscaped(form)
-                for text in [form, escaped, escaped.replacingOccurrences(of: "/", with: "\\/")] where text != value {
+                let once = Self.jsonEscaped(form)
+                // JSON in JSON, as in the arguments of a call that posts some.
+                for text in once.reduce(into: once, { $0.formUnion(Self.jsonEscaped($1)) }) {
                     variants.insert([key, text])
                 }
             }
+            cuttable.formUnion(Self.jsonEscaped(value).map { [key, $0] })
         }
-        self.variants = variants.map { ($0[0], $0[1]) }.sorted { $0.1.count > $1.1.count }
-        cuttable = secrets.filter { $0.value.utf8.count > Self.minimumPiece }.map { ($0.key, Array($0.value.utf8)) }
-            .sorted { $0.1.count > $1.1.count }
+        self.variants = variants.map { ($0[0], $0[1]) }.sorted { ($0.1.utf8.count, $1.0) > ($1.1.utf8.count, $0.0) }
+        self.cuttable = cuttable.map { ($0[0], Array($0[1].utf8)) }.filter { $0.1.count > Self.minimumPiece }
+            .sorted { ($0.1.count, $1.0) > ($1.1.count, $0.0) }
     }
 
     /// How far behind a cut the text is still masked.
@@ -94,11 +96,21 @@ struct ToolDetailMask: Sendable {
 
     /// Only the secrets, for a text whose formats were masked before.
     func maskValues(_ text: String) -> String {
-        var result = SecretScrubber.scrub(text, secrets: secrets)
-        for (key, value) in variants where result.contains(value) {
+        var result = text
+        var bytes = Array(text.utf8)
+        for (key, value) in variants where Self.contains(value, in: bytes) {
             result = result.replacingOccurrences(of: value, with: "[REDACTED:\(key)]")
+            bytes = Array(result.utf8)
         }
         return maskPieces(result)
+    }
+
+    /// Much quicker than asking a `String`; a value can have many forms.
+    private static func contains(_ text: String, in bytes: [UInt8]) -> Bool {
+        bytes.withUnsafeBytes { all in
+            guard let start = all.baseAddress else { return false }
+            return memmem(start, all.count, text, text.utf8.count) != nil
+        }
     }
 
     /// A value the text ends in the middle of, or begins in the middle of.
@@ -122,10 +134,20 @@ struct ToolDetailMask: Sendable {
         return changed ? String(decoding: bytes, as: UTF8.self) : text
     }
 
-    private static func jsonEscaped(_ text: String) -> String {
+    /// `text` and how it reads inside a JSON string. Writers differ on `/`
+    /// (Foundation), `<>&` (Go) and what is beyond ASCII (Python).
+    private static func jsonEscaped(_ text: String) -> Set<String> {
         let options: JSONSerialization.WritingOptions = [.fragmentsAllowed, .withoutEscapingSlashes]
-        guard let data = try? JSONSerialization.data(withJSONObject: text, options: options) else { return text }
-        return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
+        guard let data = try? JSONSerialization.data(withJSONObject: text, options: options) else { return [text] }
+        var forms: Set = [String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())]
+        func unicode(_ scalar: Unicode.Scalar) -> String {
+            String(scalar).utf16.map { String(format: "\\u%04x", $0) }.joined()
+        }
+        forms.formUnion(forms.map { $0.replacingOccurrences(of: "/", with: "\\/") })
+        for differs: (Unicode.Scalar) -> Bool in [{ "<>&".unicodeScalars.contains($0) }, { !$0.isASCII }] {
+            forms.formUnion(forms.map { $0.unicodeScalars.map { differs($0) ? unicode($0) : String($0) }.joined() })
+        }
+        return forms.union([text])
     }
 
     // MARK: - Rules
@@ -161,10 +183,7 @@ struct ToolDetailMask: Sendable {
 
         func isPossible(in bytes: [UInt8]) -> Bool {
             hints.isEmpty
-                || bytes.withUnsafeBytes { all in
-                    guard let start = all.baseAddress else { return false }
-                    return hints.contains { memmem(start, all.count, $0, $0.utf8.count) != nil }
-                }
+                || hints.contains { ToolDetailMask.contains($0, in: bytes) }
         }
 
         func apply(to text: inout Units) {
@@ -619,9 +638,12 @@ extension ToolDetailMask {
             guard range.count >= 4 else { return nil }
             if Self.isMarker(at: range.lowerBound, in: text) {
                 // Masked already, unless more is stuck to it.
-                guard let close = text[range].firstIndex(of: UInt16(ascii: "]")) else { return nil }
+                // A name can have a space.
+                let rest = text[range.lowerBound ..< min(text.count, range.lowerBound + 200)]
+                guard let close = rest.firstIndex(of: UInt16(ascii: "]")) else { return nil }
                 let next = close + 1
-                return next == range.upperBound || !Characters.word.contains(text[next]) ? nil : range
+                guard next < text.count, Characters.word.contains(text[next]) else { return nil }
+                return next < range.upperBound ? range : nil
             }
             let value = text[range]
             if isCount, value.allSatisfy({ (0x30 ... 0x39).contains($0) || "_.,;kKmM".utf16.contains($0) }) {
