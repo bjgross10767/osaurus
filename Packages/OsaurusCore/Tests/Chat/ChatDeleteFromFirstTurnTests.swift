@@ -23,16 +23,31 @@ struct ChatDeleteFromFirstTurnTests {
 
     /// Runs `body` with a saved chat of four turns, open in `ChatSession`.
     private func withOpenChat(
+        pinned: Bool = false,
+        projectId: UUID? = nil,
         _ body: @MainActor @Sendable (ChatSession, ChatSessionData, SyncCore) async throws -> Void
     ) async throws {
         try await ChatHistoryTestStorage.run {
             let core = try SyncService.shared.open()
             let turns = (0 ..< 4).map { ChatTurnData(role: $0 % 2 == 0 ? .user : .assistant, content: "zebra\($0)") }
-            let data = ChatSessionData(title: "Trip plan", turns: turns)
+            var data = ChatSessionData(title: "Trip plan", turns: turns, projectId: projectId)
+            data.pinned = pinned
             try SyncConversationStore.shared.saveSession(data)
             ChatSessionsManager.shared.refresh()
+            HostContinuationInbox.shared._reloadForTesting(empty: true)
+            ChatRelayService.shared._reloadForTesting(empty: true)
+            defer {
+                HostContinuationInbox.Store.flushSync(timeout: 5)
+                ChatRelayStore.flushSync(timeout: 5)
+                HostContinuationInbox.shared._reloadForTesting(empty: true)
+                ChatRelayService.shared._reloadForTesting(empty: true)
+                LiveChatSessionRegistry.shared._resetForTesting()
+            }
             let live = ChatSession()
+            live.forceChatEngineRouteForTests = true
+            live.chatEngineFactory = { _ in MockChatEngine() }
             live.load(from: try #require(ChatSessionStore.load(id: data.id)))
+            LiveChatSessionRegistry.shared.register(live, id: data.id)
             try await body(live, data, core)
         }
     }
@@ -48,7 +63,7 @@ struct ChatDeleteFromFirstTurnTests {
 
     @Test func deletingFromTheFirstTurnRemovesTheStoredTurns() async throws {
         try await withOpenChat { live, data, _ in
-            #expect(live.deleteTurn(id: data.turns[0].id) == .emptied)
+            #expect(live.deleteTurn(id: data.turns[0].id) == .done)
             #expect(live.turns.isEmpty)
             #expect(Self.stored(data.id) == [])
             #expect(SyncConversationStore.shared.sessionIds(withContentContaining: "zebra1").isEmpty)
@@ -125,7 +140,7 @@ struct ChatDeleteFromFirstTurnTests {
             #expect(live.turns.count == 4)
             #expect(Self.stored(data.id).count == 4)
             store.refusesRemovals.withLock { $0 = false }
-            #expect(live.deleteTurn(id: data.turns[0].id) == .emptied, "and can be tried again")
+            #expect(live.deleteTurn(id: data.turns[0].id) == .done, "and can be tried again")
             #expect(Self.stored(data.id) == [])
         }
     }
@@ -135,7 +150,7 @@ struct ChatDeleteFromFirstTurnTests {
         try await withOpenChat { live, data, _ in
             ChatSessionStore._enqueuePendingSaveForTesting(data)
             ChatPersistenceStatus.shared.unsaved.insert(data.id)
-            #expect(live.deleteTurn(id: data.turns[0].id) == .emptied)
+            #expect(live.deleteTurn(id: data.turns[0].id) == .done)
             ChatSessionStore.retryUnsaved()
             ChatSessionStore.flushPendingSaves()
             #expect(Self.stored(data.id) == [])
@@ -161,16 +176,6 @@ struct ChatDeleteFromFirstTurnTests {
             live.save()
             #expect(SyncConversationStore.shared.loadSession(id: data.id)?.turns.map(\.content) == ["fresh"])
             #expect(Self.stored(data.id) == ["fresh"])
-        }
-    }
-
-    /// The Mac drops a chat its delete emptied, and a queued message with it.
-    @Test func aQueuedMessageKeepsTheChat() async throws {
-        try await withOpenChat { live, data, _ in
-            live.enqueueSend("next", attachments: [])
-            #expect(live.deleteTurn(id: data.turns[0].id) == .done)
-            #expect(live.queuedSends.map(\.text) == ["next"])
-            #expect(Self.stored(data.id) == [])
         }
     }
 
@@ -206,6 +211,92 @@ struct ChatDeleteFromFirstTurnTests {
             #expect(live.turns.map(\.content) == data.turns.map(\.content))
             let saved = SyncConversationStore.shared.loadSession(id: data.id)
             #expect(saved?.turns.map(\.content) == data.turns.map(\.content))
+        }
+    }
+
+    // MARK: - The chat stays
+
+    private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+        for _ in 0 ..< 1500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(condition())
+    }
+
+    @Test func anEmptiedChatKeepsItsTitlePinAndProject() async throws {
+        let project = UUID()
+        try await withOpenChat(pinned: true, projectId: project) { live, data, _ in
+            live.deleteByOwner(data.turns[0].id, ChatSession.deleteTurn)
+            #expect(live.sessionId == data.id)
+            #expect(live.turns.isEmpty)
+            #expect(Self.stored(data.id) == [])
+            let chat = try #require(SyncConversationStore.shared.loadMetadata(ids: [data.id]).first)
+            #expect(chat.title == "Trip plan" && chat.pinned && chat.projectId == project)
+            #expect(ChatSessionStore.loadAll().contains { $0.id == data.id })
+        }
+    }
+
+    /// The phone's question and its answer are stored only when its run ends.
+    @Test func aPhoneRunUnderWayLandsInTheEmptiedChat() async throws {
+        try await withOpenChat { live, data, _ in
+            RemoteSessionContinuation.beginPhoneRun(data.id)
+            live.deleteByOwner(data.turns[0].id, ChatSession.deleteTurn)
+            await RemoteSessionContinuation.append(
+                [ChatMessage(role: "user", content: "asked"), ChatMessage(role: "assistant", content: "answered")],
+                to: data.id,
+                model: nil
+            )
+            RemoteSessionContinuation.endPhoneRun(data.id)
+            #expect(Self.stored(data.id) == ["asked", "answered"])
+        }
+    }
+
+    @Test func aWaitingRelayMessageStillReachesTheEmptiedChat() async throws {
+        try await withOpenChat { live, data, _ in
+            live.isHydratingTranscript = true
+            _ = try ChatRelayService.shared.send(
+                fromChatId: UUID(),
+                fromTitle: "Sender",
+                toChatId: data.id,
+                body: "relayed",
+                inReplyTo: nil,
+                replyNeeded: false
+            )
+            #expect(ChatRelayService.shared.waitingCount(for: data.id) == 1)
+            live.deleteByOwner(data.turns[0].id, ChatSession.deleteTurn)
+            live.isHydratingTranscript = false
+            ChatRelayService.shared.retry()
+            try await waitUntil { live.turns.contains { $0.content.contains("relayed") } && !live.isStreaming }
+            #expect(Self.stored(data.id).contains { $0.contains("relayed") })
+        }
+    }
+
+    @Test func aBackgroundResultStillReachesTheEmptiedChat() async throws {
+        try await withOpenChat { live, data, _ in
+            live.isHydratingTranscript = true
+            #expect(HostContinuationInbox.shared.add(text: "result", sessionId: data.id, agentId: nil))
+            live.deleteByOwner(data.turns[0].id, ChatSession.deleteTurn)
+            live.isHydratingTranscript = false
+            try await waitUntil { live.turns.contains { $0.content == "result" } && !live.isStreaming }
+            #expect(Self.stored(data.id).contains("result"))
+        }
+    }
+
+    /// Between the delete and anything after it: a message that comes then
+    /// finds its conversation still there.
+    @Test func aSyncMessageRightAfterTheDeleteIsKept() async throws {
+        try await withOpenChat { live, data, core in
+            let scope = try #require(SyncConversationStore.shared.scope(forSession: data.id))
+            live.deleteByOwner(data.turns[0].id, ChatSession.deleteTurn)
+            _ = try core.sendMessage(scope: scope, message: .text("just in time"))
+            #expect(Self.stored(data.id) == ["just in time"])
+        }
+    }
+
+    @Test func aQueuedMessageStaysInTheEmptiedChat() async throws {
+        try await withOpenChat { live, data, _ in
+            live.enqueueSend("next", attachments: [])
+            live.deleteByOwner(data.turns[0].id, ChatSession.deleteTurn)
+            #expect(live.sessionId == data.id)
+            #expect(live.queuedSends.map(\.text) == ["next"])
         }
     }
 }

@@ -5050,8 +5050,19 @@ final class ChatSession: ObservableObject {
         /// The store refused: the turns are still there, and still shown.
         case failed
         case done
-        /// Done, and nothing is left: no turn, and no message waiting.
-        case emptied
+    }
+
+    /// The owner deletes messages in this window: from `turnId` on, just that
+    /// reply, or its whole exchange. A chat left empty stays, with its title,
+    /// pin, project and address: messages may be on their way to it. Only
+    /// deleting the chat itself deletes a chat.
+    func deleteByOwner(_ turnId: UUID, _ delete: (ChatSession) -> (UUID) -> TurnDeletion) {
+        if isSendActiveForComposer { stop() }
+        guard delete(self)(turnId) == .failed else { return }
+        ToastManager.shared.errorLocalized(
+            "Messages not deleted",
+            message: "Osaurus couldn't delete them from this chat. Try again."
+        )
     }
 
     /// Delete a turn and all subsequent turns
@@ -5086,7 +5097,7 @@ final class ChatSession: ObservableObject {
         updatedAt = Date()
         isDirty = false
         rebuildVisibleBlocks()
-        guard let sessionId else { return .emptied }
+        guard let sessionId else { return .done }
         if left > 0 {
             // Another device added turns this window didn't have. Read only
             // when they can be shown: the store takes read turns for seen.
@@ -5097,10 +5108,7 @@ final class ChatSession: ObservableObject {
         }
         ChatSessionsManager.shared.saveAsync(toSessionData())
         onSessionChanged?()
-        // Another device's reply under way, or a message waiting, still needs the chat.
-        let isInUse = !turns.isEmpty || !queuedSends.isEmpty
-            || ChatMessageQueue.shared.mayHoldMessages(for: sessionId)
-        return isInUse ? .done : .emptied
+        return .done
     }
 
     /// Remove a single assistant turn (and the tool turns that belong to it)
@@ -14673,8 +14681,7 @@ extension ChatView {
 
     /// Stop any active generation and remove the turn (plus all subsequent turns)
     private func deleteTurn(turnId: UUID) {
-        if session.isSendActiveForComposer { session.stop() }
-        finishDeletion(session.deleteTurn(id: turnId))
+        session.deleteByOwner(turnId, ChatSession.deleteTurn)
     }
 
     /// Ask before deleting an assistant response. Deleting mid-thread can change
@@ -14725,32 +14732,9 @@ extension ChatView {
     private func performDeleteAssistantMessage() {
         guard let turnId = pendingDeleteAssistantTurnId else { return }
         pendingDeleteAssistantTurnId = nil
-        if session.isSendActiveForComposer { session.stop() }
-        finishDeletion(
-            deleteMessageOptions.alsoDeleteUserMessage
-                ? session.removeExchange(anchoredAt: turnId) : session.removeTurn(id: turnId))
-    }
-
-    /// A delete can empty the conversation (e.g. removing the only exchange).
-    /// Mirror the sidebar's delete of the current session: cancel any live
-    /// run, reset the window to a fresh chat, drop the persisted row, and
-    /// refresh the history list. Only once the store has nothing left either:
-    /// deleting the chat would take what another device added, or a message
-    /// that waits, with it.
-    private func finishDeletion(_ deletion: ChatSession.TurnDeletion) {
-        if deletion == .failed {
-            ToastManager.shared.errorLocalized(
-                "Messages not deleted",
-                message: "Osaurus couldn't delete them from this chat. Try again."
-            )
-        }
-        guard deletion == .emptied, let id = session.sessionId else { return }
-        if let liveTask = BackgroundTaskManager.shared.liveTask(forSessionId: id) {
-            BackgroundTaskManager.shared.cancelTask(liveTask.id)
-        }
-        session.reset()
-        ChatSessionsManager.shared.delete(id: id)
-        windowState.refreshSessions()
+        session.deleteByOwner(
+            turnId,
+            deleteMessageOptions.alsoDeleteUserMessage ? ChatSession.removeExchange : ChatSession.removeTurn)
     }
 
     // MARK: - Inline Editing
