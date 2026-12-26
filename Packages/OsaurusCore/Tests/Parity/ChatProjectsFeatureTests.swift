@@ -89,6 +89,18 @@ struct ChatProjectsFeatureTests {
         }
     }
 
+    @Test func aChatTheListDoesNotKnowYetIsFoundOnDisk() async throws {
+        try await withProject { server, _, project in
+            var stored = ChatSessionData(title: "On disk", turns: [ChatTurnData(role: .user, content: "hi")])
+            stored.projectId = project.id
+            ChatSessionStore.save(stored)
+            #expect(ChatSessionsManager.shared.session(for: stored.id) == nil)
+            let there = try await put(server, stored.id, #"{"project_id":"\#(project.id.uuidString)"}"#)
+            #expect(there.status == 200, "\(there.text)")
+            #expect(try there.object()["project_id"] as? String == project.id.uuidString)
+        }
+    }
+
     @Test func refusesWhatItCannotDo() async throws {
         try await withProject { server, chat, project in
             let to = #"{"project_id":"\#(project.id.uuidString)"}"#
