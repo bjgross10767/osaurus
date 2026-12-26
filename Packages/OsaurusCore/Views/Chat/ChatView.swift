@@ -5046,6 +5046,12 @@ final class ChatSession: ObservableObject {
         send("", taskIntent: ChatTaskIntent(userText: newContent))  // Regenerate the edited user task with existing history
     }
 
+    /// The files of what this window hasn't sent, or may still take back.
+    var unsentAttachments: [Attachment] {
+        pendingAttachments + queuedSends.flatMap(\.attachments) + (unsavedQueuedSend?.attachments ?? [])
+            + (savedDraftOnCancel?.attachments ?? []) + (turnsRollbackOnCancel ?? []).flatMap(\.attachments)
+    }
+
     enum TurnDeletion {
         /// The store refused: the turns are still there, and still shown.
         case failed
@@ -11443,7 +11449,8 @@ final class ChatSession: ObservableObject {
         // The message was saved before its reply could start.
         let kept = Set(turns.map(\.id))
         let calledOff = before.filter { !kept.contains($0.id) && !$0.isRemotePreview }
-        let left = try? ChatSessionStore.removeTurns(Set(calledOff.map(\.id)), from: id)
+        let left = try? ChatSessionStore.removeTurns(
+            Set(calledOff.map(\.id)), from: id, deletesFiles: false)
 
         // Only a chat this send itself made goes with its message.
         if left == 0, turns.isEmpty, transientId == id, !Self.isAwaited(id) {

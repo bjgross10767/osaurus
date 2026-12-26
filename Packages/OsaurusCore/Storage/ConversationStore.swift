@@ -9,6 +9,14 @@
 
 import Foundation
 
+/// What `ConversationStore.removeTurns` did.
+struct TurnRemoval: Equatable, Sendable {
+    /// How many turns the chat still has.
+    var left = 0
+    /// The cached attachment files the deleted turns named. Others may too.
+    var files: Set<String> = []
+}
+
 protocol ConversationStore: AnyObject, Sendable {
     /// Opens the store. Idempotent; blocks, so main-thread callers defer.
     func open() throws
@@ -50,10 +58,13 @@ protocol ConversationStore: AnyObject, Sendable {
     func findSession(pluginId: String, externalKey: String, agentId: UUID?) -> ChatSessionData?
 
     /// Deletes the turns named in `ids` and nothing else: a turn the caller
-    /// doesn't name, one another device just added say, stays. Returns how
-    /// many turns the chat still has. The way to delete every turn a caller
-    /// has: a save without turns never deletes any.
-    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID) throws -> Int
+    /// doesn't name, one another device just added say, stays. The way to
+    /// delete every turn a caller has: a save without turns never deletes any.
+    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID) throws -> TurnRemoval
+    /// Which of these cached attachment files (content hashes) no stored turn
+    /// of any chat names. None when that can't be told. Reads every chat: off
+    /// the main thread.
+    func unusedAttachmentFiles(among hashes: Set<String>) -> Set<String>
 
     func deleteSession(id: UUID) throws
     /// `onDropped` and `completion` fire on a background queue.

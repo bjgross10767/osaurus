@@ -1403,10 +1403,11 @@ final class LateStore: ConversationStore, @unchecked Sendable {
     func findSession(pluginId: String, externalKey: String, agentId: UUID?) -> ChatSessionData? {
         store.findSession(pluginId: pluginId, externalKey: externalKey, agentId: agentId)
     }
-    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID) throws -> Int {
+    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID) throws -> TurnRemoval {
         if refusesRemovals.withLock({ $0 }) { throw SyncConversationStoreError.notOpen }
         return try store.removeTurns(ids, fromSession: id)
     }
+    func unusedAttachmentFiles(among hashes: Set<String>) -> Set<String> { store.unusedAttachmentFiles(among: hashes) }
     func deleteSession(id: UUID) throws { try store.deleteSession(id: id) }
     func deleteSessionsAsync(
         ids: [UUID],

@@ -393,11 +393,14 @@ enum ChatSessionStore {
     /// Deletes the turns named in `ids` from a stored chat, and no others.
     /// Returns how many turns the chat still has. Throws when the store is
     /// closed or refuses: the caller then still has its turns, and says so.
-    static func removeTurns(_ ids: Set<UUID>, from id: UUID) throws -> Int {
+    /// With `deletesFiles`, cached files only those turns named go after them.
+    static func removeTurns(_ ids: Set<UUID>, from id: UUID, deletesFiles: Bool = true) throws -> Int {
         guard !pendingDeletes.contains(id) else { return 0 }
         ensureOpen()
         guard didOpen else { throw SyncConversationStoreError.notOpen }
-        let left = try store.removeTurns(ids, fromSession: id)
+        let removal = try store.removeTurns(ids, fromSession: id)
+        let left = removal.left
+        if deletesFiles, !removal.files.isEmpty { deleteUnusedFiles(among: removal.files) }
         guard var pending = pendingSaves[id] else { return left }
         // A save handed over before, written or failed by now. Its outcome is
         // no longer waited for: tried again, it would bring the turns back.
@@ -411,6 +414,36 @@ enum ChatSessionStore {
             saveAsync(pending, retrying: true)
         }
         return max(left, pending.turns.count)
+    }
+
+    private static func deleteUnusedFiles(among hashes: Set<String>) {
+        let db = store
+        fileCleanup = Task { [previous = fileCleanup] in
+            await previous?.value
+            let unused = await Task.detached(priority: .utility) { db.unusedAttachmentFiles(among: hashes) }.value
+            guard !unused.isEmpty else { return }
+            // What isn't stored yet counts too: an open chat, a draft, a queue.
+            let texts = heldTexts()
+            for hash in unused where !texts.contains(where: { $0.contains(hash) }) {
+                AttachmentBlobStore.delete(hash)
+            }
+        }
+    }
+
+    private(set) static var fileCleanup: Task<Void, Never>?
+
+    /// Every place outside the store that may name an attachment file.
+    private static func heldTexts() -> [String] {
+        let windows = ChatWindowManager.shared.allWindowStates.flatMap(\.tabSessions)
+        let registered = LiveChatSessionRegistry.shared.sessionIds
+            .compactMap { LiveChatSessionRegistry.shared.registeredSession(for: $0) }
+        let tasks = BackgroundTaskManager.sharedIfInitialized?.backgroundTasks.values.compactMap(\.chatSession) ?? []
+        let sessions = windows + registered + tasks
+        let turns = sessions.flatMap(\.turns).map { ChatTurnData(from: $0) } + pendingSaves.values.flatMap(\.turns)
+        let attachments = turns.flatMap(\.attachments) + sessions.flatMap(\.unsentAttachments)
+            + ChatDraftStore.shared.heldAttachments
+        let holder = ChatTurnData(role: .user, content: "", attachments: attachments)
+        return AttachmentBlobStore.referencedHashes(in: [holder]) + turns.flatMap { [$0.content] + $0.toolResults.values }
     }
 
     /// Delete a session by ID. Also removes the session's artifacts dir

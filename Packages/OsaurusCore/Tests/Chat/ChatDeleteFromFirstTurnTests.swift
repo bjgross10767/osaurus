@@ -108,9 +108,9 @@ struct ChatDeleteFromFirstTurnTests {
             let other = ChatSessionData(title: "Other", turns: [ChatTurnData(role: .user, content: "other")])
             let store = SyncConversationStore.shared
             try store.saveSession(other)
-            #expect(try store.removeTurns([], fromSession: data.id) == 4)
-            #expect(try store.removeTurns([UUID(), other.turns[0].id], fromSession: data.id) == 4)
-            #expect(try store.removeTurns([data.turns[0].id, data.turns[2].id], fromSession: data.id) == 2)
+            #expect(try store.removeTurns([], fromSession: data.id).left == 4)
+            #expect(try store.removeTurns([UUID(), other.turns[0].id], fromSession: data.id).left == 4)
+            #expect(try store.removeTurns([data.turns[0].id, data.turns[2].id], fromSession: data.id).left == 2)
             #expect(Self.stored(data.id) == ["zebra1", "zebra3"])
             #expect(Self.stored(other.id) == ["other"])
         }
@@ -190,7 +190,7 @@ struct ChatDeleteFromFirstTurnTests {
             let data = ChatSessionData(title: "Photos", turns: turns)
             try store.saveSession(data)
             for turn in turns { SyncLocalSessionStore.saveHostPaths(["p": "x"], forTurn: turn.id, session: data.id) }
-            #expect(try store.removeTurns([turns[0].id], fromSession: data.id) == 1)
+            #expect(try store.removeTurns([turns[0].id], fromSession: data.id).left == 1)
             let local = try #require(SyncLocalSessionStore.load(data.id))
             #expect(local.hostPathsObject(forTurn: turns[0].id) == nil)
             #expect(local.hostPathsObject(forTurn: turns[1].id) != nil)
@@ -211,6 +211,44 @@ struct ChatDeleteFromFirstTurnTests {
             #expect(live.turns.map(\.content) == data.turns.map(\.content))
             let saved = SyncConversationStore.shared.loadSession(id: data.id)
             #expect(saved?.turns.map(\.content) == data.turns.map(\.content))
+        }
+    }
+
+    // MARK: - Files
+
+    private enum Holder: CaseIterable { case none, otherTurn, otherChat, toolResult, composer }
+
+    /// A deleted photo's cached file goes, unless anything else names it.
+    @Test(arguments: Holder.allCases)
+    private func aDeletedPhotosFileGoesUnlessUsedElsewhere(holder: Holder) async throws {
+        try await withOpenChat { live, _, _ in
+            var ledger = SyncLegacyImporter.Ledger.load()
+            ledger.finish()
+            let store = SyncConversationStore.shared
+            let photo = Attachment.image(Data(repeating: 7, count: 20_000))
+            let hash = AttachmentBlobStore.contentHash(Data(repeating: 7, count: 20_000))
+            var turns = [ChatTurnData(role: .user, content: "photo", attachments: [photo])]
+            if holder == .otherTurn { turns.insert(ChatTurnData(role: .user, content: "same", attachments: [photo]), at: 0) }
+            let chat = ChatSessionData(title: "Photos", turns: turns)
+            try store.saveSession(chat)
+            if holder == .otherChat {
+                try store.saveSession(ChatSessionData(title: "Other", turns: [
+                    ChatTurnData(role: .user, content: "same", attachments: [photo])
+                ]))
+            }
+            if holder == .toolResult {
+                let long = String(repeating: "x", count: 300_000) + hash
+                try store.saveSession(ChatSessionData(title: "Tool", turns: [
+                    ChatTurnData(role: .assistant, content: "", toolResults: ["call": long])
+                ]))
+            }
+            _ = AttachmentBlobStore.spillIfNeeded([photo])
+            if holder == .composer {
+                live.pendingAttachments = [Attachment(kind: .imageRef(hash: hash, byteCount: 20_000))]
+            }
+            _ = try ChatSessionStore.removeTurns([turns.last!.id], from: chat.id)
+            await ChatSessionStore.fileCleanup?.value
+            #expect(AttachmentBlobStore.exists(hash) == (holder != .none))
         }
     }
 

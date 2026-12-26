@@ -1117,7 +1117,7 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
 
     // MARK: - Deleting
 
-    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID) throws -> Int {
+    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID) throws -> TurnRemoval {
         try queue.sync {
             let core = try requireCore()
             guard let scope = scope(for: id, core: core) else {
@@ -1125,12 +1125,12 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
                 if lock.withLock({ known[id]?.isEmpty == false }) {
                     throw SyncConversationStoreError.conversationNotFound
                 }
-                return 0
+                return TurnRemoval()
             }
             // Read now, not from the index: what is left decides whether the chat is empty.
             let messages = try allMessages(scope: scope, core: core)
             var removed: Set<UUID> = []
-            var left = messages.count
+            var removal = TurnRemoval(left: messages.count)
             defer { noteRemoved(removed, fromSession: id, scope: scope) }
             // Last first, so a delete that fails midway leaves the start of the chat.
             for message in messages.reversed() {
@@ -1138,10 +1138,43 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
                 guard ids.contains(turnId) else { continue }
                 try ignoringNotFound { try core.deleteMessage(id: message.id) }
                 removed.insert(turnId)
-                left -= 1
+                removal.left -= 1
+                removal.files.formUnion(Self.attachmentHashes(of: message))
             }
-            return left
+            return removal
         }
+    }
+
+    func unusedAttachmentFiles(among hashes: Set<String>) -> Set<String> {
+        // Chats not imported yet name files too, in the old database.
+        guard !hashes.isEmpty, SyncLegacyImporter.Ledger.load().isFinished, let core = currentCore() else { return [] }
+        var unused = hashes
+        do {
+            for conversation in try core.conversations() where !unused.isEmpty {
+                let id = SyncConversationMapper.sessionId(of: conversation)
+                for message in try allMessages(scope: conversation.scope, core: core) {
+                    // A tool's result names its images inside the turn, or in
+                    // a blob of its own when it is long.
+                    var texts = message.appData.map(\.bytes) + [Data(message.content.utf8)]
+                    for data in message.appData {
+                        guard let object = SyncConversationMapper.parseObject(data.bytes) else { continue }
+                        var isComplete = true
+                        _ = SyncConversationMapper.resolveBlobReferences(in: object, blobs: data.blobs) { blob in
+                            let bytes = self.readBlob(blob, scope: conversation.scope, core: core, sessionId: id)
+                            if let bytes { texts.append(bytes) } else { isComplete = false }
+                            return bytes
+                        }
+                        guard isComplete else { return [] }
+                    }
+                    unused = unused.filter { hash in !texts.contains { $0.range(of: Data(hash.utf8)) != nil } }
+                }
+                unused = try SyncLocalSessionStore.filesNotNamed(in: id, among: unused)
+            }
+        } catch {
+            Self.log.info("attachment files kept: \(Self.describe(error), privacy: .public)")
+            return []
+        }
+        return unused
     }
 
     /// Runs on `queue`. As after a save that dropped `turns`.
@@ -1229,12 +1262,14 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
     private func attachmentHashes(scope: String, core: SyncCore) -> Set<String> {
         var hashes: Set<String> = []
         for message in (try? allMessages(scope: scope, core: core)) ?? [] {
-            let object = SyncConversationMapper.parseObject(message.appData(SyncConversationMapper.turnNamespace)?.bytes)
-            for entry in (object?["attachments"] as? [JSONObject]) ?? [] {
-                if let hash = entry["sha256"] as? String { hashes.insert(hash) }
-            }
+            hashes.formUnion(Self.attachmentHashes(of: message))
         }
         return hashes
+    }
+
+    private static func attachmentHashes(of message: SyncMessage) -> Set<String> {
+        let object = SyncConversationMapper.parseObject(message.appData(SyncConversationMapper.turnNamespace)?.bytes)
+        return Set(((object?["attachments"] as? [JSONObject]) ?? []).compactMap { $0["sha256"] as? String })
     }
 
     // MARK: - Blobs

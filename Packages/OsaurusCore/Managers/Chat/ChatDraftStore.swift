@@ -93,6 +93,9 @@ final class ChatDraftStore {
         drafts.removeValue(forKey: key)
     }
 
+    /// The files of every draft and queued message kept here.
+    var heldAttachments: [Attachment] { drafts.values.flatMap(\.attachments) + queues.flatMap(\.draft.attachments) }
+
     func removeAll() {
         drafts.removeAll()
         queues.removeAll()
