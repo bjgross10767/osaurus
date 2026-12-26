@@ -181,6 +181,15 @@ None of them return thinking, tool arguments or output or document text unless y
      "tint": "blue"}], "auto_disabled": null}}
   ```
 
+### Projects, checklist and export
+
+For the same callers as the other single-chat routes. `GET /agents/{id}` lists `chat_projects`, `chat_todo` and `chat_export` in `features`. Errors are `{"error": {"code": "...", "message": "...", "type": "..."}}`; `403` (`key_not_accepted`) means the key is not on this Mac's own list.
+
+- `GET /projects` lists this Mac's projects: `{"projects": [{"project_id", "name", "default_agent_id", "folder", "chat_count", "updated_at"}]}`. `folder` is `null` or `{"folder_id", "name", "hint"}`, never a path. `chat_count` leaves out archived chats.
+- `PUT /chats/{id}/project` with `{"project_id": "..."}` moves the chat into a project, with `{"project_id": null}` out of it, and returns the chat. `404` (`chat_not_found`, `project_not_found`).
+- `GET /chats/{id}` has `todo` beside `chat`: the agent's checklist, `{"items": [{"id": "1", "text": "Read the spec", "status": "completed"}], "updated_at": "...", "truncated": false}`, or `null`. `status` is `pending` or `completed`. Claude Code chats have none.
+- `GET /chats/{id}/export` returns the chat as Markdown, as the Mac's export does. It holds tool calls with their arguments and results, secrets included: check it before you share it. `413` (`export_too_large`) over 10 MB.
+
 ### Live chat
 
 Send messages without waiting for the chat, follow it live, and stop it. For the same callers as the other single-chat routes. They are not turned on in this version: until `GET /agents/{id}` lists `chat_messages` in `features`, they answer `404` and chats carry no `replying` or `reply_id`. Errors are `{"error": {"code": "...", "message": "...", "type": "..."}}`.
