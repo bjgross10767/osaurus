@@ -262,7 +262,8 @@ struct ParityHooksTests {
         )
         await hub.drain()
         let expected =
-            #"data: {"reply_id":null,"replying":false,"text":[],"turn_id":null,"tools":[],"messages":[]}"# + "\n\n"
+            #"data: {"reply_id":null,"replying":false,"set_aside_at":null,"text":[],"turn_id":null,"tools":[],"#
+            + #""messages":[]}"# + "\n\n"
         #expect(receiver.raw.first?.hasSuffix(expected) == true, "\(receiver.raw)")
     }
 
