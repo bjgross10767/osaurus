@@ -135,6 +135,20 @@ struct UnreadablePhoneMessages: View {
 
     var body: some View {
         let chats = queue.unreadableChats
+        if queue.isKeyBlocked {
+            SettingsCallout(
+                icon: "exclamationmark.triangle.fill",
+                title: "Your phone can't send messages to this Mac's chats",
+                message: String(
+                    format: L(
+                        "macOS doesn't let Osaurus read the key that protects them. Unlock your keychain, or open the item %@ in Keychain Access and allow Osaurus to use it. Messages already here are kept."
+                    ),
+                    OsaurusKeychainServices.chatMessages
+                ),
+                verbatimMessage: true,
+                tone: .warning
+            )
+        }
         if !chats.isEmpty {
             SettingsCallout(
                 icon: "exclamationmark.triangle.fill",

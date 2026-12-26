@@ -138,6 +138,7 @@ extension ChatSession {
                     session = await HarnessSessionManager.shared.session(for: chatId)
                     let previousFolder = await session.launchedWorkingDirectory
                     let message = HarnessTurnDriver.userMessage(text: prompt, attachments: attachments)
+                    try checkPhoneKey()
                     stream = try await session.send(message, context: context)
                     if isRunActive(runId) { hostTurnSession = session }
 

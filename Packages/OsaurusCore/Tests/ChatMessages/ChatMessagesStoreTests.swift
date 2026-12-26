@@ -199,6 +199,29 @@ struct ChatMessagesStoreTests {
         }
     }
 
+    @Test("Settings says so when macOS refuses the key, also with nothing saved", arguments: [false, true])
+    func keyDenied(phoneTried: Bool) async throws {
+        try await PhoneChat.run {
+            @MainActor func height() -> CGFloat {
+                NSHostingView(rootView: UnreadablePhoneMessages()).fittingSize.height
+            }
+            let chat = PhoneChat()
+            try await LockableKeychain.run { backend in
+                backend.deny()
+                #expect(height() == 0)
+                if phoneTried {
+                    #expect(try await chat.post(UUID(), "no").code == "storage_failed")
+                } else {
+                    await ChatMessageQueue.shared.checkKey()
+                }
+                #expect(ChatMessageQueue.shared.unreadableChats.isEmpty && height() > 0)
+                backend.isLocked = false
+                await ChatMessageQueue.shared.checkKey()
+                #expect(height() == 0)
+            }
+        }
+    }
+
     @Test("an old copy put back doesn't bring a deleted message back")
     func oldCopy() async throws {
         try await PhoneChat.run {

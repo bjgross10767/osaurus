@@ -336,6 +336,61 @@ struct ChatMessagesHarnessTests {
         }
     }
 
+    @Test("quitting while a run still waits for its slot puts the message back, and the next launch sends it")
+    func quitsBeforeTheSlot() async throws {
+        try await withClaude { chat, claude in
+            LiveChatSessionRegistry.shared.unregister(id: chat.id)
+            let scheduler = TaskScheduler.shared
+            let taken = (0 ..< scheduler.store.policy(for: TaskQueue.defaultID).maxConcurrent).map { _ in UUID() }
+            for id in taken { scheduler.occupy(id) }
+            defer { for id in taken { scheduler.finish(id) } }
+            let client = UUID()
+            try await chat.post(client, "one")
+            try await waitUntil { BackgroundTaskManager.shared.backgroundTasks[chat.id]?.status == .queued }
+            #expect(await chat.saved(client)?.handedOver != nil)
+            ChatMessageQueue.shared.quit()
+            BackgroundTaskManager.shared.cancelTask(chat.id)
+            try await waitUntil { await chat.saved(client)?.handedOver == nil }
+            BackgroundTaskManager.shared.finalizeTask(chat.id)
+            for id in taken { scheduler.finish(id) }
+            HostTurnDelivery.clearRest(chat.id)
+
+            await chat.relaunch()
+            let id = try await claude.message(2)
+            try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]))
+            try await chat.settled()
+            #expect(chat.status(client) == .done)
+            #expect(await userTurns(chat).filter { $0.content == "one" }.count == 1)
+        }
+    }
+
+    @Test(
+        "a key revoked before Claude Code is given the message stops it; it waits as failed with its text",
+        arguments: KeyEnds.allCases
+    )
+    func revokedDuringTheRun(_ ends: KeyEnds) async throws {
+        try await withClaude { chat, claude in
+            let (lost, mine) = (UUID(), UUID())
+            let key = ChatMessageKey(nonce: UUID().uuidString, issuer: "0xabc", counter: 1, expiresAt: nil)
+            let watch = ends.revoke(key, in: chat.session)
+            defer { watch.cancel() }
+            try await chat.post(lost, "from the lost phone", key: key)
+            try await waitUntil { chat.status(lost) == .failed }
+            let row = try #require(await chat.message(lost))
+            #expect(row["reason"] as? String == "key_revoked" && row["turn_id"] is NSNull)
+            #expect(row["text"] as? String == "from the lost phone")
+            #expect(claude.messageIds().count == 1 && chat.sent == ["go"])
+            // The chat doesn't rest for it: the next one goes at once.
+            try await chat.idle()
+            try await chat.post(mine, "mine")
+            let id = try await claude.message(2)
+            #expect(chat.sent == ["go", "mine"])
+            try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]))
+            try await chat.settled()
+            #expect(chat.status(mine) == .done)
+        }
+    }
+
     @Test("quitting while Claude Code hasn't said it has the message leaves it to the owner")
     func quits() async throws {
         try await withClaude { chat, claude in

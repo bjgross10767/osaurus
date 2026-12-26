@@ -58,6 +58,9 @@ final class ChatMessageQueue: ObservableObject {
     /// Chats whose saved messages can't be read. Their files are left alone
     /// and tried again; nothing is taken in.
     private var unreadable: [UUID: ChatMessageStore.Unreadable] = [:] { didSet { objectWillChange.send() } }
+    /// macOS doesn't let the app read the key of the queue's files: no chat
+    /// takes messages from the phone.
+    private(set) var isKeyBlocked = false { didSet { objectWillChange.send() } }
     /// Chats the person deleted before their messages were read.
     private var erased: Set<UUID> = []
     private var reloading: Task<Void, Never>?
@@ -447,6 +450,7 @@ final class ChatMessageQueue: ObservableObject {
                 if let replaced { insert(replaced, in: chat) } else { store.removeAttachments(message: id) }
                 save(chat)
             }
+            await checkKey()
             return .failure(.storageFailed)
         }
         unsaved.remove(id)
@@ -575,6 +579,12 @@ final class ChatMessageQueue: ObservableObject {
     /// Every chat whose messages can't be read, also those not on this Mac.
     var unreadableChats: [UUID] { unreadable.keys.sorted { $0.uuidString < $1.uuidString } }
 
+    /// Looks whether macOS lets the app read the key of the queue's files.
+    func checkKey() async {
+        let isBlocked = await Task.detached(priority: .utility) { ChatMessageSeal.isKeyBlocked }.value
+        if isBlocked != isKeyBlocked { isKeyBlocked = isBlocked }
+    }
+
     /// By the person's choice: moves the chat's unreadable messages out of
     /// the way, so that the phone can send to it again. The file is kept.
     func setUnreadableAside(in chat: UUID) async {
@@ -617,7 +627,7 @@ final class ChatMessageQueue: ObservableObject {
         guard !ready.isEmpty else { return }
         for record in ready {
             if record.key?.state == .unknown { return readKeys() }
-            guard let reason = keyRefusal(of: record) ?? permanentRefusal(of: record, in: chat) else { continue }
+            guard let reason = record.key?.refusal ?? permanentRefusal(of: record, in: chat) else { continue }
             fail([record.id], in: chat, reason: reason)
             return drain(chat)
         }
@@ -662,15 +672,6 @@ final class ChatMessageQueue: ObservableObject {
         }
         HostTurnDelivery.offer(ticket, text: text, to: chat) { [weak self] outcome in
             self?.answered(ticket, in: chat, outcome: outcome)
-        }
-    }
-
-    /// Why the message's access key no longer lets it run.
-    private func keyRefusal(of record: ChatMessageRecord) -> ChatMessageRecord.Reason? {
-        switch record.key?.state {
-        case .revoked: return .keyRevoked
-        case .expired: return .keyExpired
-        case .active, .unknown, nil: return nil
         }
     }
 
@@ -740,9 +741,12 @@ final class ChatMessageQueue: ObservableObject {
         case .gone:
             takeBack(offer.messages, in: chat)
             Task { @MainActor in await chatIsGone(chat) }
+        case .failed where isQuitting && !ticket.isClaimed:
+            // The quit ended a run that still waited for its slot.
+            takeBack(offer.messages, in: chat)
         case .failed:
             lostTry(offer.messages, in: chat)
-        case .busy where isQuitting && ticket.isClaimed && ticket.rejection == nil:
+        case .busy where isQuitting && ticket.isClaimed && ticket.rejection == nil && !ticket.isKeyRefused:
             // The process may have it, and there is no time left to ask. The
             // mark stays for the next launch.
             return
@@ -1131,7 +1135,7 @@ final class ChatMessageQueue: ObservableObject {
             for offer in offers.values { offer.ticket.withdraw() }
             (chats, offers, attachments, handing) = ([:], [:], [:], [:])
             (unchecked, checking, unsaved, reading, confirming, askedAgain) = ([], [], [], [], [], [])
-            (unreadable, attachmentTries, erased, isQuitting) = ([:], [:], [], false)
+            (unreadable, attachmentTries, erased, isQuitting, isKeyBlocked) = ([:], [:], [], false, false)
             isLoaded = false
             loading = nil
             now = { Date() }
