@@ -885,6 +885,68 @@ struct ChatsAPIRouteTests {
         }
     }
 
+    /// From the first turn on, the chat stays and its turns go, also from
+    /// the store: a closed chat, then one open in a window.
+    @MainActor
+    @Test(arguments: [false, true])
+    func truncatesFromTheFirstTurn(isOpen: Bool) async throws {
+        let owner = try Self.ownerKey()
+        try await Self.withChat { server, session, _ in
+            let live = ChatSession()
+            if isOpen {
+                live.load(from: try #require(await ChatSessionStore.loadAsync(id: session.id)))
+                LiveChatSessionRegistry.shared.register(live, id: session.id)
+            }
+            defer { LiveChatSessionRegistry.shared.unregister(id: session.id) }
+            let path = "/chats/\(session.id.uuidString)"
+            let cut = try await Self.send(
+                server,
+                "POST",
+                "\(path)/truncate",
+                headers: owner,
+                body: #"{"from_turn_id":"\#(session.turns[0].id.uuidString)"}"#
+            )
+            #expect(cut.status == 200, "\(cut.text)")
+            #expect(try cut.object()["removed"] as? Int == 2)
+            #expect(live.turns.isEmpty)
+            let detail = try await Self.send(server, "GET", path, headers: owner)
+            #expect(detail.status == 200, "\(detail.text)")
+            #expect((try detail.object()["turns"] as? [Any])?.isEmpty == true, "\(detail.text)")
+            SyncConversationStore.shared.invalidateCaches()
+            #expect(ConversationStores.current.loadSession(id: session.id)?.turns.map(\.content) == [])
+        }
+    }
+
+    /// Refused by the store, the cut is reported and nothing goes: before,
+    /// `200` with a `removed` count.
+    @MainActor
+    @Test func reportsATruncateTheStoreRefuses() async throws {
+        let owner = try Self.ownerKey()
+        try await Self.withChat { server, session, _ in
+            let live = ChatSession()
+            live.load(from: try #require(await ChatSessionStore.loadAsync(id: session.id)))
+            for isOpen in [false, true] {
+                if isOpen { LiveChatSessionRegistry.shared.register(live, id: session.id) }
+                defer { LiveChatSessionRegistry.shared.unregister(id: session.id) }
+                let refusing = LateStore(ConversationStores.current)
+                refusing.refusesRemovals.withLock { $0 = true }
+                let previous = ConversationStores._setForTesting(refusing)
+                defer { ConversationStores._setForTesting(previous) }
+                let cut = try await Self.send(
+                    server,
+                    "POST",
+                    "/chats/\(session.id.uuidString)/truncate",
+                    headers: owner,
+                    body: #"{"from_turn_id":"\#(session.turns[0].id.uuidString)"}"#
+                )
+                #expect(cut.status == 500, "\(cut.text)")
+                #expect(!cut.text.contains("removed"))
+                #expect(live.turns.count == 2)
+                #expect(previous.loadSession(id: session.id)?.turns.count == 2)
+            }
+        }
+    }
+
     /// Delete and truncate wait for a reply in progress instead of
     /// stopping it or cutting under it.
     @MainActor

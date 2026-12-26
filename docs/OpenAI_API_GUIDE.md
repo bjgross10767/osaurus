@@ -302,7 +302,7 @@ The owner's chats for the owner's own devices and tools (a phone on the LAN or b
 | `GET /chats/{id}/turns/{turn}/images/{n}` | One image's bytes with its `Content-Type`. |
 | `PATCH /chats/{id}` | Any of `title`, `archived`, `pinned`, through `ChatSessionsManager.rename`, `setArchived`, `setPinned` (the sidebar's calls). Returns the row. |
 | `DELETE /chats/{id}` | `ChatWindowManager.deleteSession`, the sidebar's Delete. `204`; `409` while it replies. |
-| `POST /chats/{id}/truncate` | `{"from_turn_id": ...}` drops that turn and the rest (an open chat through `ChatSession.deleteTurn`). Returns `{"chat": row, "removed": n}`; `409` while it replies. |
+| `POST /chats/{id}/truncate` | `{"from_turn_id": ...}` drops that turn and the rest (an open chat through `ChatSession.deleteTurn`). From the first turn the chat stays, without turns. Returns `{"chat": row, "removed": n}`; `409` while it replies; `500` when the turns could not be deleted. |
 | `GET /chats/{id}/context` | The Sync `ai.osaurus.context-usage/1` record (`SyncContextUsage.Record`), unchanged. |
 | `/chats/{id}/messages`, `/events`, `/stop` | Queue a message, follow the chat live, stop its reply: [CHAT_MESSAGES.md](CHAT_MESSAGES.md). `404` until released. |
 

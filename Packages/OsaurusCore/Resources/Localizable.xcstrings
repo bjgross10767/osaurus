@@ -694,6 +694,40 @@
         }
       }
     },
+    "Osaurus couldn't delete them from this chat. Try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Osaurus konnte sie nicht aus diesem Chat löschen. Versuche es erneut."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Osaurus가 이 채팅에서 메시지를 삭제하지 못했습니다. 다시 시도하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Osaurus не удалось удалить их из этого чата. Попробуйте ещё раз."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Osaurus 无法从此聊天中删除这些消息。请重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Osaurus 無法從此聊天中刪除這些訊息。請再試一次。"
+          }
+        }
+      }
+    },
     "Osaurus does not fire %@ yet, so these hooks never run." : {
       "comment" : "User hooks (docs/HOOKS.md).",
       "localizations" : {
@@ -16775,6 +16809,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "最長的一次工具執行"
+          }
+        }
+      }
+    },
+    "Messages not deleted" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nachrichten nicht gelöscht"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "메시지가 삭제되지 않음"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сообщения не удалены"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "消息未删除"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "訊息未刪除"
           }
         }
       }

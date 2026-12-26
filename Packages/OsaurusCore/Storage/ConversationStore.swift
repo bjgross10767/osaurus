@@ -49,6 +49,12 @@ protocol ConversationStore: AnyObject, Sendable {
     func findSession(source: SessionSource, externalKey: String, agentId: UUID?) -> ChatSessionData?
     func findSession(pluginId: String, externalKey: String, agentId: UUID?) -> ChatSessionData?
 
+    /// Deletes the turns named in `ids` and nothing else: a turn the caller
+    /// doesn't name, one another device just added say, stays. Returns how
+    /// many turns the chat still has. The way to delete every turn a caller
+    /// has: a save without turns never deletes any.
+    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID) throws -> Int
+
     func deleteSession(id: UUID) throws
     /// `onDropped` and `completion` fire on a background queue.
     func deleteSessionsAsync(

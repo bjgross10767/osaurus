@@ -60,6 +60,17 @@ enum SyncLocalSessionStore {
         EncryptedFileStore.removeTwins(forPlaintextURL: url(for: sessionId))
     }
 
+    /// Drops what is kept for `turns`, and nothing of the session's other turns.
+    static func removeTurns(_ turns: Set<UUID>, fromSession sessionId: UUID) {
+        guard var state = load(sessionId) else { return }
+        for key in turns.map({ $0.uuidString.lowercased() }) {
+            state.toolCallLogs[key] = nil
+            state.overflow[key] = nil
+            state.hostPaths?[key] = nil
+        }
+        save(state, for: sessionId)
+    }
+
     /// Local state for `session`: its bookmark, step logs, and the overflow
     /// and host paths of each turn as it was just encoded.
     static func state(

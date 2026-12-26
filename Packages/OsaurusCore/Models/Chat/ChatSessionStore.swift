@@ -390,6 +390,29 @@ enum ChatSessionStore {
         }
     }
 
+    /// Deletes the turns named in `ids` from a stored chat, and no others.
+    /// Returns how many turns the chat still has. Throws when the store is
+    /// closed or refuses: the caller then still has its turns, and says so.
+    static func removeTurns(_ ids: Set<UUID>, from id: UUID) throws -> Int {
+        guard !pendingDeletes.contains(id) else { return 0 }
+        ensureOpen()
+        guard didOpen else { throw SyncConversationStoreError.notOpen }
+        let left = try store.removeTurns(ids, fromSession: id)
+        guard var pending = pendingSaves[id] else { return left }
+        // A save handed over before, written or failed by now. Its outcome is
+        // no longer waited for: tried again, it would bring the turns back.
+        pending.turns.removeAll { ids.contains($0.id) }
+        saveVersions.removeValue(forKey: id)
+        pendingSaves.removeValue(forKey: id)
+        ChatPersistenceStatus.shared.unsaved.remove(id)
+        if pending.turns.isEmpty {
+            save(pending)
+        } else {
+            saveAsync(pending, retrying: true)
+        }
+        return max(left, pending.turns.count)
+    }
+
     /// Delete a session by ID. Also removes the session's artifacts dir
     /// on disk (best-effort) so old shared artifacts don't accumulate.
     static func delete(id: UUID) {

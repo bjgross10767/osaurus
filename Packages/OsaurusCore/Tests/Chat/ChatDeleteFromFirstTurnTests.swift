@@ -1,0 +1,211 @@
+//
+//  ChatDeleteFromFirstTurnTests.swift
+//  OsaurusCoreTests
+//
+//  Deleting a chat's messages from its first one on. A save of a chat with
+//  no turns only writes its metadata, so the messages came back when the
+//  chat was opened again.
+//
+
+import Foundation
+import OsaurusSync
+import Testing
+
+@testable import OsaurusCore
+
+@Suite(.serialized)
+@MainActor
+struct ChatDeleteFromFirstTurnTests {
+    private static func stored(_ id: UUID) -> [String] {
+        SyncConversationStore.shared.invalidateCaches()
+        return SyncConversationStore.shared.loadSession(id: id)?.turns.map(\.content) ?? ["no chat"]
+    }
+
+    /// Runs `body` with a saved chat of four turns, open in `ChatSession`.
+    private func withOpenChat(
+        _ body: @MainActor @Sendable (ChatSession, ChatSessionData, SyncCore) async throws -> Void
+    ) async throws {
+        try await ChatHistoryTestStorage.run {
+            let core = try SyncService.shared.open()
+            let turns = (0 ..< 4).map { ChatTurnData(role: $0 % 2 == 0 ? .user : .assistant, content: "zebra\($0)") }
+            let data = ChatSessionData(title: "Trip plan", turns: turns)
+            try SyncConversationStore.shared.saveSession(data)
+            ChatSessionsManager.shared.refresh()
+            let live = ChatSession()
+            live.load(from: try #require(ChatSessionStore.load(id: data.id)))
+            try await body(live, data, core)
+        }
+    }
+
+    /// A turn another device adds that no window here has shown yet.
+    private func addFromElsewhere(_ text: String, to id: UUID, _ core: SyncCore) throws {
+        let scope = try #require(SyncConversationStore.shared.scope(forSession: id))
+        var message = OutgoingMessage.text(text)
+        let turn = #"{"v":1,"id":"\#(UUID().uuidString.lowercased())","role":"user"}"#
+        message.appData = [AppDataWrite(namespace: SyncConversationMapper.turnNamespace, bytes: Data(turn.utf8))]
+        _ = try core.sendMessage(scope: scope, message: message)
+    }
+
+    @Test func deletingFromTheFirstTurnRemovesTheStoredTurns() async throws {
+        try await withOpenChat { live, data, _ in
+            #expect(live.deleteTurn(id: data.turns[0].id) == .emptied)
+            #expect(live.turns.isEmpty)
+            #expect(Self.stored(data.id) == [])
+            #expect(SyncConversationStore.shared.sessionIds(withContentContaining: "zebra1").isEmpty)
+            #expect(ChatSessionsManager.shared.session(for: data.id)?.title == "Trip plan", "only its turns went")
+        }
+    }
+
+    @Test func removingTheOnlyExchangeRemovesTheStoredTurns() async throws {
+        try await withOpenChat { live, data, _ in
+            live.deleteTurn(id: data.turns[2].id)
+            live.removeExchange(anchoredAt: data.turns[1].id)
+            #expect(live.turns.isEmpty)
+            #expect(Self.stored(data.id) == [])
+        }
+    }
+
+    /// Regenerate has nothing to answer when the reply is the first turn: it
+    /// used to empty the window, and the next message then replaced the chat.
+    @Test func regeneratingAReplyWithNoPromptKeepsTheChat() async throws {
+        try await withOpenChat { live, data, _ in
+            live.removeTurn(id: data.turns[0].id)
+            live.regenerate(turnId: data.turns[1].id)
+            #expect(live.turns.map(\.content) == ["zebra1", "zebra2", "zebra3"])
+            #expect(Self.stored(data.id) == ["zebra1", "zebra2", "zebra3"])
+        }
+    }
+
+    /// A turn another device added meanwhile isn't deleted: the chat isn't
+    /// empty, and the window shows what is left.
+    @Test func aTurnAnotherDeviceAddedStays() async throws {
+        try await withOpenChat { live, data, core in
+            try addFromElsewhere("from the phone", to: data.id, core)
+            #expect(live.deleteTurn(id: data.turns[0].id) == .done)
+            #expect(live.turns.map(\.content) == ["from the phone"])
+            #expect(Self.stored(data.id) == ["from the phone"])
+        }
+    }
+
+    /// The store deletes the turns it is given and no others.
+    @Test func removesOnlyTheNamedTurns() async throws {
+        try await withOpenChat { _, data, _ in
+            let other = ChatSessionData(title: "Other", turns: [ChatTurnData(role: .user, content: "other")])
+            let store = SyncConversationStore.shared
+            try store.saveSession(other)
+            #expect(try store.removeTurns([], fromSession: data.id) == 4)
+            #expect(try store.removeTurns([UUID(), other.turns[0].id], fromSession: data.id) == 4)
+            #expect(try store.removeTurns([data.turns[0].id, data.turns[2].id], fromSession: data.id) == 2)
+            #expect(Self.stored(data.id) == ["zebra1", "zebra3"])
+            #expect(Self.stored(other.id) == ["other"])
+        }
+    }
+
+    /// Both guards stay: a copy without turns, as chat lists carry, never
+    /// deletes the transcript.
+    @Test func savingACopyWithoutTurnsKeepsTheTranscript() async throws {
+        try await withOpenChat { live, data, _ in
+            var row = try #require(ChatSessionsManager.shared.session(for: data.id))
+            #expect(row.turns.isEmpty)
+            row.title = "Renamed"
+            try SyncConversationStore.shared.saveSession(row)
+            live.turns = []
+            live.save()
+            #expect(Self.stored(data.id).count == 4)
+        }
+    }
+
+    @Test func aRefusedDeleteKeepsTheTurnsShown() async throws {
+        try await withOpenChat { live, data, _ in
+            let store = LateStore(ConversationStores.current)
+            store.refusesRemovals.withLock { $0 = true }
+            let previous = ConversationStores._setForTesting(store)
+            defer { ConversationStores._setForTesting(previous) }
+            #expect(live.deleteTurn(id: data.turns[0].id) == .failed)
+            #expect(live.turns.count == 4)
+            #expect(Self.stored(data.id).count == 4)
+            store.refusesRemovals.withLock { $0 = false }
+            #expect(live.deleteTurn(id: data.turns[0].id) == .emptied, "and can be tried again")
+            #expect(Self.stored(data.id) == [])
+        }
+    }
+
+    /// A save still waiting to be retried doesn't bring the turns back.
+    @Test func aWaitingSaveDoesNotBringTheTurnsBack() async throws {
+        try await withOpenChat { live, data, _ in
+            ChatSessionStore._enqueuePendingSaveForTesting(data)
+            ChatPersistenceStatus.shared.unsaved.insert(data.id)
+            #expect(live.deleteTurn(id: data.turns[0].id) == .emptied)
+            ChatSessionStore.retryUnsaved()
+            ChatSessionStore.flushPendingSaves()
+            #expect(Self.stored(data.id) == [])
+        }
+    }
+
+    /// Saving the turns again puts them back, as undoing any other delete does.
+    @Test func turnsPutBackAreStoredAgain() async throws {
+        try await withOpenChat { live, data, _ in
+            live.deleteTurn(id: data.turns[0].id)
+            live.turns = data.turns.map { ChatTurn(from: $0) }
+            live.save()
+            // Not `stored`: dropping the caches would hide a refused save.
+            let saved = SyncConversationStore.shared.loadSession(id: data.id)
+            #expect(saved?.turns.map(\.id) == data.turns.map(\.id))
+        }
+    }
+
+    @Test func aNewMessageAfterTheDeleteIsTheOnlyOne() async throws {
+        try await withOpenChat { live, data, _ in
+            live.deleteTurn(id: data.turns[0].id)
+            live.turns = [ChatTurn(role: .user, content: "fresh")]
+            live.save()
+            #expect(SyncConversationStore.shared.loadSession(id: data.id)?.turns.map(\.content) == ["fresh"])
+            #expect(Self.stored(data.id) == ["fresh"])
+        }
+    }
+
+    /// The Mac drops a chat its delete emptied, and a queued message with it.
+    @Test func aQueuedMessageKeepsTheChat() async throws {
+        try await withOpenChat { live, data, _ in
+            live.enqueueSend("next", attachments: [])
+            #expect(live.deleteTurn(id: data.turns[0].id) == .done)
+            #expect(live.queuedSends.map(\.text) == ["next"])
+            #expect(Self.stored(data.id) == [])
+        }
+    }
+
+    /// Images and what this Mac keeps beside the turns: gone for the deleted
+    /// turn, kept for the other.
+    @Test func whatBelongsToAKeptTurnStays() async throws {
+        try await ChatHistoryTestStorage.run {
+            _ = try SyncService.shared.open()
+            let store = SyncConversationStore.shared
+            let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3])
+            let turns = ["a", "b"].map { ChatTurnData(role: .user, content: $0, attachments: [.image(png)]) }
+            let data = ChatSessionData(title: "Photos", turns: turns)
+            try store.saveSession(data)
+            for turn in turns { SyncLocalSessionStore.saveHostPaths(["p": "x"], forTurn: turn.id, session: data.id) }
+            #expect(try store.removeTurns([turns[0].id], fromSession: data.id) == 1)
+            let local = try #require(SyncLocalSessionStore.load(data.id))
+            #expect(local.hostPathsObject(forTurn: turns[0].id) == nil)
+            #expect(local.hostPathsObject(forTurn: turns[1].id) != nil)
+            store.invalidateCaches()
+            let left = try #require(store.loadSession(id: data.id)?.turns.first)
+            #expect(left.id == turns[1].id)
+            #expect(left.attachments.first?.loadImageData() == png)
+        }
+    }
+
+    /// Editing the first message saves the cut chat before the reply starts:
+    /// one that can't start puts every turn back.
+    @Test func aCancelledEditOfTheFirstMessagePutsTheChatBack() async throws {
+        try await withOpenChat { live, data, _ in
+            live.isStreaming = true
+            defer { live.isStreaming = false }
+            live.editAndRegenerate(turnId: data.turns[0].id, newContent: "edited")
+            #expect(live.turns.map(\.content) == data.turns.map(\.content))
+            let saved = SyncConversationStore.shared.loadSession(id: data.id)
+            #expect(saved?.turns.map(\.content) == data.turns.map(\.content))
+        }
+    }
+}

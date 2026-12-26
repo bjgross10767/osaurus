@@ -581,6 +581,13 @@ final class ChatMessageQueue: ObservableObject {
         (chats[chat] ?? []).filter { $0.status == .queued || $0.isUndelivered }
     }
 
+    /// Whether messages for the chat wait here, or may: not read yet, or not
+    /// readable now. Deleting the chat would delete them.
+    func mayHoldMessages(for chat: UUID) -> Bool {
+        guard ChatMessagesAPI.isAvailable else { return false }
+        return !isLoaded || unreadable[chat] != nil || !outside(of: chat).isEmpty
+    }
+
     func unreadable(in chat: UUID) -> ChatMessageStore.Unreadable? { unreadable[chat] }
 
     /// Every chat whose messages can't be read, also those not on this Mac.

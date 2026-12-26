@@ -5046,13 +5046,61 @@ final class ChatSession: ObservableObject {
         send("", taskIntent: ChatTaskIntent(userText: newContent))  // Regenerate the edited user task with existing history
     }
 
+    enum TurnDeletion {
+        /// The store refused: the turns are still there, and still shown.
+        case failed
+        case done
+        /// Done, and nothing is left: no turn, and no message waiting.
+        case emptied
+    }
+
     /// Delete a turn and all subsequent turns
-    func deleteTurn(id: UUID) {
-        guard let index = turns.firstIndex(where: { $0.id == id }) else { return }
-        turns = Array(turns.prefix(index))
-        isDirty = true
+    @discardableResult
+    func deleteTurn(id: UUID) -> TurnDeletion {
+        guard let index = turns.firstIndex(where: { $0.id == id }) else { return .done }
+        return deleteTurns(at: IndexSet(index ..< turns.count))
+    }
+
+    /// `save()` takes no turns for a chat not read yet, never for a deletion.
+    /// So when none stay, the store is told which ones go.
+    private func deleteTurns(at offsets: IndexSet) -> TurnDeletion {
+        var kept = turns
+        kept.remove(atOffsets: offsets)
+        guard kept.allSatisfy(\.isRemotePreview) else {
+            turns = kept
+            isDirty = true
+            rebuildVisibleBlocks()
+            save()
+            return .done
+        }
+        var left = 0
+        if let sessionId {
+            do {
+                left = try ChatSessionStore.removeTurns(Set(offsets.map { turns[$0].id }), from: sessionId)
+            } catch {
+                return .failed
+            }
+        }
+        turns = kept
+        validateConversationSummary()
+        updatedAt = Date()
+        isDirty = false
         rebuildVisibleBlocks()
-        save()
+        guard let sessionId else { return .emptied }
+        if left > 0 {
+            // Another device added turns this window didn't have. Read only
+            // when they can be shown: the store takes read turns for seen.
+            if canApplyRemoteChanges, let data = ChatSessionStore.load(id: sessionId) {
+                applyRemoteChanges(from: data)
+            }
+            return .done
+        }
+        ChatSessionsManager.shared.saveAsync(toSessionData())
+        onSessionChanged?()
+        // Another device's reply under way, or a message waiting, still needs the chat.
+        let isInUse = !turns.isEmpty || !queuedSends.isEmpty
+            || ChatMessageQueue.shared.mayHoldMessages(for: sessionId)
+        return isInUse ? .done : .emptied
     }
 
     /// Remove a single assistant turn (and the tool turns that belong to it)
@@ -5066,8 +5114,9 @@ final class ChatSession: ObservableObject {
     /// reject — so we drop those paired result turns together. Dropping the
     /// turn from `turns` is enough for both model requests and the context
     /// token estimate to stop counting it, since both derive from `turns`.
-    func removeTurn(id: UUID) {
-        guard let index = turns.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    func removeTurn(id: UUID) -> TurnDeletion {
+        guard let index = turns.firstIndex(where: { $0.id == id }) else { return .done }
         let turn = turns[index]
 
         var indicesToRemove = IndexSet(integer: index)
@@ -5086,10 +5135,7 @@ final class ChatSession: ObservableObject {
             }
         }
 
-        turns.remove(atOffsets: indicesToRemove)
-        isDirty = true
-        rebuildVisibleBlocks()
-        save()
+        return deleteTurns(at: indicesToRemove)
     }
 
     /// Remove the whole exchange an assistant turn belongs to: the user turn
@@ -5100,8 +5146,9 @@ final class ChatSession: ObservableObject {
     /// operation. The exchange is the contiguous run from the nearest preceding
     /// `user` turn up to (but not including) the next `user` turn, which keeps
     /// tool-call/result pairings inside the block intact.
-    func removeExchange(anchoredAt id: UUID) {
-        guard let index = turns.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    func removeExchange(anchoredAt id: UUID) -> TurnDeletion {
+        guard let index = turns.firstIndex(where: { $0.id == id }) else { return .done }
 
         // Walk back to the user turn that opened this exchange. If there's no
         // preceding user turn (e.g. an unprompted opening assistant message),
@@ -5128,10 +5175,7 @@ final class ChatSession: ObservableObject {
             forward += 1
         }
 
-        turns.removeSubrange(start...end)
-        isDirty = true
-        rebuildVisibleBlocks()
-        save()
+        return deleteTurns(at: IndexSet(start ... end))
     }
 
     /// Regenerate an assistant response (removes it and regenerates)
@@ -7896,7 +7940,11 @@ final class ChatSession: ObservableObject {
         let resolvedTaskIntent = taskIntent ?? ChatTaskIntent(userText: text)
         let hasContent = !trimmed.isEmpty || !attachments.isEmpty
         let isRegeneration = !hasContent && !turns.isEmpty
-        guard hasContent || isRegeneration else { return }
+        guard hasContent || isRegeneration else {
+            // Regenerating a reply no message came before: nothing to answer.
+            restoreTurnsRollbackAfterAbortedRegeneration()
+            return
+        }
         // Never start a send while the stored transcript is still hydrating
         // off the main thread — doing so would send without prior history and
         // risk overwriting the stored turns on save.
@@ -14626,8 +14674,7 @@ extension ChatView {
     /// Stop any active generation and remove the turn (plus all subsequent turns)
     private func deleteTurn(turnId: UUID) {
         if session.isSendActiveForComposer { session.stop() }
-        session.deleteTurn(id: turnId)
-        discardSessionIfEmptied()
+        finishDeletion(session.deleteTurn(id: turnId))
     }
 
     /// Ask before deleting an assistant response. Deleting mid-thread can change
@@ -14679,21 +14726,25 @@ extension ChatView {
         guard let turnId = pendingDeleteAssistantTurnId else { return }
         pendingDeleteAssistantTurnId = nil
         if session.isSendActiveForComposer { session.stop() }
-        if deleteMessageOptions.alsoDeleteUserMessage {
-            session.removeExchange(anchoredAt: turnId)
-        } else {
-            session.removeTurn(id: turnId)
-        }
-        discardSessionIfEmptied()
+        finishDeletion(
+            deleteMessageOptions.alsoDeleteUserMessage
+                ? session.removeExchange(anchoredAt: turnId) : session.removeTurn(id: turnId))
     }
 
     /// A delete can empty the conversation (e.g. removing the only exchange).
-    /// `save()` skips empty conversations, so the stale rows would otherwise
-    /// survive and reappear on reopen. Mirror the sidebar's delete of the
-    /// current session: cancel any live run, reset the window to a fresh chat,
-    /// drop the persisted row, and refresh the history list.
-    private func discardSessionIfEmptied() {
-        guard session.turns.isEmpty, let id = session.sessionId else { return }
+    /// Mirror the sidebar's delete of the current session: cancel any live
+    /// run, reset the window to a fresh chat, drop the persisted row, and
+    /// refresh the history list. Only once the store has nothing left either:
+    /// deleting the chat would take what another device added, or a message
+    /// that waits, with it.
+    private func finishDeletion(_ deletion: ChatSession.TurnDeletion) {
+        if deletion == .failed {
+            ToastManager.shared.errorLocalized(
+                "Messages not deleted",
+                message: "Osaurus couldn't delete them from this chat. Try again."
+            )
+        }
+        guard deletion == .emptied, let id = session.sessionId else { return }
         if let liveTask = BackgroundTaskManager.shared.liveTask(forSessionId: id) {
             BackgroundTaskManager.shared.cancelTask(liveTask.id)
         }

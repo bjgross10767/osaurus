@@ -1347,8 +1347,10 @@ struct ChatMessagesBatchTests {
     }
 }
 
-/// The conversation store, not finding any chat for a while.
-private final class LateStore: ConversationStore, @unchecked Sendable {
+/// The conversation store, not finding any chat for a while, or refusing to
+/// delete turns.
+final class LateStore: ConversationStore, @unchecked Sendable {
+    let refusesRemovals = OSAllocatedUnfairLock(initialState: false)
     let misses = OSAllocatedUnfairLock(initialState: 0)
     private let store: any ConversationStore
     init(_ store: any ConversationStore) { self.store = store }
@@ -1400,6 +1402,10 @@ private final class LateStore: ConversationStore, @unchecked Sendable {
     }
     func findSession(pluginId: String, externalKey: String, agentId: UUID?) -> ChatSessionData? {
         store.findSession(pluginId: pluginId, externalKey: externalKey, agentId: agentId)
+    }
+    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID) throws -> Int {
+        if refusesRemovals.withLock({ $0 }) { throw SyncConversationStoreError.notOpen }
+        return try store.removeTurns(ids, fromSession: id)
     }
     func deleteSession(id: UUID) throws { try store.deleteSession(id: id) }
     func deleteSessionsAsync(

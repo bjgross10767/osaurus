@@ -14,6 +14,7 @@ import os
 
 enum SyncConversationStoreError: Error {
     case notOpen
+    case conversationNotFound
 }
 
 final class SyncConversationStore: ConversationStore, @unchecked Sendable {
@@ -1115,6 +1116,47 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
     }
 
     // MARK: - Deleting
+
+    func removeTurns(_ ids: Set<UUID>, fromSession id: UUID) throws -> Int {
+        try queue.sync {
+            let core = try requireCore()
+            guard let scope = scope(for: id, core: core) else {
+                // Turns were stored: a chat that can't be found isn't an empty one.
+                if lock.withLock({ known[id]?.isEmpty == false }) {
+                    throw SyncConversationStoreError.conversationNotFound
+                }
+                return 0
+            }
+            // Read now, not from the index: what is left decides whether the chat is empty.
+            let messages = try allMessages(scope: scope, core: core)
+            var removed: Set<UUID> = []
+            var left = messages.count
+            defer { noteRemoved(removed, fromSession: id, scope: scope) }
+            // Last first, so a delete that fails midway leaves the start of the chat.
+            for message in messages.reversed() {
+                let turnId = Self.turnId(of: message)
+                guard ids.contains(turnId) else { continue }
+                try ignoringNotFound { try core.deleteMessage(id: message.id) }
+                removed.insert(turnId)
+                left -= 1
+            }
+            return left
+        }
+    }
+
+    /// Runs on `queue`. As after a save that dropped `turns`.
+    private func noteRemoved(_ turns: Set<UUID>, fromSession id: UUID, scope: String) {
+        guard !turns.isEmpty else { return }
+        Self.log.notice("removed \(turns.count) turns from \(id, privacy: .public)")
+        noteLocalWrite(scope)
+        encodedTurnMemos[id] = nil
+        lock.withLock {
+            indexes[id] = nil
+            known[id]?.subtract(turns)
+            removedHere[id, default: []].formUnion(turns)
+        }
+        SyncLocalSessionStore.removeTurns(turns, fromSession: id)
+    }
 
     func deleteSession(id: UUID) throws {
         try queue.sync { try delete(id) }
