@@ -14,6 +14,8 @@
 //  on this Mac and go nowhere but to the owner: not to Sync, an export, the
 //  search index, a model or a log.
 //
+//  A reply never waits for any of this for longer than `replyWait`.
+//
 
 import Foundation
 import os
@@ -31,6 +33,13 @@ final class ChatToolTraces: @unchecked Sendable {
     /// status and duration.
     static let maxDetailedCalls = 500
     static let maxTurnBytes = 2 * 1024 * 1024
+    /// Calls behind these aren't kept at all; nobody can ask for them.
+    static let maxCalls = ChatToolDetailsFeature.maxOffset + 1
+    /// Names and ids come from another runtime.
+    static let maxNameBytes = 256
+    /// How long the end of a reply waits for its calls, and a reader.
+    static let replyWait = Duration.seconds(1)
+    static let readWait = Duration.seconds(2)
 
     private static let log = Logger(subsystem: "ai.osaurus", category: "chat.tools")
 
@@ -47,16 +56,16 @@ final class ChatToolTraces: @unchecked Sendable {
         private(set) var indexes: [String: Int] = [:]
         fileprivate var startedAt: [Date] = []
         fileprivate var bytes = 0
-        fileprivate var isChanged = false
 
         func call(_ id: String) -> ChatToolCallRecord? { indexes[id].map { calls[$0] } }
 
         fileprivate mutating func index(of id: String, name: String) -> Int? {
             if let index = indexes[id] { return index }
             // A result of something never begun: a subagent's own call.
-            guard !name.isEmpty else { return nil }
+            guard !name.isEmpty, calls.count < ChatToolTraces.maxCalls else { return nil }
             indexes[id] = calls.count
-            calls.append(ChatToolCallRecord(id: id, name: name))
+            func short(_ text: String) -> String { ChatsAPI.cappedText(text, to: ChatToolTraces.maxNameBytes).text }
+            calls.append(ChatToolCallRecord(id: short(id), name: short(name)))
             startedAt.append(Date())
             return calls.count - 1
         }
@@ -89,10 +98,13 @@ final class ChatToolTraces: @unchecked Sendable {
     /// What only `queue` uses of a turn being written.
     private struct Work {
         var folder: URL?
-        var secrets: (@Sendable () -> [String: String])?
+        var secrets: (@Sendable () -> ToolSecrets)?
         var mask: ToolDetailMask?
-        var savedAt: ContinuousClock.Instant?
-        var isSaveScheduled = false
+        /// When a secret couldn't be read last.
+        var refusedAt: ContinuousClock.Instant?
+        /// The reply is over; the calls are only to be saved.
+        var isOver = false
+        var failedSaves = 0
     }
 
     private struct File {
@@ -101,9 +113,15 @@ final class ChatToolTraces: @unchecked Sendable {
     }
 
     private let queue = DispatchQueue(label: "ai.osaurus.chat-tool-traces", qos: .userInitiated)
+    /// Reads and masks for whoever asks, not to hold up what is being kept.
+    private let readers = DispatchQueue(
+        label: "ai.osaurus.chat-tool-traces.read",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
     /// Changed on `queue` only, read from anywhere.
     private let live = OSAllocatedUnfairLock<[Key: Live]>(initialState: [:])
-    private let saveInterval: Duration
+    private let retryInterval: TimeInterval
     private let maxDiskBytes: Int
     // On `queue`.
     private var work: [Key: Work] = [:]
@@ -116,16 +134,17 @@ final class ChatToolTraces: @unchecked Sendable {
     private var diskBytes = 0
 
     /// `maxDiskBytes`: for all chats; the oldest turns go first.
-    init(saveInterval: Duration = .seconds(5), maxDiskBytes: Int = 256 * 1024 * 1024) {
-        self.saveInterval = saveInterval
+    init(retryInterval: TimeInterval = 2, maxDiskBytes: Int = 256 * 1024 * 1024) {
+        self.retryInterval = retryInterval
         self.maxDiskBytes = maxDiskBytes
     }
 
     // MARK: - What a reply does
 
     /// A reply begins whose calls have details. `folder` is the chat's;
-    /// `secrets` are read off the caller's thread, for every save.
-    func begin(_ key: Key, folder: URL?, secrets: @escaping @Sendable () -> [String: String]) {
+    /// `secrets` are read off the caller's thread. While one can't be read,
+    /// calls keep only their name, status and duration, for good.
+    func begin(_ key: Key, folder: URL?, secrets: @escaping @Sendable () -> ToolSecrets) {
         queue.async { [self] in
             open(key)
             work[key]?.folder = folder
@@ -149,7 +168,9 @@ final class ChatToolTraces: @unchecked Sendable {
     func arguments(_ json: Data, of id: String, name: String, in key: Key) {
         change(key) { [self] work in
             var cut: (text: String, truncated: Bool)?
-            if keepsDetails(of: id, in: key) { cut = Self.arguments(json, mask: Self.mask(of: &work)) }
+            if keepsDetails(of: id, in: key), let mask = Self.mask(of: &work) {
+                cut = Self.arguments(json, mask: mask)
+            }
             return { [cut] live in
                 guard let index = live.index(of: id, name: name) else { return }
                 live.keep(at: index) { details in
@@ -164,13 +185,12 @@ final class ChatToolTraces: @unchecked Sendable {
         change(key) { [self] work in
             var output: (text: String, truncated: Bool)?
             var changes: [ChatToolCallRecord.Change] = []
-            let isKept = keepsDetails(of: result.callId, in: key)
-            if isKept {
-                let mask = Self.mask(of: &work)
+            let mask = keepsDetails(of: result.callId, in: key) ? Self.mask(of: &work) : nil
+            if let mask {
                 output = result.output.map { mask.cut($0, to: Self.maxOutputBytes) }
                 changes = result.changes.map { Self.change($0, folder: work.folder, mask: mask) }
             }
-            return { [output, changes] live in
+            return { [output, changes, isKept = mask != nil] live in
                 // Without a name: a subagent's own call was never begun.
                 guard let index = live.index(of: result.callId, name: "") else { return }
                 live.finish(index, isError: result.isError)
@@ -201,60 +221,68 @@ final class ChatToolTraces: @unchecked Sendable {
         }
     }
 
-    /// Returns once everything said so far of the chat's calls is saved.
-    func save(_ chat: UUID) async {
+    /// Returns once everything said so far is masked and can be read, or
+    /// after `limit`: the rest follows on its own.
+    func settle(within limit: Duration) async {
         await withCheckedContinuation { continuation in
-            queue.async { [self] in
-                for key in work.keys where key.chat == chat { save(key) }
-                continuation.resume()
+            let waiting = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: continuation)
+            @Sendable func go() {
+                waiting.withLock { waiting in
+                    defer { waiting = nil }
+                    return waiting
+                }?.resume()
             }
+            queue.async { go() }
+            let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds) { go() }
         }
     }
 
-    /// The chat's reply is over.
+    /// The chat's reply is over, its transcript handed to the store: the calls
+    /// are saved now. Not before: after a crash no transcript has the turn.
     func end(_ chat: UUID) {
         queue.async { [self] in
             for key in work.keys where key.chat == chat {
-                // One that can't be written stays in memory until the app quits.
-                guard save(key) else { continue }
-                work[key] = nil
-                live.withLock { $0[key] = nil }
+                work[key]?.isOver = true
+                close(key)
             }
         }
     }
 
     private func open(_ key: Key) {
-        guard work[key] == nil else { return }
+        readFolder()
+        // What comes after a turn was saved is too late.
+        guard work[key] == nil, files[key] == nil else { return }
         work[key] = Work()
         unsaved.insert(key)
         live.withLock { $0[key] = Live() }
     }
 
-    /// Changes a turn on `queue`, then saves it when it is time. A turn that
-    /// is over, or whose chat was deleted, takes nothing more. `prepare` does
-    /// the slow part; what it returns runs under the lock.
+    /// Changes a turn on `queue`. One that is over, or whose chat was deleted,
+    /// takes nothing more. `prepare` does the slow part; what it returns runs
+    /// under the lock.
     private func change(_ key: Key, prepare: @escaping @Sendable (inout Work) -> @Sendable (inout Live) -> Void) {
         queue.async { [self] in
-            guard var state = work[key] else { return }
+            guard var state = work[key], !state.isOver else { return }
             let apply = prepare(&state)
             work[key] = state
             live.withLock { live in
                 guard live[key] != nil else { return }
                 // In place: a turn can have thousands of calls.
                 apply(&live[key]!)
-                live[key]?.isChanged = true
             }
-            saveWhenDue(key)
         }
     }
 
     // MARK: - Masking
 
-    private static func mask(of work: inout Work) -> ToolDetailMask {
+    /// Nil while one of the agent's secrets can't be read.
+    private static func mask(of work: inout Work) -> ToolDetailMask? {
         if let mask = work.mask { return mask }
-        let mask = ToolDetailMask(secrets: work.secrets?() ?? [:])
-        work.mask = mask
-        return mask
+        if let refused = work.refusedAt, ContinuousClock.now - refused < .seconds(1) { return nil }
+        work.mask = ToolDetailMask(work.secrets?() ?? ToolSecrets())
+        work.refusedAt = work.mask == nil ? .now : nil
+        return work.mask
     }
 
     private static func change(
@@ -319,48 +347,47 @@ final class ChatToolTraces: @unchecked Sendable {
 
     // MARK: - Saving
 
-    private func saveWhenDue(_ key: Key) {
-        guard let state = work[key], !state.isSaveScheduled else { return }
-        let wait = state.savedAt.map { saveInterval - (ContinuousClock.now - $0) } ?? .zero
-        guard wait > .zero else {
-            save(key)
-            return
-        }
-        work[key]?.isSaveScheduled = true
-        let seconds = Double(wait.components.seconds) + Double(wait.components.attoseconds) / 1e18
-        queue.asyncAfter(deadline: .now() + seconds) { [self] in
-            guard work[key] != nil else { return }
-            work[key]?.isSaveScheduled = false
-            save(key)
-        }
-    }
+    /// The error of a save during a change of the storage key.
+    private struct KeyIsChanging: Error {}
 
-    /// False when the turn couldn't be written.
-    @discardableResult
-    private func save(_ key: Key) -> Bool {
-        guard let calls = live.withLock({ $0[key].flatMap { $0.isChanged ? $0.calls : nil } }) else { return true }
-        var saved = calls
-        // A secret stored since the last save is masked too. One that is gone
-        // may only be unreadable, with the Keychain locked: it stays masked.
-        if let known = work[key]?.mask?.secrets, let now = work[key]?.secrets?(),
-            case let secrets = known.merging(now, uniquingKeysWith: { _, new in new }), secrets != known
-        {
-            let mask = ToolDetailMask(secrets: secrets)
-            work[key]?.mask = mask
-            saved = live.withLock { live in
-                live[key]?.mask(by: mask)
-                return live[key]?.calls ?? []
+    /// Saves a turn that is over and forgets it, or tries again later. Until
+    /// then it is read from memory.
+    private func close(_ key: Key) {
+        guard let state = work[key] else { return }
+        do {
+            let calls = callsToSave(key)
+            if !calls.isEmpty { try write(ChatToolCallRecord.encode(calls), of: key) }
+        } catch {
+            let isWaiting = error is KeyIsChanging
+            if !isWaiting {
+                // The error names a file, never its contents.
+                Self.log.error("save failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+                work[key]?.failedSaves += 1
+            }
+            if isWaiting || state.failedSaves < 5 {
+                queue.asyncAfter(deadline: .now() + retryInterval) { [self] in close(key) }
+                return
             }
         }
-        work[key]?.savedAt = .now
-        do {
-            try write(ChatToolCallRecord.encode(saved), of: key)
-            live.withLock { $0[key]?.isChanged = false }
-            return true
-        } catch {
-            // The error names a file, never its contents.
-            Self.log.error("save failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
-            return false
+        work[key] = nil
+        live.withLock { $0[key] = nil }
+    }
+
+    /// A secret stored since the reply began is masked too. One that is gone
+    /// may still be in a text: it stays masked.
+    private func callsToSave(_ key: Key) -> [ChatToolCallRecord] {
+        let calls = current(key)?.calls ?? []
+        guard let read = work[key]?.secrets else { return calls }
+        let now = read()
+        guard now.isComplete else { return calls.map(\.withoutDetails) }
+        guard let known = work[key]?.mask?.secrets, case let all = known.merging(now.values, uniquingKeysWith: { $1 }),
+            all != known
+        else { return calls }
+        let mask = ToolDetailMask(secrets: all)
+        work[key]?.mask = mask
+        return live.withLock { live in
+            live[key]?.mask(by: mask)
+            return live[key]?.calls ?? []
         }
     }
 
@@ -375,13 +402,16 @@ final class ChatToolTraces: @unchecked Sendable {
                 attributes: [.posixPermissions: 0o700]
             )
         }
-        // Not with a key that is being replaced.
-        if StorageEncryptionPolicy.shared.isEncryptionEnabled { StorageMutationGate.blockingAwaitNotMutating() }
+        // Not with a key that is being replaced, nor waiting for the new one:
+        // a reply's end would wait too.
+        let epoch = StorageMutationGate.mutationEpoch
+        guard !StorageMutationGate.isRotationInFlight else { throw KeyIsChanging() }
         let url = Self.url(of: key)
         try EncryptedFileStore.writePolicyAware(data, toPlaintextURL: url)
         if let file = EncryptedFileStore.existingTwin(forPlaintextURL: url) {
             try? manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         }
+        guard epoch == StorageMutationGate.mutationEpoch else { throw KeyIsChanging() }
         diskBytes += data.count - (files[key]?.size ?? 0)
         files[key] = File(size: data.count, date: Date())
         guard diskBytes > maxDiskBytes else { return }
@@ -426,24 +456,24 @@ final class ChatToolTraces: @unchecked Sendable {
     /// The calls of a turn being written, as they are now.
     func current(_ key: Key) -> Live? { live.withLock { $0[key] } }
 
-    /// The calls of the turns that made any. The first `detailed` of each
-    /// come with their details, masked with `secrets` once more.
+    /// The calls of the turns that made any. Those at `detailed` of each come
+    /// with their details, masked with `mask` once more; without one they are
+    /// left out.
     func calls(
         in chat: UUID,
         turns: [UUID],
         detailed: Range<Int> = 0 ..< 0,
-        secrets: [String: String] = [:]
+        mask: ToolDetailMask? = .formatsOnly
     ) async -> [UUID: [ChatToolCallRecord]] {
-        await withCheckedContinuation { continuation in
-            queue.async { [self] in
-                readFolder()
-                let mask = ToolDetailMask(secrets: secrets)
+        await settle(within: Self.readWait)
+        return await withCheckedContinuation { continuation in
+            readers.async { [self] in
                 var found: [UUID: [ChatToolCallRecord]] = [:]
                 for turn in turns {
                     let key = Key(chat: chat, turn: turn)
                     guard var calls = current(key)?.calls ?? stored(key, details: !detailed.isEmpty) else { continue }
                     for index in detailed.clamped(to: calls.indices) {
-                        calls[index].details = calls[index].details.masked(by: mask)
+                        calls[index].details = mask.map(calls[index].details.masked) ?? .hidden
                     }
                     found[turn] = calls
                 }
@@ -462,9 +492,10 @@ final class ChatToolTraces: @unchecked Sendable {
     }
 
     private func stored(_ key: Key, details: Bool) -> [ChatToolCallRecord]? {
-        guard files[key] != nil else { return nil }
+        let url = Self.url(of: key)
+        guard EncryptedFileStore.existingTwin(forPlaintextURL: url) != nil else { return nil }
         do {
-            let data = try EncryptedFileStore.readPolicyAware(plaintextURL: Self.url(of: key))
+            let data = try EncryptedFileStore.readPolicyAware(plaintextURL: url)
             return try ChatToolCallRecord.decode(data, details: details)
         } catch {
             Self.log.error("read failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
@@ -495,6 +526,27 @@ final class ChatToolTraces: @unchecked Sendable {
             let kept = Set(turns.map(\.id))
             for key in gone where !kept.contains(key.turn) && !unsaved.contains(key) { remove(key) }
             unsaved = unsaved.filter { $0.chat != chat || !kept.contains($0.turn) }
+        }
+    }
+
+    /// Removes what a quit left behind between a chat's deletion and that of
+    /// its files.
+    func removeLeftovers() {
+        let start = Date()
+        DispatchQueue.global(qos: .utility).async { [self] in
+            // Not when the chats can't be read, or there are none (yet).
+            guard let chats = SyncConversationStore.shared.existingSessionIds(), !chats.isEmpty else { return }
+            removeLeftovers(besides: chats, before: start)
+        }
+    }
+
+    func removeLeftovers(besides chats: Set<UUID>, before date: Date) {
+        queue.async { [self] in
+            readFolder()
+            for (key, file) in files
+            where !chats.contains(key.chat) && file.date < date && work[key] == nil && !unsaved.contains(key) {
+                remove(key)
+            }
         }
     }
 

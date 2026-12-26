@@ -20,11 +20,16 @@ final class ChatEventWatcher {
     private static let replyInterval = Duration.milliseconds(100)
     private static let idleInterval = Duration.milliseconds(500)
 
+    /// How often secrets that couldn't be read are asked for again.
+    private static let secretsInterval = Duration.seconds(5)
+
     private let hub = ChatEventHub.shared
     private struct Watched {
         /// As it was when first followed.
         let chat: ChatSessionData
-        var secrets: [String: String]
+        var secrets: ToolSecrets
+        /// When they were read last.
+        var secretsReadAt = ContinuousClock.now
         /// When last looked at, as `fields`.
         var isReplying = false
         /// What each of `sources` showed.
@@ -40,7 +45,7 @@ final class ChatEventWatcher {
 
     /// Connects a stream `ChatEventHub.reserve` gave a place.
     func follow(_ chat: ChatSessionData, token: UUID, receiver: any ChatEventReceiver, lastEventId: String?) async {
-        let secrets = await ChatsAPI.secretValues(agentId: chat.agentId ?? Agent.defaultId)
+        let secrets = await ToolSecrets.load(agentId: chat.agentId ?? Agent.defaultId)
         _ = await ChatMessageQueue.shared.messages(in: chat.id)
         for source in sources { await source.prepare?(chat) }
         let frame = frame(of: chat.id)
@@ -62,7 +67,8 @@ final class ChatEventWatcher {
             frame: frame,
             messages: ChatEventHub.json(ChatMessagesAPI.listed(in: chat.id)),
             fields: Self.members(watched[chat.id]?.fields ?? []),
-            secrets: secrets
+            secrets: secrets.values,
+            hidesDetails: !secrets.isComplete
         )
         startLoop()
     }
@@ -76,11 +82,16 @@ final class ChatEventWatcher {
         Task { @MainActor in
             sample(chat)
             // A secret stored since the stream opened is masked too.
-            guard let session = ChatSessionsManager.shared.session(for: chat) else { return }
-            let secrets = await ChatsAPI.secretValues(agentId: session.agentId ?? Agent.defaultId)
-            watched[chat]?.secrets = secrets
-            hub.setSecrets(secrets, for: chat)
+            await readSecrets(of: chat)
         }
+    }
+
+    private func readSecrets(of chat: UUID) async {
+        guard let session = ChatSessionsManager.shared.session(for: chat) else { return }
+        watched[chat]?.secretsReadAt = .now
+        let secrets = await ToolSecrets.load(agentId: session.agentId ?? Agent.defaultId)
+        watched[chat]?.secrets = secrets
+        hub.setSecrets(secrets.values, hidesDetails: !secrets.isComplete, for: chat)
     }
 
     func replyEnded(_ id: UUID, answering turnId: UUID?, in chat: UUID, _ end: ChatReplyEnd) {
@@ -112,6 +123,12 @@ final class ChatEventWatcher {
         sampleFields(chat)
         let frame = frame(of: chat)
         guard wasReplying || frame.reply != nil else { return }
+        if let watched = watched[chat], !watched.secrets.isComplete,
+            ContinuousClock.now - watched.secretsReadAt > Self.secretsInterval
+        {
+            self.watched[chat]?.secretsReadAt = .now
+            Task { await readSecrets(of: chat) }
+        }
         watched[chat]?.isReplying = frame.reply != nil
         hub.update(chat, to: frame)
     }
@@ -119,7 +136,7 @@ final class ChatEventWatcher {
     private func fields(of chat: UUID) -> [ChatEventSource.Fields] {
         guard !sources.isEmpty, let entry = watched[chat] else { return [] }
         let current = ChatSessionsManager.shared.session(for: chat) ?? entry.chat
-        return sources.map { $0.state(current, entry.secrets) }
+        return sources.map { $0.state(current, entry.secrets.values) }
     }
 
     private func sampleFields(_ chat: UUID) {

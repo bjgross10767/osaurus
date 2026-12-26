@@ -267,8 +267,8 @@ extension ChatSession {
         }
         await processor.finalize()
         turn.finalizeRemoteToolActivity()
-        // Before anyone hears that the reply is over.
-        await ChatToolTraces.shared.save(chatId)
+        // Before anyone hears that the reply is over, unless it takes too long.
+        await ChatToolTraces.shared.settle(within: ChatToolTraces.replyWait)
 
         // Same card as the built-in loop's; only its Save writes.
         if let proposal = WorkflowDraftStore.shared.takeSaveProposal(sessionID: chatId.uuidString),

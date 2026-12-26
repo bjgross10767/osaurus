@@ -162,7 +162,7 @@ struct ParityToolDetailsTests {
     private typealias Traces = ChatToolTraces
 
     private nonisolated static let value = "correct-horse-battery"
-    private static let secrets: @Sendable () -> [String: String] = { ["DB": value] }
+    private static let secrets: @Sendable () -> ToolSecrets = { ToolSecrets(values: ["DB": value]) }
 
     private static func arguments(_ object: [String: Any]) -> Data { Data(ToolFrames.json(object).utf8) }
 
@@ -176,6 +176,11 @@ struct ParityToolDetailsTests {
         let all = FileManager.default.enumerator(at: OsaurusPaths.root(), includingPropertiesForKeys: nil)
         return (all?.compactMap { $0 as? URL } ?? []).compactMap { try? Data(contentsOf: $0) }
             .map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n")
+    }
+
+    /// The files of tool details, as text.
+    private static func folderText() -> String {
+        filesOnDisk().compactMap { try? Data(contentsOf: $0) }.map { String(decoding: $0, as: UTF8.self) }.joined()
     }
 
     private static func isClean(_ text: String) -> Bool {
@@ -244,7 +249,7 @@ struct ParityToolDetailsTests {
             // While it is written, and when it is over.
             for isOver in [false, true] {
                 if isOver { traces.end(key.chat) }
-                await traces.save(key.chat)
+                await traces.drainForTesting()
                 let live = try #require(isOver ? ChatToolTraces.Live() : traces.current(key))
                 #expect(Self.isClean("\(live.calls)"))
                 let (turn, text) = try await Self.get(chat.id)
@@ -272,38 +277,107 @@ struct ParityToolDetailsTests {
     @Test func aSecretStoredDuringTheReplyIsMaskedToo() async throws {
         try await ChatHistoryTestStorage.run {
             let (_, key) = try Self.chat()
-            let known = LockedBox<[String: String]>([:])
-            let traces = Traces(saveInterval: .seconds(600))
+            let known = LockedBox(ToolSecrets())
+            let traces = Traces()
             traces.begin(key, folder: nil, secrets: { known.value })
-            traces.started("a", name: "Bash", in: key)
+            // Cut in the middle of it, with more JSON behind.
+            let half = String(repeating: "x", count: Traces.maxArgumentBytes - 10) + Self.value
+            traces.arguments(Self.arguments(["command": half, "z": 1]), of: "a", name: "Bash", in: key)
             traces.result(.init(callId: "a", isError: false, output: "it is \(Self.value)"), in: key)
             await traces.drainForTesting()
-            known.value = ["NEW": Self.value]
-            await traces.save(key.chat)
-            #expect(traces.current(key)?.call("a")?.details.output == "it is [REDACTED:NEW]")
-            #expect(Self.isClean(Self.disk()))
+            #expect(traces.current(key)?.call("a")?.details.arguments?.contains("correct-ho") == true)
+            known.value = ToolSecrets(values: ["NEW": Self.value])
+            traces.end(key.chat)
+            await traces.drainForTesting()
+            #expect(Self.isClean(Self.disk()) && !Self.disk().contains("correct-ho"))
             // One stored later still is masked when it is read.
-            let read = await traces.calls(in: key.chat, turns: [key.turn], detailed: 0 ..< 9, secrets: ["IT": "it is "])
-            #expect(read[key.turn]?.first?.details.output?.contains("it is") == false)
+            let mask = ToolDetailMask(secrets: ["IT": "it is "])
+            let read = await traces.calls(in: key.chat, turns: [key.turn], detailed: 0 ..< 9, mask: mask)
+            #expect(read[key.turn]?.first?.details.output == "[REDACTED:IT][REDACTED:NEW]")
         }
     }
 
-    /// The Keychain says nothing while it is locked.
-    @Test func aSecretThatCannotBeReadNowStaysMasked() async throws {
+    /// The Keychain says nothing while the Mac is locked: no text is kept,
+    /// and none is shown.
+    @Test func whileASecretCannotBeReadOnlyTheNameIsKept() async throws {
+        try await ChatHistoryTestStorage.run {
+            let native = ToolCall(id: "n", type: "function", function: .init(name: "shell", arguments: Self.value))
+            var (chat, key) = try Self.chat(calls: [native])
+            chat.turns[1].toolResults = ["n": "it is \(Self.value)"]
+            chat.turns[1].thinking = "is it \(Self.value)?"
+            ChatSessionsManager.shared.save(chat)
+            let store = CredentialStore.makeIsolated()
+            try await CredentialStore.$taskLocalStore.withValue(store) {
+                let agent = Agent.defaultId
+                _ = store.save(
+                    "PLAIN",
+                    scope: .agent(agent),
+                    value: Self.value,
+                    exposeToSandbox: true,
+                    origin: .user,
+                    countsInTelemetry: false
+                )
+                let read: @Sendable () -> ToolSecrets = { ToolSecrets.read(agentId: agent, store: store) }
+                #expect(read() == ToolSecrets(values: ["PLAIN": Self.value]))
+                store._reloadFromDiskForTesting()
+                store.failsSecretReadsForTesting = true
+                #expect(read() == ToolSecrets(isComplete: false))
+
+                let traces = Traces.shared
+                traces.begin(key, folder: nil, secrets: read)
+                traces.started("a", name: "Edit", in: key)
+                traces.arguments(Self.arguments(["command": Self.value]), of: "a", name: "Edit", in: key)
+                let change = HarnessToolResult.FileChange(
+                    path: "/a",
+                    isNew: true,
+                    added: 1,
+                    removed: 0,
+                    diff: Self.value
+                )
+                traces.result(.init(callId: "a", isError: false, output: Self.value, changes: [change]), in: key)
+                await traces.drainForTesting()
+                #expect(traces.current(key)?.call("a")?.details == .hidden)
+                traces.end(key.chat)
+                await traces.drainForTesting()
+
+                func check(_ call: [String: Any]) {
+                    #expect(call["arguments"] is NSNull && call["output"] is NSNull && call["changes"] == nil)
+                    #expect(call["truncated"] as? Bool == true && call["status"] as? String == "ok")
+                }
+                let (locked, text) = try await Self.get(chat.id)
+                #expect(Self.calls(locked).count == 2 && Self.isClean(text) && Self.isClean(Self.folderText()))
+                Self.calls(locked).forEach(check)
+                #expect(locked["thinking"] is NSNull && locked["thinking_truncated"] as? Bool == true)
+                #expect(Self.calls(locked).last?["duration_ms"] is Int)
+                Self.calls(await Self.page(key).object).forEach(check)
+
+                // Unlocked: what was hidden is shown, what wasn't kept isn't.
+                store.failsSecretReadsForTesting = false
+                let (open, later) = try await Self.get(chat.id)
+                #expect(Self.calls(open).first?["output"] as? String == "it is [REDACTED:PLAIN]" && Self.isClean(later))
+                #expect(open["thinking"] as? String == "is it [REDACTED:PLAIN]?")
+                check(try #require(Self.calls(open).last))
+            }
+        }
+    }
+
+    /// What was masked and kept in memory is not written, nor shown, once a
+    /// secret can't be read.
+    @Test func aSecretThatCannotBeReadAtTheEndKeepsTheDetailsOffTheDisk() async throws {
         try await ChatHistoryTestStorage.run {
             let (_, key) = try Self.chat()
-            let known = LockedBox(["DB": Self.value])
+            let known = LockedBox(ToolSecrets(values: ["DB": Self.value]))
             let traces = Traces()
             traces.begin(key, folder: nil, secrets: { known.value })
-            for id in ["a", "b", "c"] {
-                traces.started(id, name: "Bash", in: key)
-                traces.result(.init(callId: id, isError: false, output: "it is \(Self.value)"), in: key)
-                await traces.save(key.chat)
-                known.value = [:]
-            }
-            #expect(traces.current(key)?.call("c")?.details.output == "it is [REDACTED:DB]")
-            #expect(Self.isClean(Self.disk()))
+            traces.started("a", name: "Bash", in: key)
+            traces.result(.init(callId: "a", isError: false, output: "ordinary"), in: key)
+            await traces.drainForTesting()
+            known.value = ToolSecrets(isComplete: false)
+            let live = await traces.calls(in: key.chat, turns: [key.turn], detailed: 0 ..< 9, mask: nil)
+            #expect(live[key.turn]?.first?.details == .hidden)
             traces.end(key.chat)
+            let saved = await traces.calls(in: key.chat, turns: [key.turn], detailed: 0 ..< 9)
+            #expect(saved[key.turn]?.first?.details == .hidden && saved[key.turn]?.first?.status == .ok)
         }
     }
 
@@ -377,8 +451,8 @@ struct ParityToolDetailsTests {
                 traces.arguments(Self.arguments(["command": "echo \(index)"]), of: id, name: "Bash", in: key)
                 traces.result(.init(callId: id, isError: index % 2 == 1, output: "\(index)"), in: key)
             }
-            await traces.save(key.chat)
             traces.end(key.chat)
+            await traces.drainForTesting()
 
             let (turn, _) = try await Self.get(chat.id)
             #expect(turn["tool_calls_total"] as? Int == count + 1 && turn["truncated"] as? Bool == true)
@@ -402,6 +476,20 @@ struct ParityToolDetailsTests {
         }
     }
 
+    @Test func namesAndIdsAreCut() async throws {
+        try await ChatHistoryTestStorage.run {
+            let (_, key) = try Self.chat()
+            let long = String(repeating: "n", count: 1_000_000)
+            Traces.shared.begin(key, folder: nil, secrets: Self.secrets)
+            Traces.shared.started(long, name: long, in: key)
+            Traces.shared.finished(long, name: long, isError: false, in: key)
+            Traces.shared.end(key.chat)
+            let calls = await Traces.shared.calls(in: key.chat, turns: [key.turn])[key.turn]
+            #expect(calls?.count == 1 && calls?.first?.status == .ok)
+            #expect(calls?.first?.name.utf8.count == Traces.maxNameBytes && Self.folderText().utf8.count < 2_000)
+        }
+    }
+
     @Test func aTurnKeepsAtMostTwoMegabytes() async throws {
         try await ChatHistoryTestStorage.run {
             let (_, key) = try Self.chat()
@@ -417,9 +505,6 @@ struct ParityToolDetailsTests {
             #expect(calls.reduce(0) { $0 + $1.details.size } == Traces.maxTurnBytes)
             #expect(calls.count == 60 && calls.allSatisfy { $0.status == .ok })
             #expect(calls.last?.details == .init(truncated: true))
-            // Or its next save lands in another test's folder.
-            traces.end(key.chat)
-            await traces.drainForTesting()
         }
     }
 
@@ -431,8 +516,8 @@ struct ParityToolDetailsTests {
                 traces.begin(key, folder: nil, secrets: Self.secrets)
                 traces.started("a", name: "Bash", in: key)
                 traces.result(.init(callId: "a", isError: false, output: String(repeating: "x", count: 2_000)), in: key)
-                await traces.save(key.chat)
                 traces.end(key.chat)
+                await traces.drainForTesting()
             }
             var kept: [Bool] = []
             for key in keys { kept.append(await traces.hasAny(in: key.chat)) }
@@ -442,43 +527,103 @@ struct ParityToolDetailsTests {
 
     // MARK: - Lifetime
 
-    /// The app goes in the middle of a turn: what a new one finds.
-    @Test func anExitInTheMiddleOfATurnKeepsTheCallsSoFar() async throws {
+    /// The app goes in the middle of a turn. No saved transcript has the turn
+    /// then, so nothing of it may be on the disk, and the chat goes on.
+    @Test func anExitInTheMiddleOfATurnLeavesNothing() async throws {
         try await ChatHistoryTestStorage.run {
-            let (chat, key) = try Self.chat()
-            let before = Traces(saveInterval: .milliseconds(50))
+            try ConversationStores.current.open()
+            var chat = ChatSessionData(title: "Trip", turns: [ChatTurnData(role: .user, content: "go")])
+            ChatSessionsManager.shared.save(chat)
+            let key = Traces.Key(chat: chat.id, turn: UUID())
+            let before = Traces()
             before.begin(key, folder: nil, secrets: Self.secrets)
             before.started("a", name: "Bash", in: key)
-            before.arguments(Self.arguments(["command": "ls"]), of: "a", name: "Bash", in: key)
             before.result(.init(callId: "a", isError: false, output: "a.txt"), in: key)
-            before.started("b", name: "Bash", in: key)
-            before.arguments(Self.arguments(["command": "sleep 99"]), of: "b", name: "Bash", in: key)
-            // Nobody ends or saves it: it saves itself while it runs.
-            func found() async -> [ChatToolCallRecord] {
-                await Traces().calls(in: key.chat, turns: [key.turn], detailed: 0 ..< 9)[key.turn] ?? []
-            }
-            try await waitUntil { await found().last?.details.arguments != nil }
-            let calls = await found()
-            #expect(calls.map(\.status) == [.ok, .pending] && calls[0].details.output == "a.txt")
-            #expect(calls[1].details.arguments == #"{"command":"sleep 99"}"# && calls[1].durationMs == nil)
+            await before.drainForTesting()
+            #expect(before.current(key)?.calls.count == 1 && Self.filesOnDisk().isEmpty)
 
-            // The next save of the chat, which has the turn, keeps them.
-            let after = Traces()
-            after.transcriptChanged(chat.id, turns: chat.turns)
-            #expect(await after.hasAny(in: chat.id))
+            // A new launch: no such turn, and the next reply is kept.
+            #expect(await Self.page(key).code == "turn_not_found")
+            let reply = ChatTurnData(role: .assistant, content: "done")
+            chat.turns.append(reply)
+            let (after, next) = (Traces(), Traces.Key(chat: chat.id, turn: reply.id))
+            after.begin(next, folder: nil, secrets: Self.secrets)
+            after.started("b", name: "Bash", in: next)
+            ChatSessionsManager.shared.save(chat)
+            after.end(chat.id)
+            await after.drainForTesting()
+            // Stopped in the middle of the call.
+            #expect(Self.calls(await Self.page(next).object).map { $0["status"] as? String } == ["pending"])
         }
     }
 
-    @Test func savesAtMostOncePerInterval() async throws {
+    /// Masking that takes long, or a Keychain that doesn't answer, holds up
+    /// neither the end of a reply nor who reads the chat.
+    @Test func nobodyWaitsLongForSlowDetails() async throws {
         try await ChatHistoryTestStorage.run {
             let (_, key) = try Self.chat()
-            let traces = Traces(saveInterval: .seconds(600))
-            traces.begin(key, folder: nil, secrets: Self.secrets)
-            for index in 0 ..< 20 { traces.started("c\(index)", name: "Bash", in: key) }
+            let gate = DispatchSemaphore(value: 0)
+            let traces = Traces()
+            traces.begin(key, folder: nil) {
+                gate.wait()
+                gate.signal()
+                return ToolSecrets(values: ["DB": Self.value])
+            }
+            traces.started("a", name: "Bash", in: key)
+            traces.result(.init(callId: "a", isError: false, output: Self.value), in: key)
+            let time = await ContinuousClock().measure {
+                await traces.settle(within: .milliseconds(200))
+                let calls = await traces.calls(in: key.chat, turns: [key.turn], detailed: 0 ..< 9)
+                #expect(calls[key.turn]?.first?.status == .pending)
+            }
+            #expect(time < .seconds(20) && Self.filesOnDisk().isEmpty)
+            traces.end(key.chat)
+            gate.signal()
+            // Kept afterwards.
             await traces.drainForTesting()
-            #expect(await Traces().calls(in: key.chat, turns: [key.turn])[key.turn]?.count == 1)
-            await traces.save(key.chat)
-            #expect(await Traces().calls(in: key.chat, turns: [key.turn])[key.turn]?.count == 20)
+            let calls = await Traces().calls(in: key.chat, turns: [key.turn], detailed: 0 ..< 9)
+            #expect(calls[key.turn]?.first?.details.output == "[REDACTED:DB]")
+        }
+    }
+
+    /// The storage key is being replaced when a reply ends.
+    @Test func aChangeOfTheStorageKeyIsWaitedForWithoutHoldingAnyone() async throws {
+        try await ChatHistoryTestStorage.run {
+            let (_, key) = try Self.chat()
+            let traces = Traces(retryInterval: 0.05)
+            traces.begin(key, folder: nil, secrets: Self.secrets)
+            traces.started("a", name: "Bash", in: key)
+            StorageMutationGate.shared.beginMutating()
+            traces.end(key.chat)
+            await traces.drainForTesting()
+            let isWaiting = traces.current(key) != nil && Self.filesOnDisk().isEmpty
+            StorageMutationGate.shared.endMutating()
+            #expect(isWaiting)
+            try await waitUntil { traces.current(key) == nil }
+            #expect(Self.filesOnDisk().count == 1)
+        }
+    }
+
+    @Test func whatAQuitLeftOfDeletedChatsGoes() async throws {
+        try await ChatHistoryTestStorage.run {
+            let traces = Traces()
+            let (_, kept) = try Self.chat()
+            let gone = Traces.Key(chat: UUID(), turn: UUID())
+            for key in [kept, gone] {
+                traces.begin(key, folder: nil, secrets: Self.secrets)
+                traces.started("a", name: "Bash", in: key)
+                traces.end(key.chat)
+            }
+            await traces.drainForTesting()
+            let next = Traces()
+            let chats = try #require(SyncConversationStore.shared.existingSessionIds())
+            #expect(chats.contains(kept.chat))
+            // Written after the chats were listed: not judged by that list.
+            next.removeLeftovers(besides: chats, before: .distantPast)
+            #expect(await next.hasAny(in: gone.chat))
+            next.removeLeftovers(besides: chats, before: Date().addingTimeInterval(60))
+            let (hasKept, hasGone) = (await next.hasAny(in: kept.chat), await next.hasAny(in: gone.chat))
+            #expect(hasKept && !hasGone && Self.filesOnDisk().count == 1)
         }
     }
 
@@ -493,7 +638,6 @@ struct ParityToolDetailsTests {
                 let key = Traces.Key(chat: chat.id, turn: turn.id)
                 traces.begin(key, folder: nil, secrets: Self.secrets)
                 traces.started("a", name: "Bash", in: key)
-                await traces.save(chat.id)
                 traces.end(chat.id)
             }
             func kept() async -> Set<UUID> {
@@ -518,7 +662,8 @@ struct ParityToolDetailsTests {
 
             // What a stopped reply still says after that makes nothing new.
             traces.started("late", name: "Bash", in: .init(chat: chat.id, turn: first.id))
-            await traces.save(chat.id)
+            traces.end(chat.id)
+            await traces.drainForTesting()
             #expect(Self.filesOnDisk().isEmpty)
         }
     }
@@ -562,6 +707,17 @@ struct ParityToolDetailsTests {
             let (turn, text) = try await Self.get(chat.id)
             #expect(Self.isClean(text) && Self.calls(turn).first?["duration_ms"] as? Int == 1250)
             #expect(Self.isClean(String(decoding: await Self.page(key).body, as: UTF8.self)))
+        }
+    }
+
+    /// `GET /chats/{id}` shows them, so the rest of their calls can be read.
+    @Test func aWorkspaceChatsCallsCanBePagedToo() async throws {
+        try await ChatHistoryTestStorage.run {
+            var (chat, key) = try Self.chat()
+            chat.workspace = WorkspaceSessionContext(workspaceId: "ws", agentAddress: "0xhost", callerWallet: "0xa")
+            ChatSessionsManager.shared.save(chat)
+            #expect(await ChatMessagesAPI.chat(chat.id) == nil)
+            #expect(await Self.page(key).status == 200)
         }
     }
 
@@ -659,6 +815,7 @@ struct ParityToolDetailsTests {
                 #expect(calls.map { $0["status"] as? String } == ["error", "ok", "pending"])
                 #expect(saved["tool_calls_total"] as? Int == 3)
                 #expect(Self.isClean(text) && Self.isClean(receiver.raw.joined()))
+                await ChatToolTraces.shared.drainForTesting()
                 let files = try Self.filesOnDisk().map { String(decoding: try Data(contentsOf: $0), as: UTF8.self) }
                 #expect(files.count == 1 && files.allSatisfy(Self.isClean), "\(Self.filesOnDisk())")
                 #expect(ChatToolTraces.shared.current(.init(chat: chat.id, turn: turn.id)) == nil)
@@ -675,6 +832,43 @@ struct ParityToolDetailsTests {
     }
 
     // MARK: - Events
+
+    /// While a secret can't be read, and again with the text once it can.
+    @Test func eventsLeaveTheDetailsOutWhileASecretCannotBeRead() async throws {
+        let hub = ChatEventHub()
+        let (chat, receiver) = (UUID(), EventRecorder())
+        let token = try #require(hub.reserve(chat))
+        let tool = ChatEventFrame.Tool(
+            turnId: UUID(),
+            id: "a",
+            name: "Edit",
+            status: .ok,
+            arguments: "x \(Self.value)",
+            output: "y \(Self.value)",
+            durationMs: 5,
+            changes: [.init(path: "a", isNew: false, diff: Self.value)]
+        )
+        let frame = ChatEventFrame(reply: .init(id: UUID(), turnId: UUID()), tools: [tool])
+        hub.join(
+            chat,
+            token: token,
+            receiver: receiver,
+            lastEventId: nil,
+            frame: frame,
+            messages: "[]",
+            secrets: [:],
+            hidesDetails: true
+        )
+        await hub.drain()
+        let hidden = try #require((receiver.events.first?.data["tools"] as? [[String: Any]])?.first)
+        #expect(hidden["arguments"] is NSNull && hidden["output"] is NSNull && hidden["changes"] == nil)
+        #expect(hidden["truncated"] as? Bool == true && hidden["duration_ms"] as? Int == 5)
+        hub.setSecrets(["DB": Self.value], for: chat)
+        hub.update(chat, to: frame)
+        await hub.drain()
+        let shown = try #require(receiver.events.last { $0.name == "tool" }?.data)
+        #expect(shown["output"] as? String == "y [REDACTED:DB]" && Self.isClean(receiver.raw.joined()))
+    }
 
     @Test func eventsAndStateStaySmall() async throws {
         let hub = ChatEventHub()

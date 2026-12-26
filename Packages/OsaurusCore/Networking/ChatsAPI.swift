@@ -212,8 +212,9 @@ enum ChatsAPI {
 
     /// `{"chat": row, "turns": [...], "next_before": id or null}`. Turns are
     /// newest first, listed turns only (`isListed`), at most `page.limit` and
-    /// about `byteBudget` bytes of them. `secrets` are masked in full-detail
-    /// texts. Fails with `404` when `before` is not one of the listed turns.
+    /// about `byteBudget` bytes of them. `mask` is for full-detail texts, which
+    /// are left out without one. Fails with `404` when `before` is not one of
+    /// the listed turns.
     static func detailObject(
         session: ChatSessionData,
         page: Page,
@@ -221,11 +222,10 @@ enum ChatsAPI {
         replies: ChatReplies.Listing? = nil,
         extras: ChatRowExtras = .init(),
         traced: [UUID: [ChatToolCallRecord]] = [:],
-        secrets: [String: String] = [:],
+        mask: ToolDetailMask? = .formatsOnly,
         byteBudget: Int = maxResponseBytes
     ) -> Result<[String: Any], Reply> {
         let results = toolResults(in: session.turns)
-        let mask = ToolDetailMask(secrets: secrets)
         let newestFirst = Array(session.turns.filter(isListed).reversed())
         guard let start = start(of: page, in: newestFirst) else {
             return .failure(.notFound("before is not a turn of this chat."))
@@ -258,6 +258,9 @@ enum ChatsAPI {
         ])
     }
 
+    /// Built off the main thread, then handed over whole.
+    private struct Detail: @unchecked Sendable { let result: Result<[String: Any], Reply> }
+
     private static func start(of page: Page, in newestFirst: [ChatTurnData]) -> Int? {
         guard let before = page.before else { return 0 }
         return newestFirst.firstIndex { $0.id == before }.map { $0 + 1 }
@@ -274,7 +277,7 @@ enum ChatsAPI {
     private static func tracedCalls(
         in session: ChatSessionData,
         page: Page,
-        secrets: [String: String]
+        mask: ToolDetailMask?
     ) async -> [UUID: [ChatToolCallRecord]] {
         let newestFirst = Array(session.turns.filter(isListed).reversed())
         guard let start = start(of: page, in: newestFirst) else { return [:] }
@@ -282,7 +285,7 @@ enum ChatsAPI {
             in: session.id,
             turns: newestFirst[start...].prefix(page.limit).filter { $0.role == .assistant }.map(\.id),
             detailed: 0 ..< (page.full ? maxFullToolCalls : 0),
-            secrets: secrets
+            mask: mask
         )
     }
 
@@ -296,14 +299,15 @@ enum ChatsAPI {
     /// `tool_calls_total` counts them all. A full turn carries at most
     /// `maxFullToolCalls` calls and `maxFullDocuments` documents, and its
     /// `truncated` says when either was cut. A document whose blob hash is
-    /// malformed is left out.
+    /// malformed is left out. Without a `mask` (a secret of the agent can't be
+    /// read) tool arguments and output and thinking are left out.
     static func turnObject(
         _ turn: ChatTurnData,
         chatId: UUID,
         toolResults: [String: String] = [:],
         traced: [ChatToolCallRecord] = [],
         full: Bool = false,
-        mask: ToolDetailMask = .none
+        mask: ToolDetailMask? = .formatsOnly
     ) -> [String: Any] {
         let calls = ChatToolDetailsFeature.Calls(native: turn.toolCalls ?? [], results: toolResults, traced: traced)
         let images: [[String: Any]] = SessionTurnImages.entries(for: turn).enumerated().map { index, image in
@@ -332,9 +336,10 @@ enum ChatsAPI {
             "images": images,
         ]
         guard full else { return object }
-        let thinking = cappedText(SyncHostPaths.replyText(mask.mask(turn.thinking)))
-        object["thinking"] = thinking.text.isEmpty ? NSNull() as Any : thinking.text
-        object["thinking_truncated"] = thinking.truncated
+        let thinking = mask?.cut(turn.thinking, to: maxFullTextBytes)
+        let shown = SyncHostPaths.replyText(thinking?.text ?? "")
+        object["thinking"] = shown.isEmpty ? NSNull() as Any : shown
+        object["thinking_truncated"] = thinking?.truncated ?? !turn.thinking.isEmpty
         let allDocuments = turn.attachments.filter { $0.isDocument && hasValidBlobHash($0) }
         object["truncated"] = calls.count > maxFullToolCalls || allDocuments.count > maxFullDocuments
         object["documents"] = allDocuments.prefix(maxFullDocuments).map { attachment -> [String: Any] in
@@ -456,17 +461,25 @@ enum ChatsAPI {
             guard await listedChat(id) != nil, let session = await ChatSessionStore.loadAsync(id: id) else {
                 return chatNotFound
             }
-            let secrets = page.full ? await secretValues(agentId: session.agentId ?? Agent.defaultId) : [:]
-            switch detailObject(
-                session: session,
-                page: page,
-                agents: .current(),
-                replies: ChatReplies.Listing.shown(),
-                extras: .current(),
-                traced: await tracedCalls(in: session, page: page, secrets: secrets),
-                secrets: secrets
-            )
-            {
+            let mask = page.full ? await ToolDetailMask.load(agentId: session.agentId ?? Agent.defaultId) : nil
+            let traced = await tracedCalls(in: session, page: page, mask: mask)
+            let (agents, replies) = (ChatMetadataListing.Agents.current(), ChatReplies.Listing.shown())
+            let extras = ChatRowExtras.current()
+            // Masking a long text takes time the main thread doesn't have.
+            let detail = await Task.detached(priority: .userInitiated) {
+                Detail(
+                    result: detailObject(
+                        session: session,
+                        page: page,
+                        agents: agents,
+                        replies: replies,
+                        extras: extras,
+                        traced: traced,
+                        mask: mask
+                    )
+                )
+            }.value
+            switch detail.result {
             case .success(let object):
                 let extras = await ParityFeatures.detailFields(for: session)
                 return .json(object.merging(extras) { own, _ in own })

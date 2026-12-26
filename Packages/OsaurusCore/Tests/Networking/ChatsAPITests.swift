@@ -442,7 +442,7 @@ struct ChatsAPIParsingTests {
             session: session,
             page: ChatsAPI.Page(full: true),
             agents: .init(),
-            secrets: ["API_KEY": secret]
+            mask: ToolDetailMask(secrets: ["API_KEY": secret])
         ).get()
         let body = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
         #expect(!body.contains(secret), "\(body)")

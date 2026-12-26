@@ -95,12 +95,13 @@ enum HarnessTurnDriver {
         agentId: UUID,
         environment: [String: String],
         store: CredentialStore
-    ) -> [String: String] {
+    ) -> ToolSecrets {
         let isSecret = { (name: String) in
             ["KEY", "TOKEN", "SECRET", "PASSW", "CREDENTIAL", "AUTH"].contains { name.uppercased().contains($0) }
         }
-        let own = ChatsAPI.secretValues(of: agentId, in: store)
-        return environment.filter { isSecret($0.key) }.merging(own) { _, own in own }
+        var secrets = ToolSecrets.read(agentId: agentId, store: store)
+        secrets.values = environment.filter { isSecret($0.key) }.merging(secrets.values) { _, own in own }
+        return secrets
     }
 
     /// The newest user message: its text with documents inlined, and its

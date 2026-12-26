@@ -96,6 +96,7 @@ final class ChatSessionsManager: ObservableObject {
                 .sink { [weak self] _ in
                     ChatSessionStore.flushPendingSaves()
                     self?.refreshInBackground()
+                    ChatToolTraces.shared.removeLeftovers()
                 }
                 .store(in: &cancellables)
 

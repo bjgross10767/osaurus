@@ -5664,10 +5664,7 @@ final class ChatSession: ObservableObject {
         // Before anyone hears that the run ended.
         returnUntakenHostTurn()
         // The reply's last words, before the cleanup below merges its turns.
-        if hadLiveRun, let sessionId {
-            ChatEventWatcher.shared.sample(sessionId)
-            ChatToolTraces.shared.end(sessionId)
-        }
+        if hadLiveRun, let sessionId { ChatEventWatcher.shared.sample(sessionId) }
         currentTask = nil
         if waitingForFolder { waitingForFolder = false }
         isStreaming = false
@@ -5696,6 +5693,8 @@ final class ChatSession: ObservableObject {
             speculativeDecoding: settledInference?.speculativeDecoding)
         rebuildVisibleBlocks()
         save()
+        // The messages first.
+        if hadLiveRun, let sessionId { ChatToolTraces.shared.end(sessionId) }
         if hadLiveRun || (stopRequested && currentReplyId != nil) { reportReplyEnd() }
         // Chat messages this turn received and left unanswered are
         // acknowledged to their senders; notes waiting for it are written.

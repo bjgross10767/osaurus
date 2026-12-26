@@ -70,11 +70,18 @@ public final class CredentialStore: @unchecked Sendable {
     private var bindingsPersistBlocked = false
     private var loadNotices: [CredentialLoadIssue] = []
     private var _failsSecretWritesForTesting = false
+    private var _failsSecretReadsForTesting = false
 
     /// Tests: every secret write reports a Keychain failure.
     var failsSecretWritesForTesting: Bool {
         get { lock.withLock { _failsSecretWritesForTesting } }
         set { lock.withLock { _failsSecretWritesForTesting = newValue } }
+    }
+
+    /// Tests: secrets not read before can't be, as while the Mac is locked.
+    var failsSecretReadsForTesting: Bool {
+        get { lock.withLock { _failsSecretReadsForTesting } }
+        set { lock.withLock { _failsSecretReadsForTesting = newValue } }
     }
 
     init(directory: URL? = nil, inMemorySecrets: Bool = false) {
@@ -293,6 +300,10 @@ public final class CredentialStore: @unchecked Sendable {
         withLock { index.records.first { $0.key == key && $0.scope == scope } }
     }
 
+    /// False while the index is lost and waits for the Keychain: there may be
+    /// secrets it doesn't list.
+    var isIndexKnown: Bool { withLock { !indexPersistBlocked } }
+
     /// Presence from the index alone; never touches the Keychain.
     public func hasValue(_ key: String, scope: CredentialScope) -> Bool {
         record(key, scope: scope) != nil
@@ -318,7 +329,7 @@ public final class CredentialStore: @unchecked Sendable {
             return cached
         }
         if usesMemorySecrets {
-            let value = memorySecrets[account]
+            let value = _failsSecretReadsForTesting ? nil : memorySecrets[account]
             lock.unlock()
             return value
         }
@@ -336,7 +347,10 @@ public final class CredentialStore: @unchecked Sendable {
     public func availability(_ key: String, scope: CredentialScope) -> SecretAvailability {
         guard let record = record(key, scope: scope) else { return .absent }
         if record.kind == .variable { return record.variableValue == nil ? .absent : .present }
-        if usesMemorySecrets { return value(key, scope: scope) == nil ? .absent : .present }
+        if usesMemorySecrets {
+            if value(key, scope: scope) != nil { return .present }
+            return failsSecretReadsForTesting ? .unavailable : .absent
+        }
         switch Keychain.readItem(service: Self.service, account: scope.account(for: key)) {
         case .found: return .present
         case .notFound, .disabled: return .absent

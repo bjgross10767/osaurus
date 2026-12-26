@@ -95,10 +95,13 @@ final class ChatEventHub: @unchecked Sendable {
         var finished: UUID?
         var textOrder: [UUID] = []
         var texts: [UUID: SentText] = [:]
-        var tools: [(raw: ChatEventFrame.Tool, data: String)] = []
+        /// What each showed last: nil when it must be sent again.
+        var tools: [(raw: ChatEventFrame.Tool?, data: String)] = []
+        /// A secret can't be read: tools go out without their texts.
+        var hidesDetails = false
         /// Where in `tools` a turn's call is.
         var toolIndexes: [UUID: [String: Int]] = [:]
-        var mask = ToolDetailMask.none
+        var mask = ToolDetailMask.formatsOnly
         /// The `messages` array, as JSON.
         var messages = "[]"
         /// The features' fields of `state` (`members`), or empty.
@@ -166,13 +169,14 @@ final class ChatEventHub: @unchecked Sendable {
         frame: ChatEventFrame,
         messages: String,
         fields: String = "",
-        secrets: [String: String]
+        secrets: [String: String],
+        hidesDetails: Bool = false
     ) {
         queue.async { [self] in
             guard streams.withLock({ $0[chat]?.open.contains(token) == true }) else { return }
             let log = logs[chat] ?? Log()
             logs[chat] = log
-            log.secrets = secrets
+            setSecrets(secrets, hidesDetails: hidesDetails, log: log)
             log.messages = messages
             log.fields = fields
             apply(frame, to: log)
@@ -213,8 +217,17 @@ final class ChatEventHub: @unchecked Sendable {
         }
     }
 
-    func setSecrets(_ secrets: [String: String], for chat: UUID) {
-        queue.async { [self] in logs[chat]?.secrets = secrets }
+    func setSecrets(_ secrets: [String: String], hidesDetails: Bool = false, for chat: UUID) {
+        queue.async { [self] in
+            if let log = logs[chat] { setSecrets(secrets, hidesDetails: hidesDetails, log: log) }
+        }
+    }
+
+    private func setSecrets(_ secrets: [String: String], hidesDetails: Bool, log: Log) {
+        log.secrets = secrets
+        guard log.hidesDetails != hidesDetails else { return }
+        log.hidesDetails = hidesDetails
+        for index in log.tools.indices { log.tools[index].raw = nil }
     }
 
     /// The reply is over and its transcript saved.
@@ -350,8 +363,11 @@ final class ChatEventHub: @unchecked Sendable {
             let masked = log.mask.cut(text, to: Self.maxToolBytes)
             return (clean(masked.text), masked.truncated)
         }
-        let arguments = cleaned(tool.arguments, SyncHostPaths.relativeToDataFolder)
-        let output = tool.output.map { cleaned($0, SyncHostPaths.toolResult) }
+        let isHidden =
+            log.hidesDetails && !(tool.arguments.isEmpty && tool.output == nil && tool.changes == nil)
+        let arguments =
+            isHidden ? (text: "", truncated: true) : cleaned(tool.arguments, SyncHostPaths.relativeToDataFolder)
+        let output = isHidden ? nil : tool.output.map { cleaned($0, SyncHostPaths.toolResult) }
         var object: [String: Any] = [
             "reply_id": ChatMessagesAPI.orNull(log.reply?.id?.uuidString),
             "turn_id": tool.turnId.uuidString,
@@ -368,7 +384,7 @@ final class ChatEventHub: @unchecked Sendable {
             "truncated": tool.isCut || arguments.truncated || output?.truncated == true,
             "duration_ms": ChatMessagesAPI.orNull(tool.durationMs),
         ]
-        if let changes = tool.changes {
+        if let changes = tool.changes, !isHidden {
             object["changes"] = changes.map { change in
                 var change = change
                 change.path = log.mask.mask(change.path)
@@ -389,11 +405,11 @@ final class ChatEventHub: @unchecked Sendable {
     }
 
     /// The tool's data in `state` when newer ones have the details.
-    private static func brief(_ tool: ChatEventFrame.Tool, data: String) -> String {
+    private static func brief(_ tool: ChatEventFrame.Tool?, data: String) -> String {
         guard var object = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any] else {
             return data
         }
-        guard !tool.arguments.isEmpty || tool.output != nil || tool.changes != nil else { return data }
+        if let tool, tool.arguments.isEmpty, tool.output == nil, tool.changes == nil { return data }
         (object["arguments"], object["output"], object["truncated"]) = (NSNull(), NSNull(), true)
         object["changes"] = nil
         return json(object)

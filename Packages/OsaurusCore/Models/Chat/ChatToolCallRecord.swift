@@ -39,11 +39,14 @@ struct ChatToolCallRecord: Codable, Equatable, Sendable {
                 + (changes ?? []).reduce(0) { $0 + $1.path.utf8.count + ($1.diff?.utf8.count ?? 0) }
         }
 
+        /// What is left while the agent's secrets can't be read.
+        static let hidden = Details(truncated: true)
+
         /// Masked with the secrets there are now; key formats were masked
         /// when the call was kept.
         func masked(by mask: ToolDetailMask) -> Details {
             var copy = self
-            copy.arguments = arguments.map(mask.maskValues)
+            copy.arguments = arguments.map { truncated ? Self.masked($0, by: mask) : mask.maskValues($0) }
             copy.output = output.map(mask.maskValues)
             copy.changes = changes?.map { change in
                 var change = change
@@ -53,6 +56,23 @@ struct ChatToolCallRecord: Codable, Equatable, Sendable {
             }
             return copy
         }
+
+        /// Each text of cut arguments by itself: one that ends in half a
+        /// secret isn't at the end of the whole.
+        private static func masked(_ arguments: String, by mask: ToolDetailMask) -> String {
+            func clean(_ value: Any) -> Any {
+                switch value {
+                case let text as String: return mask.maskValues(text)
+                case let list as [Any]: return list.map(clean)
+                case let object as [String: Any]: return object.mapValues(clean)
+                default: return value
+                }
+            }
+            guard let object = try? JSONSerialization.jsonObject(with: Data(arguments.utf8)),
+                let data = try? JSONSerialization.data(withJSONObject: clean(object), options: .osaurusCanonical)
+            else { return mask.maskValues(arguments) }
+            return mask.maskValues(String(decoding: data, as: UTF8.self))
+        }
     }
 
     var id: String
@@ -60,6 +80,12 @@ struct ChatToolCallRecord: Codable, Equatable, Sendable {
     var status = Status.pending
     var durationMs: Int?
     var details = Details()
+
+    var withoutDetails: ChatToolCallRecord {
+        var copy = self
+        copy.details = .hidden
+        return copy
+    }
 
     /// Without `details`, which are stored apart.
     private enum CodingKeys: String, CodingKey { case id, name, status, durationMs }

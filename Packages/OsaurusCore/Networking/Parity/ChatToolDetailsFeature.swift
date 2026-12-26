@@ -15,7 +15,7 @@ enum ChatToolDetailsFeature {
     static let feature = ParityFeature(
         flag: "chat_tool_details",
         routes: [
-            .chat(.GET, "turns/{turn}/tool_calls") { chat, request in await page(of: chat.id, request) }
+            ParityRoute(.GET, "/chats/{chat}/turns/{turn}/tool_calls") { request in await page(request) }
         ]
     )
 
@@ -32,7 +32,8 @@ enum ChatToolDetailsFeature {
         var count: Int { native.count + traced.count }
     }
 
-    private static func page(of chat: UUID, _ request: ParityRequest) async -> ChatsAPI.Reply {
+    /// For every chat `GET /chats/{id}` shows, a workspace's too.
+    private static func page(_ request: ParityRequest) async -> ChatsAPI.Reply {
         func number(_ name: String, _ allowed: ClosedRange<Int>, else fallback: Int) -> Int? {
             guard let text = request.query[name] else { return fallback }
             guard !text.isEmpty, text.utf8.allSatisfy({ (UInt8(ascii: "0") ... UInt8(ascii: "9")).contains($0) }),
@@ -40,7 +41,10 @@ enum ChatToolDetailsFeature {
             else { return nil }
             return number
         }
-        guard let turnId = request.ids.first.flatMap(UUID.init(uuidString:)) else {
+        guard let chat = request.ids.first.flatMap(UUID.init(uuidString:)) else {
+            return ChatMessagesAPI.Refusal.invalid("The chat id must be a UUID.").reply
+        }
+        guard let turnId = request.ids.last.flatMap(UUID.init(uuidString:)) else {
             return ChatMessagesAPI.Refusal.invalid("The turn id must be a UUID.").reply
         }
         guard let offset = number("offset", 0 ... maxOffset, else: 0) else {
@@ -49,7 +53,7 @@ enum ChatToolDetailsFeature {
         guard let limit = number("limit", 1 ... maxPage, else: maxPage) else {
             return ChatMessagesAPI.Refusal.invalid("limit must be a whole number from 1 to \(maxPage).").reply
         }
-        guard let session = await ChatSessionStore.loadAsync(id: chat) else {
+        guard await ChatsAPI.listedChat(chat) != nil, let session = await ChatSessionStore.loadAsync(id: chat) else {
             return ChatMessagesAPI.Refusal.chatNotFound.reply
         }
         guard let turn = session.turns.first(where: { $0.id == turnId && ChatsAPI.isListed($0) }) else {
@@ -59,14 +63,14 @@ enum ChatToolDetailsFeature {
                 message: "No turn with that id in this chat."
             ).reply
         }
-        let secrets = await ChatsAPI.secretValues(agentId: session.agentId ?? Agent.defaultId)
+        let mask = await ToolDetailMask.load(agentId: session.agentId ?? Agent.defaultId)
         let range = offset ..< offset + limit
         let native = turn.toolCalls ?? []
         let traced = await ChatToolTraces.shared.calls(
             in: chat,
             turns: [turnId],
             detailed: tracedRange(range, after: native.count),
-            secrets: secrets
+            mask: mask
         )
         let calls = Calls(
             native: native,
@@ -74,7 +78,7 @@ enum ChatToolDetailsFeature {
             traced: traced[turnId] ?? []
         )
         return .json([
-            "tool_calls": objects(calls, in: range, of: turn, full: true, mask: ToolDetailMask(secrets: secrets)),
+            "tool_calls": objects(calls, in: range, of: turn, full: true, mask: mask),
             "tool_calls_total": calls.count,
         ])
     }
@@ -87,12 +91,13 @@ enum ChatToolDetailsFeature {
     // MARK: - Shapes
 
     /// The calls at `range` of all the turn has. `traced` are masked already.
+    /// Without a `mask` native ones have no arguments and no output.
     static func objects(
         _ calls: Calls,
         in range: Range<Int>,
         of turn: ChatTurnData,
         full: Bool,
-        mask: ToolDetailMask
+        mask: ToolDetailMask?
     ) -> [[String: Any]] {
         range.clamped(to: 0 ..< calls.count).map { index in
             index < calls.native.count
@@ -106,17 +111,17 @@ enum ChatToolDetailsFeature {
         in turn: ChatTurnData,
         results: [String: String],
         full: Bool,
-        mask: ToolDetailMask
+        mask: ToolDetailMask?
     ) -> [String: Any] {
         let result = turn.toolResults[call.id] ?? results[call.id]
         let status = result.map { ToolEnvelope.isError($0) ? "error" : "ok" } ?? "pending"
         var object: [String: Any] = ["id": call.id, "name": call.function.name, "status": status]
         guard full else { return object }
-        let arguments = ChatsAPI.cappedText(SyncHostPaths.relativeToDataFolder(mask.mask(call.function.arguments)))
-        let output = result.map { ChatsAPI.cappedText(SyncHostPaths.toolResult(mask.mask($0))) }
-        object["arguments"] = arguments.text
-        object["output"] = ChatMessagesAPI.orNull(output?.text)
-        object["truncated"] = arguments.truncated || output?.truncated == true
+        let arguments = mask?.cut(call.function.arguments, to: ChatsAPI.maxFullTextBytes)
+        let output = result.flatMap { mask?.cut($0, to: ChatsAPI.maxFullTextBytes) }
+        object["arguments"] = ChatMessagesAPI.orNull(arguments.map { SyncHostPaths.relativeToDataFolder($0.text) })
+        object["output"] = ChatMessagesAPI.orNull(output.map { SyncHostPaths.toolResult($0.text) })
+        object["truncated"] = mask == nil || arguments?.truncated == true || output?.truncated == true
         let duration = turn.toolCallDurations[call.id].flatMap { $0.isFinite ? Int(($0 * 1000).rounded()) : nil }
         object["duration_ms"] = ChatMessagesAPI.orNull(duration)
         return object
