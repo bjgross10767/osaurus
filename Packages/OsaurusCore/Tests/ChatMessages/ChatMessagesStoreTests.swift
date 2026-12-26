@@ -392,6 +392,7 @@ struct ChatMessagesStoreTests {
             #expect(chat.sent == ["typed on the Mac", "secret plan"])
             // Only a copy: the messages themselves were never set aside.
             #expect(setAside().count == 1)
+            await chat.relaunch()
             #expect(await chat.list().object["set_aside_at"] is NSNull)
         }
     }
