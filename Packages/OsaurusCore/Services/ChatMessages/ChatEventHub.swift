@@ -89,6 +89,8 @@ final class ChatEventHub: @unchecked Sendable {
         var tools: [(raw: ChatEventFrame.Tool, data: String)] = []
         /// The `messages` array, as JSON.
         var messages = "[]"
+        /// The features' fields of `state` (`members`), or empty.
+        var fields = ""
     }
 
     private struct Streams {
@@ -151,6 +153,7 @@ final class ChatEventHub: @unchecked Sendable {
         lastEventId: String?,
         frame: ChatEventFrame,
         messages: String,
+        fields: String = "",
         secrets: [String: String]
     ) {
         queue.async { [self] in
@@ -159,6 +162,7 @@ final class ChatEventHub: @unchecked Sendable {
             logs[chat] = log
             log.secrets = secrets
             log.messages = messages
+            log.fields = fields
             apply(frame, to: log)
             defer { log.receivers[token] = receiver }
             guard let lastEventId, !lastEventId.isEmpty else {
@@ -216,6 +220,16 @@ final class ChatEventHub: @unchecked Sendable {
             guard let log = logs[chat] else { return }
             log.messages = all
             for record in changed { send("message", json: record, log: log) }
+        }
+    }
+
+    /// What the features show changed. `events` are names and data as JSON,
+    /// `fields` as in `join`.
+    func fieldsChanged(_ events: [(name: String, json: String)], fields: String, in chat: UUID) {
+        queue.async { [self] in
+            guard let log = logs[chat] else { return }
+            log.fields = fields
+            for event in events { send(event.name, json: event.json, log: log) }
         }
     }
 
@@ -373,7 +387,8 @@ final class ChatEventHub: @unchecked Sendable {
             ? log.textOrder.map { ["turn_id": $0.uuidString, "text": log.texts[$0]?.text ?? ""] }
             : [[String: String]]()
         let tools = live ? log.tools.map(\.data).joined(separator: ",") : ""
-        let json = "\(Self.json(data).dropLast()),\"tools\":[\(tools)],\"messages\":\(log.messages)}"
+        let fields = log.fields.isEmpty ? "" : "," + log.fields
+        let json = "\(Self.json(data).dropLast()),\"tools\":[\(tools)],\"messages\":\(log.messages)\(fields)}"
         return own("state", json: json, log: log)
     }
 
@@ -418,6 +433,9 @@ final class ChatEventHub: @unchecked Sendable {
         (try? JSONSerialization.data(withJSONObject: object, options: .osaurusCanonical))
             .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
+
+    /// `json` without its braces, to go into another object.
+    static func members(_ object: [String: Any]) -> String { String(json(object).dropFirst().dropLast()) }
 }
 
 extension String {

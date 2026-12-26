@@ -13,7 +13,6 @@
 //  `GET /chats/{id}/events` is in `ChatEventHub`.
 //
 
-import CryptoKit
 import Foundation
 import NIOHTTP1
 
@@ -212,22 +211,15 @@ enum ChatMessagesAPI {
 
     /// What makes two requests the same message: everything but `interrupt`.
     static func digest(of body: Body) -> String {
-        var hash = SHA256()
-        func add(_ data: Data?) {
-            withUnsafeBytes(of: Int64(data?.count ?? -1).littleEndian) { hash.update(bufferPointer: $0) }
-            if let data { hash.update(data: data) }
-        }
-        for text in [body.text, body.model, body.reasoning] { add(text.map { Data($0.utf8) }) }
+        var parts = [body.text, body.model, body.reasoning].map { $0.map { Data($0.utf8) } }
         for item in body.items {
             switch item {
-            case .image(let data, _): add(data)
+            case .image(let data, _): parts.append(data)
             case .document(let filename, let fileExtension, let data):
-                add(Data(filename.utf8))
-                add(Data(fileExtension.utf8))
-                add(data)
+                parts += [Data(filename.utf8), Data(fileExtension.utf8), data]
             }
         }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return RequestDigest.of(parts)
     }
 
     // MARK: - Checks

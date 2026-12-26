@@ -759,8 +759,16 @@ struct SecureChannelE2ETests {
             let detail = try await call("GET", "/chats/\(chat.id.uuidString)?detail=full")
             #expect(detail.0 == 200, "\(detail.1)")
             #expect(detail.1.contains(#""turns""#))
+            for (method, path) in ParityCalls.all {
+                let result = try await call(method, path)
+                #expect(![401, 403, 405, 426].contains(result.0), "\(method) \(path): \(result)")
+            }
 
             guard trustLoopback else { return }
+            for (method, path) in ParityCalls.all {
+                let result = try await call(method, path, appTokenOnly: true)
+                #expect(result.0 == 403 && result.1.contains("owner_key_required"), "\(method) \(path): \(result)")
+            }
             let appList = try await call("GET", "/chats", appTokenOnly: true)
             #expect(appList.0 == 200, "\(appList.1)")
             let appDetail = try await call("GET", "/chats/\(chat.id.uuidString)", appTokenOnly: true)

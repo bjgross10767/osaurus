@@ -12,6 +12,7 @@
 //  - `POST /chats/{id}/truncate`: drops a turn and everything after it.
 //  - `GET /chats/{id}/context`: the Sync `context-usage/1` record.
 //  - `/chats/{id}/messages`, `/events` and `/stop`: see `ChatMessagesAPI`.
+//  - The routes of the phone's features: see `ParityFeatures`.
 //
 //  Turns carry their text, tool calls as labels (name and status) and image
 //  references. `detail=full` adds thinking, tool arguments and output and
@@ -57,6 +58,7 @@ enum ChatsAPI {
         case deleteMessage(chat: UUID, client: UUID)
         case events(UUID)
         case stop(UUID)
+        case feature(ParityRoute, ids: [String])
     }
 
     /// A finished response: status, content type and body bytes. An
@@ -96,6 +98,7 @@ enum ChatsAPI {
     /// prefix, no query). A known shape with the wrong method is `405`; an
     /// unknown shape `404`; a malformed id `400`.
     static func route(method: HTTPMethod, path: String) -> Result<Route, Reply> {
+        if let feature = ParityFeatures.route(method: method, path: path) { return feature }
         let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard parts.count >= 2, parts[0] == "chats" else { return .failure(.notFound("Unknown chats route.")) }
         let allowed: HTTPMethod
@@ -206,6 +209,7 @@ enum ChatsAPI {
         page: Page,
         agents: ChatMetadataListing.Agents,
         replies: ChatReplies.Listing = .init(),
+        extras: ChatRowExtras = .init(),
         secrets: [String: String] = [:],
         byteBudget: Int = maxResponseBytes
     ) -> Result<[String: Any], Reply> {
@@ -221,7 +225,7 @@ enum ChatsAPI {
             }
             start = index + 1
         }
-        let chat = ChatMetadataListing.row(for: session, agents: agents, replies: replies)
+        let chat = ChatMetadataListing.row(for: session, agents: agents, replies: replies, extras: extras)
         var used = serializedSize(chat)
         var turns: [[String: Any]] = []
         var end = start
@@ -409,7 +413,7 @@ enum ChatsAPI {
 
     /// Does the work for an authenticated owner's request.
     @MainActor
-    static func respond(to route: Route, query: [String: String], body: Data) async -> Reply {
+    static func respond(to route: Route, query: [String: String], body: Data, external: Bool = false) async -> Reply {
         switch route {
         case .detail(let id):
             let page: Page
@@ -426,6 +430,7 @@ enum ChatsAPI {
                 page: page,
                 agents: .current(),
                 replies: .current(),
+                extras: .current(),
                 secrets: secrets
             )
             {
@@ -489,6 +494,10 @@ enum ChatsAPI {
         case .messages(let id): return await ChatMessagesAPI.list(id)
         case .deleteMessage(let id, let client): return await ChatMessagesAPI.delete(client, in: id)
         case .stop(let id): return await ChatMessagesAPI.stop(id, body: body)
+        case .feature(let route, let ids):
+            let request = ParityRequest(ids: ids, query: query, body: body, external: external)
+            // Detached: what the phone asked for is done even when it hangs up.
+            return await Task.detached(priority: .userInitiated) { await route.handle(request) }.value
         // `HTTPHandler` numbers the one and streams the other.
         case .postMessage, .events: return .notFound("Unknown chats route.")
         }
@@ -515,8 +524,8 @@ enum ChatsAPI {
     }
 
     @MainActor
-    private static func row(for session: ChatSessionData) -> [String: Any] {
-        ChatMetadataListing.row(for: session, agents: .current(), replies: .current())
+    static func row(for session: ChatSessionData) -> [String: Any] {
+        ChatMetadataListing.row(for: session, agents: .current(), replies: .current(), extras: .current())
     }
 
     /// The chat's metadata (no turns), when it is one `GET /chats` lists:

@@ -1283,7 +1283,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     startTime: startTime,
                     userAgent: userAgent
                 )
-            } else if path.hasPrefix("/chats/") {
+            } else if path.hasPrefix("/chats/") || ParityFeatures.hasPath(path) {
                 handleChatEndpoint(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
             } else if head.method == .GET, path == "/approvals" {
                 handleListApprovalsEndpoint(
@@ -4513,7 +4513,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         // `/attention` and `/devices` are the owner's own feed and phones,
         // `/chats` the owner's chat list; their handlers check ownership too.
         let ownerOnly: Set<Substring> = ["admin", "credits", "attention", "devices", "chats"]
-        return components.first.map { !ownerOnly.contains($0) } ?? true
+        return components.first.map { !ownerOnly.contains($0) && !ParityFeatures.roots.contains(String($0)) } ?? true
     }
 
     /// Strict allowlist for workspace-minted keys. `path` is already
@@ -6767,15 +6767,16 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             if searchesMessages, let search = query.search {
                 contentMatches = await ChatSessionStore.sessionIds(withContentContaining: search)
             }
-            let (agents, replies) = await MainActor.run {
-                (ChatMetadataListing.Agents.current(), ChatReplies.Listing.current())
+            let (agents, replies, extras) = await MainActor.run {
+                (ChatMetadataListing.Agents.current(), ChatReplies.Listing.current(), ChatRowExtras.current())
             }
             let object = ChatMetadataListing.responseObject(
                 sessions: sessions,
                 query: query,
                 contentMatches: contentMatches,
                 agents: agents,
-                replies: replies
+                replies: replies,
+                extras: extras
             )
             let json = Self.jsonObjectString(object)
             let count = (object["chats"] as? [Any])?.count ?? 0
@@ -6798,8 +6799,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
 
     /// GET, PATCH, DELETE /chats/{id}, GET /chats/{id}/context, POST
     /// /chats/{id}/truncate, GET /chats/{id}/turns/{turn}/images/{n} and the
-    /// live routes `messages`, `events` and `stop` (`ChatsAPI`). Only the owner's all-agents key, on this Mac or through
-    /// the Secure Channel, never from a browser (`callerMayReadChatContent`):
+    /// live routes `messages`, `events` and `stop` (`ChatsAPI`), and the
+    /// phone features' routes, under `/chats/{id}` or not (`ParityFeatures`).
+    /// Only the owner's all-agents key, on this Mac or through the Secure
+    /// Channel, never from a browser (`callerMayReadChatContent`):
     /// the CLI and app tokens, which list chats, get 403 `owner_key_required`.
     private func handleChatEndpoint(
         head: HTTPRequestHead,
@@ -6839,13 +6842,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let loop = context.eventLoop
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: context.channel, loop: loop)
+        let external = !isLoopbackConnection(context)
         var posting: Task<ChatsAPI.Reply, Never>?
         if case .postMessage(let chat) = route {
             // Its place in line is taken here, in the order requests arrive.
             // Detached: once taken in, the message is kept even when the
             // phone hangs up, and its run inherits nothing of the request.
             let number = ChatMessageArrivals.shared.take(chat: chat)
-            let external = !isLoopbackConnection(context)
             posting = Task.detached(priority: .userInitiated) { [body] in
                 await ChatMessagesAPI.post(body, to: chat, number: number, external: external)
             }
@@ -6855,7 +6858,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             if let posting {
                 reply = await posting.value
             } else {
-                reply = await ChatsAPI.respond(to: route, query: query, body: body)
+                reply = await ChatsAPI.respond(to: route, query: query, body: body, external: external)
             }
             hop {
                 self.sendChatsReply(
@@ -6976,7 +6979,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             userAgent: userAgent,
             requestBody: nil,
             // Error bodies only: chat content and image bytes stay out of the log.
-            responseBody: isJSONError ? String(decoding: reply.body, as: UTF8.self) : nil,
+            // A feature's refusal can name an agent, folder or file, so not even those.
+            responseBody: isJSONError && !ParityFeatures.hasPath(path)
+                ? String(decoding: reply.body, as: UTF8.self) : nil,
             responseStatus: Int(reply.status.code),
             startTime: startTime
         )
@@ -7578,10 +7583,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// stay plaintext for third-party SDKs, and so does `/mcp/*`: MCP hosts
     /// (Claude Desktop and the like) can't speak the Secure Channel, and their
     /// tools are confined by the external deny list and key scope instead.
-    static let ownerChannelRoutes = [
-        "/agents", "/approvals", "/runs", "/tasks", "/memory/ingest", "/memory/context", "/credits/balance",
-        "/chats",
-    ]
+    static let ownerChannelRoutes =
+        [
+            "/agents", "/approvals", "/runs", "/tasks", "/memory/ingest", "/memory/context", "/credits/balance",
+            "/chats",
+        ] + ParityFeatures.roots.map { "/" + $0 }
 
     static func isSecureChannelPath(_ path: String) -> Bool {
         path == "/secure" || path.hasPrefix("/secure/")

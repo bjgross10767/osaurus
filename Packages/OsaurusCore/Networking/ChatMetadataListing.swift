@@ -94,7 +94,8 @@ enum ChatMetadataListing {
         query: Query,
         contentMatches: Set<UUID> = [],
         agents: Agents,
-        replies: ChatReplies.Listing = .init()
+        replies: ChatReplies.Listing = .init(),
+        extras: ChatRowExtras = .init()
     ) -> [String: Any] {
         let matching =
             sessions
@@ -111,7 +112,9 @@ enum ChatMetadataListing {
                 lhs.updatedAt != rhs.updatedAt
                     ? lhs.updatedAt > rhs.updatedAt : lhs.id.uuidString < rhs.id.uuidString
             }
-        let rows = matching.prefix(query.limit).map { row(for: $0, agents: agents, replies: replies) }
+        let rows = matching.prefix(query.limit).map {
+            row(for: $0, agents: agents, replies: replies, extras: extras)
+        }
         return ["chats": rows, "truncated": matching.count > query.limit]
     }
 
@@ -120,10 +123,12 @@ enum ChatMetadataListing {
     /// model; `coder_model` and `effort` are what a Claude Code harness agent
     /// launches with now (null for other agents, and `effort` when unset).
     /// `replying` and `reply_id` say whether a reply is being written now.
+    /// `extras` are the phone features' fields.
     static func row(
         for session: ChatSessionData,
         agents: Agents,
-        replies: ChatReplies.Listing = .init()
+        replies: ChatReplies.Listing = .init(),
+        extras: ChatRowExtras = .init()
     ) -> [String: Any] {
         let agentId = session.agentId ?? Agent.defaultId
         let model = session.selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -144,6 +149,7 @@ enum ChatMetadataListing {
             "project_id": session.projectId.map { $0.uuidString as Any } ?? NSNull(),
         ]
         return row.merging(replies.fields(for: session.id)) { row, _ in row }
+            .merging(extras.fields(for: session)) { row, _ in row }
     }
 
     static func formatDate(_ date: Date) -> String {
