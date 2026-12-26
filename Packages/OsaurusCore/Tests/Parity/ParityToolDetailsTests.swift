@@ -53,10 +53,12 @@ enum ToolFrames {
     }
 
     static func patch(_ lines: [String], at line: Int = 1) -> [[String: Any]] {
-        [[
-            "oldStart": line, "oldLines": lines.count { !$0.hasPrefix("+") },
-            "newStart": line, "newLines": lines.count { !$0.hasPrefix("-") }, "lines": lines,
-        ]]
+        [
+            [
+                "oldStart": line, "oldLines": lines.count { !$0.hasPrefix("+") },
+                "newStart": line, "newLines": lines.count { !$0.hasPrefix("-") }, "lines": lines,
+            ]
+        ]
     }
 
     static func edit(_ path: String, _ old: String, _ new: String) -> [String: Any] {
@@ -66,11 +68,12 @@ enum ToolFrames {
         ]
     }
 
-    static let end = #"{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"result":""}"#
+    static let end =
+        #"{"type":"result","subtype":"success","is_error":false,"result":"","stop_reason":"end_turn","usage":{"output_tokens":5}}"#
 }
 
 @Suite("Parity tool frames")
-struct ToolFrameTests {
+struct ParityToolFrameTests {
     private func decode(_ lines: String...) -> [HarnessEvent] {
         HarnessFixtures.decodeAll(ClaudeCodeHarnessCodec(runtimeName: "Claude"), lines).events
     }
@@ -134,7 +137,9 @@ struct ToolFrameTests {
             )
             return results(events).first?.output
         }
-        #expect(read("1\tsecret", ["type": "text", "file": ["numLines": 120, "content": "secret"]]) == "Read 120 lines")
+        #expect(
+            read("1\tsecret", ["type": "text", "file": ["numLines": 120, "content": "secret"]]) == "Read 120 lines"
+        )
         #expect(read("1\tsecret", nil) == "Read the file")
         let picture: [Any] = [["type": "image", "source": ["data": "AAAA"]]]
         #expect(read(picture, nil) == "[image]")
@@ -153,10 +158,10 @@ struct ToolFrameTests {
 
 @MainActor
 @Suite("Parity tool details", .serialized)
-struct ChatToolDetailsFeatureTests {
+struct ParityToolDetailsTests {
     private typealias Traces = ChatToolTraces
 
-    private static let value = "correct-horse-battery"
+    private nonisolated static let value = "correct-horse-battery"
     private static let secrets: @Sendable () -> [String: String] = { ["DB": value] }
 
     private static func arguments(_ object: [String: Any]) -> Data { Data(ToolFrames.json(object).utf8) }
@@ -174,7 +179,8 @@ struct ChatToolDetailsFeatureTests {
     }
 
     private static func isClean(_ text: String) -> Bool {
-        ![value, FakeKeys.github, FakeKeys.aws, "MIIEvQ", String(FakeKeys.github.prefix(12))].contains(where: text.contains)
+        let raw = [value, FakeKeys.github, FakeKeys.aws, "MIIEvQ", String(FakeKeys.github.prefix(12))]
+        return !raw.contains(where: text.contains)
     }
 
     /// A stored chat with one reply.
@@ -226,7 +232,13 @@ struct ChatToolDetailsFeatureTests {
             let edit = ["file_path": "/w/app/.env", "old_string": "a", "new_string": "DB=\(Self.value)"]
             traces.arguments(Self.arguments(edit), of: "edit", name: "Edit", in: key)
             let diff = "@@ -1,1 +1,1 @@\n-a\n+DB=\(Self.value) \(FakeKeys.github)"
-            let change = HarnessToolResult.FileChange(path: "/w/app/.env", isNew: false, added: 1, removed: 1, diff: diff)
+            let change = HarnessToolResult.FileChange(
+                path: "/w/app/.env",
+                isNew: false,
+                added: 1,
+                removed: 1,
+                diff: diff
+            )
             traces.result(.init(callId: "edit", isError: false, output: "ok", changes: [change]), in: key)
 
             // While it is written, and when it is over.
@@ -284,11 +296,16 @@ struct ChatToolDetailsFeatureTests {
             let traces = Traces.shared
             traces.begin(key, folder: nil, secrets: Self.secrets)
             // The value straddles the cap.
-            let output = String(repeating: "x", count: Traces.maxOutputBytes - 9) + Self.value
+            let output =
+                String(repeating: "x", count: Traces.maxOutputBytes - 9) + Self.value
                 + String(repeating: "\u{1F9A5}", count: 2_000_000)
             traces.started("a", name: "Write", in: key)
             traces.arguments(
-                Self.arguments(["file_path": "/a", "content": output]), of: "a", name: "Write", in: key)
+                Self.arguments(["file_path": "/a", "content": output]),
+                of: "a",
+                name: "Write",
+                in: key
+            )
             let change = HarnessToolResult.FileChange(path: "/a", isNew: true, added: 1, removed: 0, diff: output)
             traces.result(.init(callId: "a", isError: false, output: output, changes: [change]), in: key)
             traces.end(key.chat)
@@ -360,6 +377,9 @@ struct ChatToolDetailsFeatureTests {
             #expect(calls.reduce(0) { $0 + $1.details.size } == Traces.maxTurnBytes)
             #expect(calls.count == 60 && calls.allSatisfy { $0.status == .ok })
             #expect(calls.last?.details == .init(truncated: true))
+            // Or its next save lands in another test's folder.
+            traces.end(key.chat)
+            await traces.drainForTesting()
         }
     }
 
@@ -424,7 +444,9 @@ struct ChatToolDetailsFeatureTests {
 
     @Test func goesWithItsTurnOrChat() async throws {
         try await ChatHistoryTestStorage.run {
-            let (first, second) = (ChatTurnData(role: .assistant, content: "1"), ChatTurnData(role: .assistant, content: "2"))
+            let (first, second) = (
+                ChatTurnData(role: .assistant, content: "1"), ChatTurnData(role: .assistant, content: "2")
+            )
             var chat = ChatSessionData(title: "Trip", turns: [first, second])
             let traces = Traces.shared
             for turn in [first, second] {
@@ -472,7 +494,8 @@ struct ChatToolDetailsFeatureTests {
         try await ChatHistoryTestStorage.run {
             let (_, key) = try Self.chat()
             for query in [
-                ["offset": "-1"], ["offset": "100000"], ["offset": ""], ["offset": "+1"], ["offset": "x"], ["limit": "0"],
+                ["offset": "-1"], ["offset": "100000"], ["offset": ""], ["offset": "+1"], ["offset": "x"],
+                ["limit": "0"],
                 ["limit": "51"], ["limit": "1.5"],
             ] {
                 let answer = await Self.page(key, query)
@@ -548,7 +571,10 @@ struct ChatToolDetailsFeatureTests {
                 ToolFrames.result("t1", "Exit code 3\n\(FakeKeys.aws)", structured: "Error", isError: true),
                 ToolFrames.start("t2", "Edit"),
                 ToolFrames.use(
-                    "t2", "Edit", ["file_path": "/x/a", "old_string": "b", "new_string": FakeKeys.github]),
+                    "t2",
+                    "Edit",
+                    ["file_path": "/x/a", "old_string": "b", "new_string": FakeKeys.github]
+                ),
                 ToolFrames.result("t2", "updated", structured: ToolFrames.edit("/x/a", "b", FakeKeys.github)),
                 ToolFrames.result("s1", "from a subagent", parent: "t0"),
                 ToolFrames.start("t3", "Bash"),
@@ -560,7 +586,7 @@ struct ChatToolDetailsFeatureTests {
             let token = try #require(ChatEventHub.shared.reserve(chat.id))
             let stored = try #require(await ChatMessagesAPI.chat(chat.id))
             await ChatEventWatcher.shared.follow(stored, token: token, receiver: receiver, lastEventId: nil)
-            try await chat.post("go")
+            try await chat.post(UUID(), "go")
             func tools(_ id: String) -> [[String: Any]] {
                 receiver.events.filter { $0.name == "tool" }.map(\.data).filter { $0["id"] as? String == id }
             }
@@ -580,7 +606,9 @@ struct ChatToolDetailsFeatureTests {
                 #expect(turn.remoteToolActivity.map(\.function.name) == ["Bash", "Edit", "tool", "Bash"])
                 #expect(turn.remoteToolActivity.allSatisfy { $0.function.arguments.isEmpty })
                 #expect(turn.remoteToolResults["t2"] == "Completed on the remote agent.")
-                #expect(turn.remoteToolResults["t1"]?.contains("The remote agent reported this tool call failed.") == true)
+                #expect(
+                    turn.remoteToolResults["t1"]?.contains("The remote agent reported this tool call failed.") == true
+                )
 
                 try Data((ToolFrames.end + "\n").utf8).write(to: directory.appendingPathComponent("frames.end"))
                 try await chat.idle()
@@ -592,7 +620,7 @@ struct ChatToolDetailsFeatureTests {
                 #expect(saved["tool_calls_total"] as? Int == 3)
                 #expect(Self.isClean(text) && Self.isClean(receiver.raw.joined()))
                 let files = try Self.filesOnDisk().map { String(decoding: try Data(contentsOf: $0), as: UTF8.self) }
-                #expect(files.count == 1 && files.allSatisfy(Self.isClean))
+                #expect(files.count == 1 && files.allSatisfy(Self.isClean), "\(Self.filesOnDisk())")
                 #expect(ChatToolTraces.shared.current(.init(chat: chat.id, turn: turn.id)) == nil)
                 result = .success(())
             } catch { result = .failure(error) }
@@ -627,7 +655,14 @@ struct ChatToolDetailsFeatureTests {
         }
         let frame = ChatEventFrame(reply: .init(id: UUID(), turnId: UUID()), tools: tools)
         hub.join(
-            chat, token: token, receiver: receiver, lastEventId: nil, frame: frame, messages: "[]", secrets: [:])
+            chat,
+            token: token,
+            receiver: receiver,
+            lastEventId: nil,
+            frame: frame,
+            messages: "[]",
+            secrets: [:]
+        )
         await hub.drain()
         let state = try #require(receiver.events.first)
         let sent = try #require(state.data["tools"] as? [[String: Any]])

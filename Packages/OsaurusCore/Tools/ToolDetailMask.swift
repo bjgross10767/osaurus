@@ -60,14 +60,20 @@ struct ToolDetailMask: Sendable {
 
     func mask(_ text: String) -> String {
         guard !text.isEmpty else { return text }
+        var result = Self.maskPrivateKeys(maskValues(text))
+        // Masking adds none of the hints.
+        let bytes = Array(result.utf8)
+        for rule in Self.rules where rule.isPossible(in: bytes) { result = rule.apply(to: result) }
+        return result
+    }
+
+    /// Only the secrets, for a text whose formats were masked before.
+    func maskValues(_ text: String) -> String {
         var result = SecretScrubber.scrub(text, secrets: secrets)
         for (key, value) in variants where result.contains(value) {
             result = result.replacingOccurrences(of: value, with: "[REDACTED:\(key)]")
         }
-        result = maskPieces(result)
-        result = Self.maskPrivateKeys(result)
-        for rule in Self.rules { result = rule.apply(to: result) }
-        return result
+        return maskPieces(result)
     }
 
     /// A value the text ends in the middle of, or begins in the middle of.
@@ -103,9 +109,11 @@ struct ToolDetailMask: Sendable {
     private static let keyEnd = regex(#"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"#)
     /// A line that is nothing but Base64, as long as in a key file: what an
     /// edit shows of the middle of a key.
-    private static let keyLine = regex(#"(?m)^[+\- ]?(?:\d{1,6}\t)?([A-Za-z0-9+/]{60,76}={0,2})$"#)
+    private static let keyLine = regex(#"(?m)^[+\-]? {0,6}(?:\d{1,6}\t)?([A-Za-z0-9+/]{60,76}={0,2})$"#)
     /// Without one of its two ends, a key is what looks like its body.
-    private static let keyBody = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-:,. \t\r\n\\".utf16)
+    private static let keyBody = Set(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-:,. \t\r\n\\".utf16
+    )
 
     private static func maskPrivateKeys(_ text: String) -> String {
         var result = text
@@ -155,8 +163,15 @@ struct ToolDetailMask: Sendable {
         let hints: [String]
         var accepts: (@Sendable (String) -> Bool)?
 
+        func isPossible(in bytes: [UInt8]) -> Bool {
+            hints.isEmpty
+                || bytes.withUnsafeBytes { all in
+                    guard let start = all.baseAddress else { return false }
+                    return hints.contains { memmem(start, all.count, $0, $0.utf8.count) != nil }
+                }
+        }
+
         func apply(to text: String) -> String {
-            guard hints.isEmpty || hints.contains(where: text.contains) else { return text }
             let source = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: source.length))
             guard !matches.isEmpty else { return text }
@@ -254,7 +269,7 @@ struct ToolDetailMask: Sendable {
             rule(
                 "secret",
                 [],
-                #"(?i)\b(?:api[_\- ]?key|api[_\- ]?secret|secret[_\- ]?key|secret[_\- ]?access[_\- ]?key|"#
+                #"(?i)(?<![A-Za-z0-9])(?:api[_\- ]?key|api[_\- ]?secret|secret[_\- ]?key|secret[_\- ]?access[_\- ]?key|"#
                     + #"(?:access|auth|refresh|id)[_\- ]?token|client[_\- ]?secret)\s{0,8}[:=]\s{0,8}"#
                     + #"([A-Za-z0-9_\-.+/=]{16,})"#
             ),

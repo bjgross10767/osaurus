@@ -39,15 +39,16 @@ struct ChatToolCallRecord: Codable, Equatable, Sendable {
                 + (changes ?? []).reduce(0) { $0 + $1.path.utf8.count + ($1.diff?.utf8.count ?? 0) }
         }
 
-        /// Masked with the secrets there are now.
+        /// Masked with the secrets there are now; key formats were masked
+        /// when the call was kept.
         func masked(by mask: ToolDetailMask) -> Details {
             var copy = self
-            copy.arguments = arguments.map(mask.mask)
-            copy.output = output.map(mask.mask)
+            copy.arguments = arguments.map(mask.maskValues)
+            copy.output = output.map(mask.maskValues)
             copy.changes = changes?.map { change in
                 var change = change
-                change.path = mask.mask(change.path)
-                change.diff = change.diff.map(mask.mask)
+                change.path = mask.maskValues(change.path)
+                change.diff = change.diff.map(mask.maskValues)
                 return change
             }
             return copy
