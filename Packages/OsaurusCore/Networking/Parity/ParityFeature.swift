@@ -60,7 +60,20 @@ enum ParityFeatures {
     /// win over the table, so a new one is a decision, not a side effect.
     static let allowedRoots: Set<String> = ["chats", "projects", "folders"]
 
-    static var available: [ParityFeature] { all.filter(\.isAvailable) }
+    /// The one switch of all features. While it is false their routes answer
+    /// as unknown ones do and nothing else of them shows. Debug builds have
+    /// them anyway, so that their tests run.
+    static let areReleased = false
+
+    static var available: [ParityFeature] {
+        #if DEBUG
+            available(released: true)
+        #else
+            available(released: areReleased)
+        #endif
+    }
+
+    static func available(released: Bool) -> [ParityFeature] { released ? all.filter(\.isAvailable) : [] }
 
     /// The first path segments the routes use: owner only, and for a remote
     /// caller only through the Secure Channel, whatever comes after them.
