@@ -77,6 +77,14 @@ public final class CredentialStore: @unchecked Sendable {
         set { lock.withLock { _failsSecretWritesForTesting = newValue } }
     }
 
+    private var _failsSecretReadsForTesting = false
+
+    /// Tests: every secret is there but can't be read.
+    var failsSecretReadsForTesting: Bool {
+        get { lock.withLock { _failsSecretReadsForTesting } }
+        set { lock.withLock { _failsSecretReadsForTesting = newValue } }
+    }
+
     init(directory: URL? = nil, inMemorySecrets: Bool = false) {
         self.directoryOverride = directory
         self.forcesInMemorySecrets = inMemorySecrets
@@ -298,6 +306,10 @@ public final class CredentialStore: @unchecked Sendable {
         record(key, scope: scope) != nil
     }
 
+    /// False while the index is unreadable and waits to be rebuilt: there
+    /// can be secrets no record names.
+    var knowsEveryRecord: Bool { withLock { !indexPersistBlocked } }
+
     // MARK: - Reading values
 
     /// The stored value for exactly this scope (no fallback).
@@ -311,6 +323,10 @@ public final class CredentialStore: @unchecked Sendable {
         if record.kind == .variable {
             lock.unlock()
             return record.variableValue
+        }
+        if _failsSecretReadsForTesting {
+            lock.unlock()
+            return nil
         }
         let account = scope.account(for: key)
         if let cached = valueCache[account] {
@@ -336,6 +352,7 @@ public final class CredentialStore: @unchecked Sendable {
     public func availability(_ key: String, scope: CredentialScope) -> SecretAvailability {
         guard let record = record(key, scope: scope) else { return .absent }
         if record.kind == .variable { return record.variableValue == nil ? .absent : .present }
+        if failsSecretReadsForTesting { return .unavailable }
         if usesMemorySecrets { return value(key, scope: scope) == nil ? .absent : .present }
         switch Keychain.readItem(service: Self.service, account: scope.account(for: key)) {
         case .found: return .present

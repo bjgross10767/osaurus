@@ -115,7 +115,8 @@ enum ChatMetadataListing {
         query: Query,
         contentMatches: Set<UUID> = [],
         agents: Agents,
-        replies: ChatReplies.Listing? = nil
+        replies: ChatReplies.Listing? = nil,
+        extras: ChatRowExtras = .init()
     ) -> [String: Any] {
         let matching =
             sessions
@@ -132,7 +133,9 @@ enum ChatMetadataListing {
                 lhs.updatedAt != rhs.updatedAt
                     ? lhs.updatedAt > rhs.updatedAt : lhs.id.uuidString < rhs.id.uuidString
             }
-        let rows = matching.prefix(query.limit).map { row(for: $0, agents: agents, replies: replies) }
+        let rows = matching.prefix(query.limit).map {
+            row(for: $0, agents: agents, replies: replies, extras: extras)
+        }
         return ["chats": rows, "truncated": matching.count > query.limit]
     }
 
@@ -142,12 +145,14 @@ enum ChatMetadataListing {
     /// launches with now (null for other agents, and `effort` when unset).
     /// `running_subagents` is null when the app can't tell: a harness that
     /// doesn't report them, or a chat that runs on another Mac.
-    /// `replying` and `reply_id` say whether a reply is being written now;
-    /// left out without `replies` (a caller who may not read chat content).
+    /// `replying` and `reply_id` say whether a reply is being written now.
+    /// They and `extras`, the phone features' fields, are left out for a
+    /// caller who may not read chat content.
     static func row(
         for session: ChatSessionData,
         agents: Agents,
-        replies: ChatReplies.Listing? = nil
+        replies: ChatReplies.Listing? = nil,
+        extras: ChatRowExtras = .init()
     ) -> [String: Any] {
         let agentId = session.agentId ?? Agent.defaultId
         let model = session.selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -174,6 +179,7 @@ enum ChatMetadataListing {
             "running_subagents": unknown ? NSNull() as Any : subagents,
         ]
         return row.merging(replies?.fields(for: session.id) ?? [:]) { row, _ in row }
+            .merging(extras.fields(for: session)) { row, _ in row }
     }
 
     static func formatDate(_ date: Date) -> String {

@@ -1286,7 +1286,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     startTime: startTime,
                     userAgent: userAgent
                 )
-            } else if path.hasPrefix("/chats/") {
+            } else if path.hasPrefix("/chats/") || ParityFeatures.hasPath(path) {
                 handleChatEndpoint(head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
             } else if head.method == .GET, path == "/approvals" {
                 handleListApprovalsEndpoint(
@@ -4516,7 +4516,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         // `/attention` and `/devices` are the owner's own feed and phones,
         // `/chats` the owner's chat list; their handlers check ownership too.
         let ownerOnly: Set<Substring> = ["admin", "credits", "attention", "devices", "chats"]
-        return components.first.map { !ownerOnly.contains($0) } ?? true
+        return components.first.map { !ownerOnly.contains($0) && !ParityFeatures.roots.contains(String($0)) } ?? true
     }
 
     /// Strict allowlist for workspace-minted keys. `path` is already
@@ -4560,6 +4560,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             return false }
     }
 
+    /// Before the session key of a chat an agent-scoped key dispatched.
+    static let scopedSessionKeyPrefix = "credential:"
+
     static func dispatchSessionKey(_ supplied: String?, audience: String?, keyNonce: String?) -> String? {
         guard let supplied else {
                 return nil }
@@ -4567,7 +4570,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         guard let keyNonce, !keyNonce.isEmpty else { return nil }
         // Encode a tuple: separators in user input cannot collide with scope.
         let data = try? JSONEncoder().encode([audience.lowercased(), keyNonce, supplied])
-        return data.map { "credential:" + $0.base64EncodedString() }
+        return data.map { scopedSessionKeyPrefix + $0.base64EncodedString() }
     }
 
     /// Which access-key audience created each HTTP-dispatched background task,
@@ -5361,12 +5364,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// `chat_activity_counts`: chat rows carry `waiting_messages` and `running_subagents`.
     /// `chat_messages`: `/chats/{id}/messages`, `/events` and `/stop`, and `replying` on chat rows
     /// (`ChatMessagesAPI`), once those are released.
+    /// The phone's features add their own (`ParityFeatures`).
     static var connectFeatures: [String] {
         [
             "session_create", "host_history", "conversation_events", "caller_v2", "context_usage",
             "voice_call_context", HostedWorkflowHost.feature, "dispatch_continue", "run_attachments",
             "dispatch_attachments", "chat_activity_counts",
-        ] + (ChatMessagesAPI.isAvailable ? ["chat_messages"] : [])
+        ] + (ChatMessagesAPI.isAvailable ? ["chat_messages"] : []) + ParityFeatures.available.map(\.flag)
     }
 
     /// The Action Bar a client shows for `agent`: its own, else for the
@@ -6774,15 +6778,19 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             if readsContent, let search = query.search {
                 contentMatches = await ChatSessionStore.sessionIds(withContentContaining: search)
             }
-            let (agents, replies) = await MainActor.run {
-                (ChatMetadataListing.Agents.current(), readsContent ? ChatReplies.Listing.shown() : nil)
+            let (agents, replies, extras) = await MainActor.run {
+                (
+                    ChatMetadataListing.Agents.current(), readsContent ? ChatReplies.Listing.shown() : nil,
+                    readsContent ? ChatRowExtras.current() : ChatRowExtras()
+                )
             }
             let object = ChatMetadataListing.responseObject(
                 sessions: sessions,
                 query: query,
                 contentMatches: contentMatches,
                 agents: agents,
-                replies: replies
+                replies: replies,
+                extras: extras
             )
             let json = Self.jsonObjectString(object)
             let count = (object["chats"] as? [Any])?.count ?? 0
@@ -6805,10 +6813,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
 
     /// GET, PATCH, DELETE /chats/{id}, GET /chats/{id}/context, POST
     /// /chats/{id}/truncate, GET /chats/{id}/turns/{turn}/images/{n} and the
-    /// live routes `messages`, `events` and `stop` (`ChatsAPI`). Only the
-    /// owner's all-agents key, on this Mac or through the Secure Channel,
-    /// never from a browser (`callerMayReadChatContent`): the CLI and app
-    /// tokens, which list chats, get 403 `owner_key_required`.
+    /// live routes `messages`, `events` and `stop` (`ChatsAPI`), and the
+    /// phone features' routes, under `/chats/{id}` or not (`ParityFeatures`).
+    /// Only the owner's all-agents key, on this Mac or through the Secure
+    /// Channel, never from a browser (`callerMayReadChatContent`): the CLI
+    /// and app tokens, which list chats, get 403 `owner_key_required`.
     private func handleChatEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
@@ -6847,14 +6856,14 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let loop = context.eventLoop
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: context.channel, loop: loop)
+        let external = !isLoopbackConnection(context)
+        let key = ChatMessageKey(ofKey: Self.bearerKey(of: head))
         var posting: Task<ChatsAPI.Reply, Never>?
         if case .postMessage(let chat) = route {
             // Its place in line is taken here, in the order requests arrive.
             // Detached: once taken in, the message is kept even when the
             // phone hangs up, and its run inherits nothing of the request.
             let number = ChatMessageArrivals.shared.take(chat: chat)
-            let external = !isLoopbackConnection(context)
-            let key = ChatMessageKey(ofKey: Self.bearerKey(of: head))
             posting = Task.detached(priority: .userInitiated) { [body] in
                 await ChatMessagesAPI.post(body, to: chat, number: number, external: external, key: key)
             }
@@ -6864,7 +6873,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             if let posting {
                 reply = await posting.value
             } else {
-                reply = await ChatsAPI.respond(to: route, query: query, body: body)
+                reply = await ChatsAPI.respond(to: route, query: query, body: body, external: external, key: key)
             }
             hop {
                 self.sendChatsReply(
@@ -6982,6 +6991,15 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         }
     }
 
+    /// RFC 6266. Only ASCII letters, digits and `-._` go out unescaped, so a
+    /// chat's title can't add to the header.
+    static func attachmentDisposition(_ filename: String) -> String {
+        let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._")
+        let ascii = filename.unicodeScalars.map { plain.contains($0) ? String($0) : "_" }.joined()
+        let encoded = filename.addingPercentEncoding(withAllowedCharacters: plain) ?? ascii
+        return "attachment; filename=\"\(ascii)\"; filename*=UTF-8''\(encoded)"
+    }
+
     private func sendChatsReply(
         _ reply: ChatsAPI.Reply,
         head: HTTPRequestHead,
@@ -6998,6 +7016,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         }
         responseHead.headers.add(name: "Cache-Control", value: "no-store")
         responseHead.headers.add(name: "X-Content-Type-Options", value: "nosniff")
+        if let filename = reply.filename {
+            responseHead.headers.add(name: "Content-Disposition", value: Self.attachmentDisposition(filename))
+        }
         for (name, value) in cors { responseHead.headers.add(name: name, value: value) }
         var buffer = context.channel.allocator.buffer(capacity: reply.body.count)
         buffer.writeBytes(reply.body)
@@ -7011,7 +7032,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             userAgent: userAgent,
             requestBody: nil,
             // Error bodies only: chat content and image bytes stay out of the log.
-            responseBody: isJSONError ? String(decoding: reply.body, as: UTF8.self) : nil,
+            // A feature's refusal can name an agent, folder or file, so not even those.
+            responseBody: isJSONError && !ParityFeatures.hasPath(path)
+                ? String(decoding: reply.body, as: UTF8.self) : nil,
             responseStatus: Int(reply.status.code),
             startTime: startTime
         )
@@ -7633,7 +7656,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     }
 
     static func isOwnerChannelRoute(_ path: String) -> Bool {
-        ownerChannelRoutes.contains { path == $0 || path.hasPrefix($0 + "/") }
+        let routes = ownerChannelRoutes + ParityFeatures.roots.map { "/" + $0 }
+        return routes.contains { path == $0 || path.hasPrefix($0 + "/") }
     }
 
     /// Hard-require gate for `/agents/{id}/run` and `/agents/{id}/dispatch`:

@@ -211,6 +211,52 @@ public enum CredentialResolver {
         }
     }
 
+    /// Every secret stored for `agentId`, allowed in the sandbox or not, for
+    /// masking text that leaves the Mac. `isComplete` is false when one that
+    /// is stored can't be read now. Blocks on the Keychain.
+    static func storedSecrets(
+        agentId: UUID,
+        store: CredentialStore = .current
+    ) -> (values: [String: String], isComplete: Bool) {
+        var (values, isComplete) = ([String: String](), store.knowsEveryRecord)
+        /// A shared key the agent has a value of its own for is still a secret.
+        func add(_ value: String?, as key: String) {
+            guard let value else { return isComplete = false }
+            if let known = values[key], known != value {
+                values["\(key) (shared)"] = value
+            } else {
+                values[key] = value
+            }
+        }
+        for scope in [CredentialScope.agent(agentId), .global] {
+            for record in store.records(in: scope) where record.kind != .variable {
+                let value = store.value(record.key, scope: scope)
+                if value == nil, store.availability(record.key, scope: scope) == .absent { continue }
+                add(value, as: record.key)
+            }
+        }
+        guard readsLegacy(store) else { return (values, isComplete) }
+
+        let agents = AgentSecretsKeychain.legacyEntries()
+        for (owner, key) in agents.entries where owner == agentId {
+            let id = AgentSecretsKeychain.legacyId(agentId: agentId, key: key)
+            guard !store.hasImportedLegacy(id) else { continue }
+            add(AgentSecretsKeychain.getSecret(id: key, agentId: agentId), as: key)
+        }
+        let tools = ToolSecretsKeychain.legacyAccountListing()
+        let prefix = "\(agentId.uuidString)."
+        for account in tools.names where account.hasPrefix(prefix) {
+            // `<plugin>.<key>`; a plugin's id has dots of its own.
+            let name = account.dropFirst(prefix.count)
+            guard let dot = name.lastIndex(of: ".") else { continue }
+            let (plugin, key) = (String(name[..<dot]), String(name[name.index(after: dot)...]))
+            let id = ToolSecretsKeychain.legacyId(agentId: agentId, pluginId: plugin, key: key)
+            guard !store.hasImportedLegacy(id) else { continue }
+            add(ToolSecretsKeychain.readOnlySecret(id: key, for: plugin, agentId: agentId), as: key)
+        }
+        return (values, isComplete && agents.isDefinitive && tools.isDefinitive)
+    }
+
     /// Names (never values) of what the agent can read when running code.
     public static func availableKeys(agentId: UUID, store: CredentialStore = .current) -> [String] {
         var keys = Set(

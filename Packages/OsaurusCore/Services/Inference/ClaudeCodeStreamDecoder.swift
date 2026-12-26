@@ -21,9 +21,12 @@
 //    {"type":"rate_limit_event","rate_limit_info":{...}}
 //    {"type":"stream_event","event":{ <raw Anthropic SSE event> }}
 //    {"type":"assistant","message":{...}}             COMPLETE message; only its
-//                                                     `usage` is read (context size)
+//                                                     `usage` (context size) and tool
+//                                                     arguments are read
 //    {"type":"system","subtype":"compact_boundary", ...}
-//    {"type":"user","message":{"content":[{"type":"tool_result",...}]}}
+//    {"type":"user","message":{"content":[{"type":"tool_result",...}]},
+//     "tool_use_result":...}                          the text Claude got, and the
+//                                                     tool's structured output
 //    {"type":"result","subtype":"success", ...}       final usage + stop reason
 //                                                     (`TurnEnd`: which messages it
 //                                                     answered, what started it)
@@ -38,6 +41,7 @@
 //  2. `content_block_delta` is a union. `signature_delta` carries a base64
 //     thinking signature and `input_json_delta` carries raw tool arguments —
 //     neither is prose, and both must be dropped rather than treated as text.
+//     The arguments are read whole from the `assistant` message.
 //
 
 import Foundation
@@ -49,8 +53,12 @@ public enum ClaudeCodeStreamEvent: Sendable, Equatable {
     /// Reasoning / extended-thinking prose.
     case reasoning(String)
     /// Sanitized tool trace — name, phase, and error state only. Never args
-    /// or results; those stay inside the CLI.
+    /// or results.
     case toolTrace(StreamingAgentToolHint.Trace)
+    /// What a call of the main conversation was given, as JSON, and what
+    /// came of it. Unmasked: only for the owner (`ChatToolTraces`).
+    case toolArguments(callId: String, name: String, json: Data)
+    case toolResult(HarnessToolResult)
     /// A tool call the CLI's permission rules refused. Replaces the failed
     /// completion trace so the chat can say why, without carrying the result.
     case toolDenied(callId: String?, name: String)
@@ -99,6 +107,8 @@ public struct ClaudeCodeStreamDecoder: Sendable {
     /// `tool_use` id → tool name, so the later `tool_result` (which carries
     /// only `tool_use_id`) can be reported with a human-readable name.
     private var toolNamesByCallId: [String: String] = [:]
+    /// The file each open edit call is about.
+    private var editedPaths: [String: String] = [:]
     /// Captured from `message_delta` because the terminal `result` frame does
     /// not always repeat it.
     private var lastStopReason: String?
@@ -229,9 +239,9 @@ public struct ClaudeCodeStreamDecoder: Sendable {
 
         // `assistant` is the assembled duplicate of the deltas we already
         // emitted. Its text is dropped (load-bearing, not an omission); only
-        // its `usage` is read.
+        // its `usage` and the arguments of its tool calls are read.
         case "assistant":
-            return decodeAssistantUsage(root)
+            return decodeToolArguments(root) + decodeAssistantUsage(root)
 
         default:
             return []
@@ -305,6 +315,28 @@ public struct ClaudeCodeStreamDecoder: Sendable {
         }
     }
 
+    // MARK: - tool arguments
+
+    /// What a subagent does carries the call that started it.
+    private static func isMainConversation(_ root: [String: Any]) -> Bool {
+        (root["parent_tool_use_id"] as? String ?? "").isEmpty
+    }
+
+    private mutating func decodeToolArguments(_ root: [String: Any]) -> [ClaudeCodeStreamEvent] {
+        guard Self.isMainConversation(root),
+            let blocks = (root["message"] as? [String: Any])?["content"] as? [[String: Any]]
+        else { return [] }
+        return blocks.compactMap { block in
+            guard block["type"] as? String == "tool_use",
+                let callId = block["id"] as? String, let name = block["name"] as? String,
+                let input = block["input"] as? [String: Any],
+                let json = try? JSONSerialization.data(withJSONObject: input, options: .osaurusCanonical)
+            else { return nil }
+            editedPaths[callId] = ClaudeCodeToolResults.editedPath(name: name, input: input)
+            return .toolArguments(callId: callId, name: name, json: json)
+        }
+    }
+
     // MARK: - tool results
 
     private mutating func decodeToolResults(_ root: [String: Any]) -> [ClaudeCodeStreamEvent] {
@@ -313,10 +345,26 @@ public struct ClaudeCodeStreamDecoder: Sendable {
         else { return [] }
 
         var events: [ClaudeCodeStreamEvent] = []
-        for block in blocks where (block["type"] as? String) == "tool_result" {
+        let results = blocks.filter { ($0["type"] as? String) == "tool_result" }
+        for block in results {
             let callId = block["tool_use_id"] as? String
             let name = callId.flatMap { toolNamesByCallId[$0] } ?? ""
             let isError = (block["is_error"] as? Bool) ?? false
+            if let callId, Self.isMainConversation(root) {
+                events.append(
+                    .toolResult(
+                        ClaudeCodeToolResults.result(
+                            callId: callId,
+                            name: name,
+                            isError: isError,
+                            content: block["content"],
+                            // It doesn't say which of several it belongs to.
+                            structured: results.count == 1 ? root["tool_use_result"] : nil,
+                            path: editedPaths.removeValue(forKey: callId)
+                        )
+                    )
+                )
+            }
             if isError, Self.isPermissionDenial(block["content"]) {
                 events.append(.toolDenied(callId: callId, name: name))
                 continue

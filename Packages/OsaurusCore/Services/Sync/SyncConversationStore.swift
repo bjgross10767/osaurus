@@ -973,6 +973,14 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
         return sessions.sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    /// The chats there are, saved or about to be. Nil when they can't be read.
+    func existingSessionIds() -> Set<UUID>? {
+        afterQueuedWrites {
+            guard let core = currentCore(), let all = try? core.conversations() else { return nil }
+            return Set(all.map(SyncConversationMapper.sessionId(of:))).union(lock.withLock { drafts.keys })
+        }
+    }
+
     func loadMetadata(forAgent agentId: UUID?, source: SessionSource?) -> [ChatSessionData] {
         loadAllMetadata().filter { session in
             (agentId == nil || session.agentId == agentId) && (source == nil || session.source == source)

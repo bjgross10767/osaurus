@@ -384,6 +384,10 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                     events.append(
                         .toolFinished(callId: trace.callId, name: display(trace.name), isError: trace.isError))
                 }
+            case .toolArguments(let callId, let name, let json):
+                events.append(.toolArguments(callId: callId, name: display(name), json: json))
+            case .toolResult(let result):
+                events.append(.toolResult(result))
             case .toolDenied(let callId, let name):
                 events.append(
                     .toolFinished(

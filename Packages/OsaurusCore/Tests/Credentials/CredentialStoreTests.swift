@@ -263,6 +263,46 @@ struct CredentialResolverTests {
         }
     }
 
+    @Test("masking knows every stored secret, or says that it doesn't")
+    func storedSecretsForMasking() throws {
+        AgentSecretsKeychain._withInMemoryStoreForTesting {
+            CredentialStore._withIsolatedStoreForTesting {
+                let (store, agent) = (CredentialStore.current, UUID())
+                store.save("HIDDEN", scope: .agent(agent), value: "h", exposeToSandbox: false, origin: .user)
+                store.save("PATH", scope: .global, value: "reserved", origin: .user)
+                store.save("BOTH", scope: .agent(agent), value: "own", origin: .user)
+                store.save("BOTH", scope: .global, value: "all", origin: .user)
+                store.save("MODE", scope: .agent(agent), value: "fast", kind: .variable, origin: .user)
+                store.save("OTHERS", scope: .agent(UUID()), value: "o", origin: .user)
+                AgentSecretsKeychain._testSeedSecret("old", id: "LEGACY", agentId: agent)
+                var known = ["HIDDEN": "h", "PATH": "reserved", "BOTH": "own", "BOTH (shared)": "all", "LEGACY": "old"]
+                var stored = CredentialResolver.storedSecrets(agentId: agent)
+                #expect(stored.isComplete && stored.values == known)
+
+                store.markMigrationCompleted()
+                known["LEGACY"] = nil
+                stored = CredentialResolver.storedSecrets(agentId: agent)
+                #expect(stored.isComplete && stored.values == known)
+
+                store.failsSecretReadsForTesting = true
+                stored = CredentialResolver.storedSecrets(agentId: agent)
+                #expect(!stored.isComplete && stored.values.isEmpty)
+            }
+        }
+        // An unreadable index that can't be copied aside: nobody knows what is stored.
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("credentials-\(UUID().uuidString)")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("nope".utf8).write(to: folder.appendingPathComponent("index.json"))
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer {
+            try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            try? files.removeItem(at: folder)
+        }
+        let blind = CredentialStore(directory: folder, inMemorySecrets: true)
+        #expect(!CredentialResolver.storedSecrets(agentId: UUID(), store: blind).isComplete)
+    }
+
     @Test("loader variables are reserved by prefix, in any case")
     func loaderPrefixesReserved() {
         CredentialStore._withIsolatedStoreForTesting {

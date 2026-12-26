@@ -200,5 +200,5 @@ actor or in a reply waits for a client.
 - A connection has one write under way and at most 1 MB waiting. Over that it drops events and starts the client over; a
   write that takes 60 seconds closes it. A heartbeat follows 15 quiet seconds.
 - 4 streams per chat, 16 in all.
-- Tool arguments and output go through `SecretScrubber` and are cut at 8 KB. Text is `SyncHostPaths.streamableReply`.
+- Tool arguments, output and diffs go through `ToolDetailMask` and are cut at 8 KB each; those of a Claude Code call come from `ChatToolTraces`. `state` has them for a reply's last 50 tools only. While a stored secret can't be read a tool goes out without arguments, output and `changes`, `truncated: true`; the secrets are asked for again every 5 seconds. Text is `SyncHostPaths.streamableReply`.
   Thinking is not sent.

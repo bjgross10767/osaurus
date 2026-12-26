@@ -168,6 +168,7 @@ enum ChatSessionStore {
             pendingSaves[session.id] = session
             return
         }
+        ChatToolTraces.shared.transcriptChanged(session.id, turns: session.turns)
         do {
             try store.saveSession(session)
         } catch {
@@ -194,6 +195,7 @@ enum ChatSessionStore {
             scheduleSaveRetry()
             return
         }
+        ChatToolTraces.shared.transcriptChanged(session.id, turns: session.turns)
         let onSaved: @Sendable () -> Void = {
             Task { @MainActor in
                 guard saveVersions[session.id] == version else { return }
@@ -408,6 +410,7 @@ enum ChatSessionStore {
         ensureOpen()
         guard didOpen else { throw SyncConversationStoreError.notOpen }
         let removal = try store.removeTurns(ids, fromSession: id, shown: shown)
+        ChatToolTraces.shared.turnsDeleted(ids, in: id)
         let left = removal.left
         if deletesFiles, !removal.files.isEmpty { deleteUnusedFiles(among: removal.files) }
         guard var pending = pendingSaves[id] else {

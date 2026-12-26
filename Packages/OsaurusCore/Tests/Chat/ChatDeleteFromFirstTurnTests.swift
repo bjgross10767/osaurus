@@ -34,6 +34,8 @@ struct ChatDeleteFromFirstTurnTests {
             data.pinned = pinned
             try SyncConversationStore.shared.saveSession(data)
             ChatSessionsManager.shared.refresh()
+            // What another suite left queued would come back in a new chat.
+            ChatDraftStore.shared.removeAll()
             HostContinuationInbox.shared._reloadForTesting(empty: true)
             ChatRelayService.shared._reloadForTesting(empty: true)
             defer {
