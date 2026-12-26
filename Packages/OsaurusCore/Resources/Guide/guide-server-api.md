@@ -183,12 +183,12 @@ None of them return thinking, tool arguments or output or document text unless y
 
 ### Projects, checklist and export
 
-For the same callers as the other single-chat routes. `GET /agents/{id}` lists `chat_projects`, `chat_todo` and `chat_export` in `features`. Errors are `{"error": {"code": "...", "message": "...", "type": "..."}}`; `403` (`key_not_accepted`) means the key is not on this Mac's own list.
+For the same callers as the other single-chat routes. `GET /agents/{id}` lists `chat_projects`, `chat_todo` and `chat_export` in `features`. Errors are `{"error": {"code": "...", "message": "...", "type": "..."}}`; `403` (`key_not_accepted`) means the key is not on this Mac's own list, `503` (`key_list_unreadable`) that the list can't be read now: try again.
 
 - `GET /projects` lists this Mac's projects: `{"projects": [{"project_id", "name", "default_agent_id", "folder", "chat_count", "updated_at"}]}`. `folder` is `null` or `{"folder_id", "name", "hint"}`, never a path. `chat_count` leaves out archived chats.
-- `PUT /chats/{id}/project` with `{"project_id": "..."}` moves the chat into a project, with `{"project_id": null}` out of it, and returns the chat. `404` (`chat_not_found`, `project_not_found`).
+- `PUT /chats/{id}/project` with `{"project_id": "..."}` moves the chat into a project, with `{"project_id": null}` out of it, and returns the chat. When the project changes something for the chat, the answer is first `409` (`confirmation_required`) with `error.confirm`: `project_instructions` (they join the chat's prompt), `project_knowledge` (the agent may read more collections), `project_memory` (it recalls what the project's other chats said), `project_folder` (new chats you start on the Mac from this one open the project's folder, which turns the agent's sandbox off). Send the same codes back as `"confirm": [...]` to go on. The move itself never changes the chat's folder, the sandbox or tool permissions. Other refusals: `404` (`chat_not_found`, `project_not_found`), `409` (`chat_open_to_others`: people outside can write in the chat, through a channel, plugin, webhook, mail or a paired peer, and its answers could show them the project; `session_hosted_elsewhere`).
 - `GET /chats/{id}` has `todo` beside `chat`: the agent's checklist, `{"items": [{"id": "1", "text": "Read the spec", "status": "completed"}], "updated_at": "...", "truncated": false}`, or `null`. `status` is `pending` or `completed`. Claude Code chats have none.
-- `GET /chats/{id}/export` returns the chat as Markdown, as the Mac's export does. It holds tool calls with their arguments and results, secrets included: check it before you share it. `413` (`export_too_large`) over 10 MB.
+- `GET /chats/{id}/export` returns the chat as Markdown. The agent's stored secrets are masked, system turns are left out and long tool texts are cut. A password the agent has no record of can still be in it: check it before you share it. `413` (`export_too_large`) over 10 MB.
 
 ### Live chat
 

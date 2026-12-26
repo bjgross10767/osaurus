@@ -285,12 +285,8 @@ enum ChatsAPI {
             let status = result.map { ToolEnvelope.isError($0) ? "error" : "ok" } ?? "pending"
             var object: [String: Any] = ["id": call.id, "name": call.function.name, "status": status]
             guard full else { return object }
-            let arguments = cappedText(
-                SyncHostPaths.relativeToDataFolder(SecretScrubber.scrub(call.function.arguments, secrets: secrets))
-            )
-            let output = result.map {
-                cappedText(SyncHostPaths.toolResult(SecretScrubber.scrub($0, secrets: secrets)))
-            }
+            let arguments = shownArguments(call.function.arguments, secrets: secrets)
+            let output = result.map { shownResult($0, secrets: secrets) }
             object["arguments"] = arguments.text
             object["output"] = output.map { $0.text as Any } ?? NSNull()
             object["truncated"] = arguments.truncated || output?.truncated == true
@@ -331,6 +327,16 @@ enum ChatsAPI {
             ]
         }
         return object
+    }
+
+    /// A tool call's arguments as they leave the Mac.
+    static func shownArguments(_ text: String, secrets: [String: String]) -> (text: String, truncated: Bool) {
+        cappedText(SyncHostPaths.relativeToDataFolder(SecretScrubber.scrub(text, secrets: secrets)))
+    }
+
+    /// A tool's result as it leaves the Mac.
+    static func shownResult(_ text: String, secrets: [String: String]) -> (text: String, truncated: Bool) {
+        cappedText(SyncHostPaths.toolResult(SecretScrubber.scrub(text, secrets: secrets)))
     }
 
     /// False for a blob reference whose hash is not a content hash: a synced

@@ -19,6 +19,7 @@ enum ParityCalls {
         }
         let standIn = ParityFeature(
             flag: "stand_in",
+            needsMessageQueue: false,
             routes: missing.map { method, path in ParityRoute(method, path) { _ in .json([:]) } }
         )
         try await withParityTable(real + [standIn]) {
@@ -154,6 +155,53 @@ struct ParityCredentialTests {
                 Keychain.write(service: OsaurusKeychainServices.accessKeys, account: "key-metadata", data: list)
                 APIKeyManager.shared.reload()
                 try await check(listed, passes: false, "marked revoked")
+            }
+        }
+    }
+
+    @MainActor
+    @Test("while the key list can't be read nobody gets through, and the answer says to try again")
+    func unreadableKeyList() async throws {
+        try await PhoneChat.run {
+            try await LockableKeychain.run { keychain in
+                keychain.isLocked = true
+                APIKeyManager.shared.reload()
+                defer {
+                    Keychain._setBackendForTesting(nil)
+                    APIKeyManager.shared.reload()
+                }
+                let server = try await startChatsRouteTestServer(validator: .forAlice(), trustLoopback: true)
+                let result: Result<Void, any Error>
+                do {
+                    try await ParityCalls.withStandIns {
+                        for (method, path) in ParityCalls.all {
+                            let answer = try await Routes.send(server, method, path, headers: try Routes.ownerKey())
+                            let refused = answer.status == 503 && answer.text.contains("key_list_unreadable")
+                            #expect(refused, "\(method) \(path): \(answer.status) \(answer.text)")
+                        }
+                        // Readable again: the next request finds out itself.
+                        keychain.isLocked = false
+                        let now = try await Routes.send(server, "GET", "/projects", headers: try Routes.ownerKey())
+                        #expect(now.status == 403 && now.text.contains("key_not_accepted"), "\(now.text)")
+                    }
+                    result = .success(())
+                } catch { result = .failure(error) }
+                await server.shutdown()
+                try result.get()
+            }
+        }
+    }
+
+    @MainActor
+    @Test func oddSpellingsOfAPathReachNothing() async throws {
+        let server = try await startChatsRouteTestServer(validator: .forAlice(), trustLoopback: true)
+        defer { Task { await server.shutdown() } }
+        let owner = try Routes.ownerKey()
+        let chat = UUID().uuidString
+        for path in ["//projects", "/projects/", "/Projects", "/%70rojects", "/projects/x", "/chats/\(chat)/project/"] {
+            for headers in [owner, [:]] {
+                let answer = try await Routes.send(server, "GET", path, headers: headers)
+                #expect(!ParityCalls.gotThrough(answer.status, answer.text), "\(path): \(answer.status) \(answer.text)")
             }
         }
     }

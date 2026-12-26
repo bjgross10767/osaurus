@@ -30,6 +30,10 @@ struct ChatProjectsFeatureTests {
         }
     }
 
+    /// An accepted confirmation of everything, for tests about something else.
+    private static let all =
+        #","confirm":["project_instructions","project_knowledge","project_memory","project_folder"]"#
+
     private func put(_ server: ChatsRouteTestServer, _ chat: UUID, _ body: String) async throws -> Routes.Response {
         let path = "/chats/\(chat.uuidString)/project"
         return try await Routes.send(server, "PUT", path, headers: try Routes.ownerKey(), body: body)
@@ -69,7 +73,11 @@ struct ChatProjectsFeatureTests {
         try await withProject { server, chat, project in
             let updated = ChatSessionsManager.shared.session(for: chat.id)?.updatedAt
             for _ in 0 ..< 2 {
-                let moved = try await put(server, chat.id, #"{"project_id":"\#(project.id.uuidString.lowercased())"}"#)
+                let moved = try await put(
+                    server,
+                    chat.id,
+                    #"{"project_id":"\#(project.id.uuidString.lowercased())"\#(Self.all)}"#
+                )
                 #expect(moved.status == 200, "\(moved.text)")
                 #expect(try moved.object()["project_id"] as? String == project.id.uuidString)
             }
@@ -89,6 +97,7 @@ struct ChatProjectsFeatureTests {
                 (chat.id, "nope", 400, "invalid_request"),
                 (chat.id, #"{"project_id":"x"}"#, 400, "invalid_request"),
                 (chat.id, #"{"project_id":1}"#, 400, "invalid_request"),
+                (chat.id, #"{"project_id":null,"confirm":"yes"}"#, 400, "invalid_request"),
                 (chat.id, #"{"project_id":"\#(UUID().uuidString)"}"#, 404, "project_not_found"),
                 (UUID(), to, 404, "chat_not_found"),
             ]
@@ -99,9 +108,194 @@ struct ChatProjectsFeatureTests {
             #expect(ChatSessionsManager.shared.session(for: chat.id)?.projectId == nil)
             // Only the status is logged, not even why.
             let rows = InsightsService.shared.logs.filter { $0.path == "/chats/\(chat.id.uuidString)/project" }
-            #expect(rows.count == 5)
+            #expect(rows.count == 6)
             for row in rows {
                 #expect(!"\(row)".contains("project_not_found") && !"\(row)".contains("invalid_request"))
+            }
+        }
+    }
+
+    @Test func foldersAreNeverShownAsPaths() {
+        #expect(ParityFolder(path: nil) == nil && ParityFolder(path: "") == nil)
+        func names(_ path: String) -> [String?] { [ParityFolder(path: path)?.name, ParityFolder(path: path)?.hint] }
+        #expect(names("/Users/someone/Code/atlas") == ["atlas", "Code/atlas"])
+        #expect(names("/Users/someone") == ["someone", "someone"], "both names would be the whole path")
+        #expect(names("/") == ["/", "/"])
+    }
+
+    // MARK: - What a move changes
+
+    /// Memory that is on and empty, for `body`.
+    private func withMemory(_ body: @MainActor () async throws -> Void) async throws {
+        MemoryConfigurationStore.invalidateCache()
+        MemoryDatabase.shared.close()
+        try MemoryDatabase.shared.openInMemory()
+        defer {
+            MemoryDatabase.shared.close()
+            MemoryConfigurationStore.invalidateCache()
+        }
+        MemoryConfigurationStore.save(.default)
+        try await body()
+    }
+
+    private func codes(_ answer: Routes.Response) throws -> [String] {
+        let error = try #require(try answer.object()["error"] as? [String: Any])
+        #expect(answer.status == 409 && error["code"] as? String == "confirmation_required", "\(answer.text)")
+        return try #require(error["confirm"] as? [String])
+    }
+
+    @Test func asksBackForExactlyWhatChanges() async throws {
+        try await withProject { server, chat, project in
+            try await withMemory {
+                let id = project.id.uuidString
+                func into(_ confirm: String = "") async throws -> Routes.Response {
+                    try await put(server, chat.id, #"{"project_id":"\#(id)"\#(confirm)}"#)
+                }
+                @MainActor func change(_ edit: (inout Project) -> Void) {
+                    var plain = Project(id: project.id, name: project.name)
+                    edit(&plain)
+                    ProjectManager.shared.update(plain)
+                }
+                change { $0.instructions = "Be brief" }
+                #expect(try codes(try await into()) == ["project_instructions"])
+                change { $0.knowledgeCollectionIds = [UUID()] }
+                #expect(try codes(try await into()) == ["project_knowledge"])
+                change { $0.folderPath = "/Users/someone/Code/atlas" }
+                #expect(try codes(try await into()) == ["project_folder"])
+                change { $0.folderBookmark = Data([1]) }
+                #expect(try codes(try await into()) == ["project_folder"])
+                change {
+                    $0.instructions = "Be brief"; $0.folderPath = "/a/b/c"
+                }
+                #expect(try codes(try await into()) == ["project_instructions", "project_folder"])
+                // Agreeing to one is not agreeing to the other.
+                let part = try await into(#","confirm":["project_folder"]"#)
+                #expect(try codes(part) == ["project_instructions", "project_folder"])
+                #expect(
+                    ChatSessionsManager.shared.session(for: chat.id)?.projectId == nil && chat.session.projectId == nil
+                )
+                let agreed = try await into(#","confirm":["project_folder","project_instructions","other"]"#)
+                #expect(agreed.status == 200)
+                #expect(try await into().status == 200, "it is there already")
+                #expect(try await put(server, chat.id, #"{"project_id":null}"#).status == 200, "leaving needs none")
+
+                change { $0.instructions = "  \n" }
+                #expect(try await into().status == 200, "nothing changes")
+                #expect(try await put(server, chat.id, #"{"project_id":null}"#).status == 200)
+                try MemoryDatabase.shared.insertTranscriptTurn(
+                    agentId: MemoryNamespace.project(project.id).key,
+                    conversationId: "other chat",
+                    chunkIndex: 0,
+                    role: "user",
+                    content: "remembered",
+                    tokenCount: 1
+                )
+                #expect(try codes(try await into()) == ["project_memory"])
+                MemoryDatabase.shared.close()
+                #expect(try codes(try await into()) == ["project_memory"], "it can't be told, so it is said")
+                var off = MemoryConfiguration.default
+                off.enabled = false
+                MemoryConfigurationStore.save(off)
+                #expect(try await into().status == 200)
+            }
+        }
+    }
+
+    @Test func aChatOnAnotherRuntimeOnlyGetsTheFolder() async throws {
+        try await withProject { _, _, project in
+            var agent = Agent(name: "Coder", autonomousExec: AutonomousExecConfig(enabled: false))
+            agent.runtime = .harness(UUID())
+            AgentManager.shared.add(agent)
+            var full = project
+            full.knowledgeCollectionIds = [UUID()]
+            var chat = ChatSessionData(title: "x", turns: [])
+            #expect(ChatProjectsFeature.changes(by: full, in: chat, remembers: true).count == 4)
+            chat.agentId = agent.id
+            #expect(ChatProjectsFeature.changes(by: full, in: chat, remembers: true) == [.folder])
+            _ = await AgentManager.shared.delete(id: agent.id)
+        }
+    }
+
+    @Test func aMoveLeavesFolderSandboxAndPermissionsAlone() async throws {
+        try await withProject { server, chat, project in
+            let agent = Agent(
+                name: "Mover",
+                agentAddress: "test-parity-mover",
+                autonomousExec: AutonomousExecConfig(enabled: true)
+            )
+            AgentManager.shared.add(agent)
+            var stored = ChatSessionData(
+                title: "Mine",
+                turns: [ChatTurnData(role: .user, content: "hi")],
+                agentId: agent.id
+            )
+            stored.folderPath = "/Users/someone/Mine"
+            ChatSessionsManager.shared.save(stored)
+            let before = try JSONEncoder.osaurusCanonical().encode(
+                try #require(AgentManager.shared.agent(for: agent.id))
+            )
+
+            let to = #"{"project_id":"\#(project.id.uuidString)"\#(Self.all)}"#
+            #expect(try await put(server, stored.id, to).status == 200)
+            #expect(try await put(server, chat.id, to).status == 200)
+            try await waitUntil { await ChatSessionStore.loadAsync(id: stored.id)?.projectId == project.id }
+
+            let after = try JSONEncoder.osaurusCanonical().encode(
+                try #require(AgentManager.shared.agent(for: agent.id))
+            )
+            #expect(after == before, "sandbox, tool permissions and everything else of the agent")
+            #expect(AgentManager.shared.agent(for: agent.id)?.autonomousExec?.enabled == true)
+            let moved = try #require(await ChatSessionStore.loadAsync(id: stored.id))
+            #expect(moved.projectId == project.id && moved.folderPath == stored.folderPath && moved.agentId == agent.id)
+            #expect(chat.session.projectId == project.id && !chat.session.folderState.hasSelection)
+            _ = await AgentManager.shared.delete(id: agent.id)
+        }
+    }
+
+    @Test func aChatOthersWriteInNeverGetsAProject() async throws {
+        try await withProject { server, _, project in
+            func chat(
+                _ source: SessionSource,
+                _ kind: EventSourceKind? = nil,
+                key: String? = nil,
+                plugin: String? = nil
+            ) -> ChatSessionData {
+                var chat = ChatSessionData(
+                    title: "x",
+                    turns: [ChatTurnData(role: .user, content: "hi")],
+                    source: source
+                )
+                (chat.automationKind, chat.externalSessionKey, chat.sourcePluginId) = (kind, key, plugin)
+                return chat
+            }
+            let open = [
+                chat(.channel, key: "agent-channel:1"), chat(.plugin, plugin: "telegram"), chat(.webhook), chat(.email),
+                chat(.http, key: "peer"), chat(.chat, plugin: "telegram"), chat(.automation), chat(.automation, .email),
+                chat(.automation, .webhook), chat(.automation, .channelMessage), chat(.automation, .app),
+                chat(.automation, .rss), chat(.automation, .sse), chat(.workspace),
+            ]
+            for one in open {
+                #expect(
+                    !ChatProjectsFeature.isOwnersAlone(one),
+                    "\(one.source) \(String(describing: one.automationKind))"
+                )
+            }
+            let own = [
+                chat(.chat), chat(.chat, key: RemoteSessionContinuation.phoneChatKey), chat(.http), chat(.imported),
+                chat(.delegation), chat(.automation, .schedule), chat(.automation, .folder), chat(.selfSchedule),
+            ]
+            for one in own { #expect(ChatProjectsFeature.isOwnersAlone(one), "\(one.source)") }
+
+            for var one in open.prefix(2) {
+                ChatSessionsManager.shared.save(one)
+                let to = #"{"project_id":"\#(project.id.uuidString)"\#(Self.all)}"#
+                let refused = try await put(server, one.id, to)
+                #expect(refused.status == 409 && refused.text.contains("chat_open_to_others"), "\(refused.text)")
+                #expect(ChatSessionsManager.shared.session(for: one.id)?.projectId == nil)
+                // One moved on the Mac can be taken out.
+                one.projectId = project.id
+                ChatSessionsManager.shared.setProject(id: one.id, projectId: project.id)
+                #expect(try await put(server, one.id, #"{"project_id":null}"#).status == 200)
             }
         }
     }
@@ -135,7 +329,7 @@ struct ChatProjectsFeatureTests {
             ParityItemIds._forgetKeyForTesting()
             keychain.isLocked = true
             #expect(
-                ParityItemIds.folder(path: "/a/b") == nil && ParityFolder(path: "/a/b").object["folder_id"] is NSNull
+                ParityItemIds.folder(path: "/a/b") == nil && ParityFolder(path: "/a/b")?.object["folder_id"] is NSNull
             )
             keychain.isLocked = false
             #expect(ParityItemIds.folder(path: "/a/b") == id)

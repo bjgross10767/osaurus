@@ -19,7 +19,7 @@ struct ChatExportFeatureTests {
         return ChatSessionData(title: title, turns: [ChatTurnData(role: .user, content: "hello"), reply, result])
     }
 
-    @Test func isTheMacsOwnMarkdownAsAFile() async throws {
+    @Test func isTheMacsMarkdownAsAFile() async throws {
         try await ChatHistoryTestStorage.run {
             try ConversationStores.current.open()
             let chat = Self.chat()
@@ -52,6 +52,62 @@ struct ChatExportFeatureTests {
             let rows = InsightsService.shared.logs.filter { $0.path.contains(chat.id.uuidString) }
             #expect(!rows.isEmpty)
             for row in rows { #expect(!"\(row)".contains("argument-1") && !"\(row)".contains("Here it is")) }
+        }
+    }
+
+    /// Everything `detail=full` keeps back, end to end.
+    @Test func leavesOutWhatThePhoneMayNotHave() async throws {
+        try await ChatHistoryTestStorage.run {
+            try await CredentialStore.$taskLocalStore.withValue(CredentialStore.makeIsolated()) {
+                try ConversationStores.current.open()
+                let agent = Agent(name: "Exporter", autonomousExec: AutonomousExecConfig(enabled: true))
+                AgentManager.shared.add(agent)
+                let secret = "tok-very-secret"
+                CredentialStore.current.save("TOKEN", scope: .agent(agent.id), value: secret, origin: .user)
+                let inData = OsaurusPaths.root().appendingPathComponent("generated-images/x.png").path
+                func call(_ id: String, _ arguments: String) -> ToolCall {
+                    ToolCall(id: id, type: "function", function: .init(name: "shell", arguments: arguments))
+                }
+                func result(_ id: String, _ text: String) -> ChatTurnData {
+                    var turn = ChatTurnData(role: .tool, content: text)
+                    turn.toolCallId = id
+                    return turn
+                }
+                var first = ChatTurnData(role: .assistant, content: "Saved \(secret) in \(inData)")
+                first.toolCalls = [call("a", "curl \(secret) \(inData)"), call("b", "b")]
+                var many = ChatTurnData(role: .assistant, content: "")
+                many.toolCalls = (0 ... ChatsAPI.maxFullToolCalls).map { call("m\($0)", "arguments-\($0)-") }
+                var file = ChatTurnData(role: .user, content: "read this")
+                file.attachments = [
+                    Attachment(kind: .document(filename: "/Users/someone/notes.txt", content: "x", fileSize: 1))
+                ]
+                let long = String(repeating: "x", count: ChatsAPI.maxFullTextBytes) + "past-the-end"
+                let turns = [
+                    ChatTurnData(role: .system, content: "system words"), file, first,
+                    result("a", "printed \(secret) at \(inData)"), result("b", long), many,
+                    result("m0", "kept-result"), result("m\(ChatsAPI.maxFullToolCalls)", "dropped-result"),
+                ]
+                let chat = ChatSessionData(title: "About \(secret)", turns: turns, agentId: agent.id)
+                try ConversationStores.current.saveSession(chat)
+
+                let reply = await ChatExportFeature.export(chat.id)
+                let text = String(decoding: reply.body, as: UTF8.self)
+                #expect(reply.status == .ok)
+                #expect(!text.contains(secret) && reply.filename?.contains(secret) == false)
+                #expect(text.contains("curl [REDACTED:TOKEN]") && text.contains("printed [REDACTED:TOKEN]"))
+                #expect(!text.contains(OsaurusPaths.root().path) && text.contains("/generated-images/x.png"))
+                #expect(!text.contains("system words") && !text.contains("## System"))
+                #expect(!text.contains("past-the-end") && text.contains("x [cut]"))
+                #expect(text.contains("notes.txt") && !text.contains("someone"))
+                #expect(text.contains("arguments-49-") && !text.contains("arguments-50-"))
+                #expect(text.contains("kept-result") && !text.contains("dropped-result"))
+                #expect(text.contains("1 more tool calls are not in this export"))
+                // The Mac's own export is as it was.
+                let stored = try #require(await ChatSessionStore.loadAsync(id: chat.id))
+                let own = ChatSessionExporter.markdown(for: stored)
+                #expect(own.contains(secret) && own.contains("system words") && own.contains("past-the-end"))
+                _ = await AgentManager.shared.delete(id: agent.id)
+            }
         }
     }
 

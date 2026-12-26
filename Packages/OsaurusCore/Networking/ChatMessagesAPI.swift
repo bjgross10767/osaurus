@@ -132,6 +132,16 @@ enum ChatMessagesAPI {
             code: "key_not_accepted",
             message: "The access key is not on this Mac's own list, or was revoked. Create one on this Mac."
         )
+        static let keyListUnreadable = Refusal(
+            status: .serviceUnavailable,
+            code: "key_list_unreadable",
+            message: "This Mac can't read its list of access keys now. Nothing was done. Try again."
+        )
+        static let hostedElsewhere = Refusal(
+            status: .conflict,
+            code: ChatMessageRecord.Reason.hostedElsewhere.rawValue,
+            message: "Another of your Macs answers this chat. Do this there."
+        )
         static let tooManyStreams = Refusal(
             status: .tooManyRequests,
             code: "too_many_streams",

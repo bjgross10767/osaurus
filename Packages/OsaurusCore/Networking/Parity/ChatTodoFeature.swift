@@ -16,6 +16,7 @@ enum ChatTodoFeature {
 
     static let feature = ParityFeature(
         flag: "chat_todo",
+        needsMessageQueue: false,
         detailFields: { chat in
             let list = await ChatTodoLists.shared.load(chat)
             // The Keychain is only read when there is something to mask.
