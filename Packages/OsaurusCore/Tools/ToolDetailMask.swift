@@ -16,7 +16,7 @@
 import Foundation
 
 struct ToolDetailMask: Sendable {
-    private let secrets: [String: String]
+    let secrets: [String: String]
     /// Other ways a value can be written, longest first.
     private let variants: [(key: String, value: String)]
     /// Values worth looking for when only their beginning or end is there.
@@ -46,8 +46,6 @@ struct ToolDetailMask: Sendable {
         cuttable = secrets.filter { $0.value.utf8.count > Self.minimumPiece }.map { ($0.key, Array($0.value.utf8)) }
             .sorted { $0.1.count > $1.1.count }
     }
-
-    func hasSameSecrets(as other: [String: String]) -> Bool { secrets == other }
 
     /// `text` masked, then cut to `limit` UTF-8 bytes; never the other way
     /// round, which could leave part of a secret that nothing recognizes.

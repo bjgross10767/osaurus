@@ -288,6 +288,46 @@ struct ParityToolDetailsTests {
         }
     }
 
+    /// The Keychain says nothing while it is locked.
+    @Test func aSecretThatCannotBeReadNowStaysMasked() async throws {
+        try await ChatHistoryTestStorage.run {
+            let (_, key) = try Self.chat()
+            let known = LockedBox(["DB": Self.value])
+            let traces = Traces()
+            traces.begin(key, folder: nil, secrets: { known.value })
+            for id in ["a", "b", "c"] {
+                traces.started(id, name: "Bash", in: key)
+                traces.result(.init(callId: id, isError: false, output: "it is \(Self.value)"), in: key)
+                await traces.save(key.chat)
+                known.value = [:]
+            }
+            #expect(traces.current(key)?.call("c")?.details.output == "it is [REDACTED:DB]")
+            #expect(Self.isClean(Self.disk()))
+            traces.end(key.chat)
+        }
+    }
+
+    @Test func ofARemoteAgentsToolsOnlyTheNameAndStatusAreKept() async throws {
+        try await ChatHistoryTestStorage.run {
+            let (chat, key) = try Self.chat()
+            for (phase, id, isError) in [("started", "a", false), ("completed", "a", true), ("started", "b", false)] {
+                let trace = StreamingAgentToolHint.Trace(
+                    phase: phase,
+                    name: "file_read",
+                    callId: id,
+                    isError: isError,
+                    endRun: false
+                )
+                Traces.shared.note(trace, as: id, in: key)
+            }
+            Traces.shared.end(key.chat)
+            let (turn, _) = try await Self.get(chat.id)
+            let calls = Self.calls(turn)
+            #expect(calls.map { $0["status"] as? String } == ["error", "pending"])
+            #expect(calls.allSatisfy { $0["name"] as? String == "file_read" && $0["arguments"] is NSNull })
+        }
+    }
+
     // MARK: - Sizes
 
     @Test func aVeryLargeResultIsCut() async throws {

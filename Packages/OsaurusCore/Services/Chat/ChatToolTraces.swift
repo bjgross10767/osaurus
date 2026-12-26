@@ -340,8 +340,11 @@ final class ChatToolTraces: @unchecked Sendable {
     private func save(_ key: Key) -> Bool {
         guard let calls = live.withLock({ $0[key].flatMap { $0.isChanged ? $0.calls : nil } }) else { return true }
         var saved = calls
-        // A secret stored since the last save is masked too.
-        if let secrets = work[key]?.secrets?(), work[key]?.mask?.hasSameSecrets(as: secrets) == false {
+        // A secret stored since the last save is masked too. One that is gone
+        // may only be unreadable, with the Keychain locked: it stays masked.
+        if let known = work[key]?.mask?.secrets, let now = work[key]?.secrets?(),
+            case let secrets = known.merging(now, uniquingKeysWith: { _, new in new }), secrets != known
+        {
             let mask = ToolDetailMask(secrets: secrets)
             work[key]?.mask = mask
             saved = live.withLock { live in
