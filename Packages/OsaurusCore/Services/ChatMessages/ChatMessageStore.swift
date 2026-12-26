@@ -194,15 +194,6 @@ final class ChatMessageStore: Sendable {
             queue.async {
                 for file in [url, EncryptedFileStore.encryptedURL(for: url)]
                 where FileManager.default.fileExists(atPath: file.path) { Self.setAsideFile(file) }
-                // With the last chat, attachments sealed with the same key
-                // go too: they would keep a new key from being made.
-                let folder = url.deletingLastPathComponent()
-                let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-                if !names.contains(where: { $0.contains(".json") }) {
-                    for name in names where name.contains(".files") {
-                        Self.setAsideFile(folder.appendingPathComponent(name))
-                    }
-                }
                 continuation.resume(returning: EncryptedFileStore.existingTwin(forPlaintextURL: url) == nil)
             }
         }
@@ -215,12 +206,6 @@ final class ChatMessageStore: Sendable {
         )
         return names?.compactMap { $0.split(separator: "-").first.flatMap { Double($0) } }.max()
             .map { Date(timeIntervalSince1970: $0 / 1000) }
-    }
-
-    /// Whether any file is there that a key sealed.
-    private static func hasSealedFiles(in folder: URL) -> Bool {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        return names.contains { $0.contains(".json") || $0.contains(".files") }
     }
 
     private static func setAsideFile(_ file: URL) {
@@ -290,9 +275,7 @@ final class ChatMessageStore: Sendable {
             if failsForTesting.withLock({ $0 }) { throw CocoaError(.fileWriteOutOfSpace) }
         #endif
         let folder = url.deletingLastPathComponent()
-        let data = try ChatMessageSeal.seal(data, for: url.lastPathComponent, number: number) {
-            !Self.hasSealedFiles(in: folder)
-        }
+        let data = try ChatMessageSeal.seal(data, for: url.lastPathComponent, number: number)
         let manager = FileManager.default
         if !manager.fileExists(atPath: folder.path) {
             try manager.createDirectory(

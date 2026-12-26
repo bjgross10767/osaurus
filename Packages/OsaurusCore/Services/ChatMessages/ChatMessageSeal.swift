@@ -33,15 +33,11 @@ enum ChatMessageSeal {
     private static let mark = "osaurus-message-2 "
     private static let separator = UInt8(ascii: "\n")
 
-    /// `mayMakeKey`: asked when there is no key. A new one makes every file
-    /// sealed before unreadable, so only while there are none.
-    static func seal(
-        _ content: Data,
-        for name: String,
-        number: UInt64 = 0,
-        mayMakeKey: () -> Bool
-    ) throws -> Data {
-        let key = try storedKey() ?? newKey(allowed: mayMakeKey())
+    /// Makes a key when there is none. Files sealed with one that is gone
+    /// can't be read either way: they stay as they are, and only their own
+    /// chats wait for the person.
+    static func seal(_ content: Data, for name: String, number: UInt64 = 0) throws -> Data {
+        let key = try storedKey() ?? newKey()
         let code = HMAC<SHA256>.authenticationCode(for: message(content, name, number), using: key)
         return Data((mark + "\(number) " + Data(code).base64EncodedString()).utf8) + [separator] + content
     }
@@ -84,10 +80,17 @@ enum ChatMessageSeal {
         }
     }
 
-    private static func newKey(allowed: Bool) throws -> SymmetricKey {
-        guard allowed else { throw Failure.keyMissing }
+    /// Never in place of another: should the Keychain have one after all, that
+    /// one stays, and nothing is sealed until it can be read.
+    private static func newKey() throws -> SymmetricKey {
         let key = SymmetricKey(size: .bits256)
-        guard write(key.withUnsafeBytes { Data($0) }, account: keyAccount) else { throw Failure.keyUnavailable }
+        let outcome = Keychain.addItem(
+            service: service,
+            account: keyAccount,
+            data: key.withUnsafeBytes { Data($0) },
+            accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        )
+        guard outcome.isSuccess || outcome == .disabled else { throw Failure.keyUnavailable }
         return keep(key)
     }
 

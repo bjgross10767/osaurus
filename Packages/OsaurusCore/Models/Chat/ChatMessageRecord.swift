@@ -27,7 +27,8 @@ struct ChatMessageRecord: Codable, Equatable, Sendable {
     enum Reason: String, Codable, Sendable {
         case replyFailed = "reply_failed"
         case stopped
-        /// The app ended during the reply.
+        /// The app ended during the reply, or while Claude Code was being
+        /// given the message.
         case interrupted
         case modelUnavailable = "model_unavailable"
         case blockedByHook = "blocked_by_hook"
@@ -84,6 +85,9 @@ struct ChatMessageRecord: Codable, Equatable, Sendable {
     /// Set, and saved, before the chat is offered the message, until the try
     /// is over. Still set after a relaunch, the app ended during the try.
     var handedOver: Date?
+    /// That chat ran on Claude Code or Pi then, which may have the message
+    /// although the transcript doesn't.
+    var handedToHarness: Bool?
     /// The turn was seen in the stored transcript.
     var confirmed = false
     /// Tries the chat began and lost. The owner's resend starts over.
@@ -120,6 +124,9 @@ struct OwnerTurn: Sendable {
     var model: String?
     var reasoning: String?
     var external = false
+    /// The access keys the messages came with, checked as the turn enters the
+    /// chat: a background run can wait long for its slot.
+    var keys: [ChatMessageKey] = []
 }
 
 /// How a reply ended, as its chat reports it.

@@ -127,3 +127,39 @@ struct PhoneMessageChips: View {
         }
     }
 }
+
+/// The same notice for all chats at once, beside the access keys in Settings:
+/// a chat that is not on this Mac any more has no place of its own to show it.
+struct UnreadablePhoneMessages: View {
+    @ObservedObject private var queue = ChatMessageQueue.shared
+
+    var body: some View {
+        let chats = queue.unreadableChats
+        if !chats.isEmpty {
+            SettingsCallout(
+                icon: "exclamationmark.triangle.fill",
+                title: "Some messages from your phone can't be read",
+                message: "They are kept, and none is sent. Your phone can't send to these chats.",
+                tone: .warning
+            ) {
+                ForEach(chats, id: \.self) { chat in row(chat) }
+            }
+        }
+    }
+
+    private func row(_ chat: UUID) -> some View {
+        HStack {
+            Text(verbatim: ChatSessionsManager.shared.session(for: chat)?.title ?? L("A chat that is not on this Mac"))
+                .lineLimit(1)
+            Spacer()
+            if queue.unreadable(in: chat) == .forGood {
+                SettingsButton(.secondary, "Set Aside", size: .compact) {
+                    Task { await queue.setUnreadableAside(in: chat) }
+                }
+            } else {
+                Text("macOS doesn't give Osaurus their key now. It keeps trying.", bundle: .module)
+            }
+        }
+        .textStyle(.footnote)
+    }
+}

@@ -71,6 +71,9 @@ final class ChatMessageQueue: ObservableObject {
     private var offers: [UUID: Offer] = [:]
     /// Offers waiting for their mark to be on disk.
     private var handing: [UUID: Task<Void, Never>] = [:]
+    /// Chats the owner wrote to while they were being offered a turn: should
+    /// that fail, they don't rest.
+    private var askedAgain: Set<UUID> = []
     private var readingKeys = false
     /// Attachments read back for the next message of a chat.
     private var attachments: [UUID: [Attachment]] = [:]
@@ -186,11 +189,10 @@ final class ChatMessageQueue: ObservableObject {
             case .unreadable: return scheduleRetry()
             case .missing: return await chatIsGone(chat)
             case .found(let session):
-                let taken = await takenByClaudeCode(in: chat, session: session)
-                guard unchecked.contains(chat) else { return }
+                let onHarness = Self.isOnHarness(session)
                 together(in: chat) {
                     for record in chats[chat] ?? [] where record.isOpen {
-                        settle(record.id, in: chat, from: session.turns, wasTaken: taken.contains(record.id))
+                        settle(record.id, in: chat, from: session.turns, onHarness: onHarness)
                     }
                 }
             }
@@ -203,33 +205,12 @@ final class ChatMessageQueue: ObservableObject {
         }
     }
 
-    /// Messages the app was handing over, or had just handed over, when it
-    /// ended, that Claude Code wrote down as received: it runs them to the
-    /// end without the app, tools included.
-    private func takenByClaudeCode(in chat: UUID, session: ChatSessionData) async -> Set<UUID> {
-        let open = (chats[chat] ?? []).filter { record in
-            record.handedOver != nil && !record.status.isFinal && !record.mayHaveActed
-                && !session.turns.contains { $0.holds(phoneMessage: record.id) }
-        }
-        guard let since = open.compactMap(\.handedOver).min(),
-            case .resolved(let runtime)? = AgentManager.shared.effectiveHarness(
-                for: session.agentId ?? Agent.defaultId
-            ), runtime.kind == .claudeCode
-        else { return [] }
-        let received = await Task.detached(priority: .utility) {
-            ClaudeCodeSessionLocator.userMessages(
-                of: chat.uuidString.lowercased(),
-                environment: runtime.environment,
-                since: since
-            )
-        }.value
-        return Set(
-            open.filter { record in
-                let text = record.text ?? ""
-                return received.contains { text.isEmpty || $0.contains(text) }
-            }
-            .map(\.id)
-        )
+    /// Whether the chat runs on Claude Code or Pi: a process of its own that
+    /// finishes what it was given without the app.
+    /// Yes for one that can't be looked up: then nothing is sent twice.
+    private static func isOnHarness(_ chat: ChatSessionData?) -> Bool {
+        guard let chat else { return true }
+        return AgentManager.shared.effectiveHarness(for: chat.agentId ?? Agent.defaultId) != nil
     }
 
     /// The chat was not found. Nothing is erased for that: the store may only
@@ -263,17 +244,11 @@ final class ChatMessageQueue: ObservableObject {
 
     /// Brings a message in line with the transcript `turns`, when no reply to
     /// it runs. Its text stays until `confirm` has seen the turn on the drive.
-    private func settle(_ id: UUID, in chat: UUID, from turns: [ChatTurnData], wasTaken: Bool = false) {
+    private func settle(_ id: UUID, in chat: UUID, from turns: [ChatTurnData], onHarness: Bool = false) {
         let turn = turns.first { $0.holds(phoneMessage: id) }
         update(id, in: chat) { record in
             guard let turn else {
-                guard wasTaken else { return self.settleWithoutTurn(&record) }
-                record.status = .done
-                record.detail = "Claude Code had the message when the app ended. Its answer is not in this chat."
-                record.turnId = nil
-                record.handedOver = nil
-                record.finishedAt = now()
-                return
+                return self.settleWithoutTurn(&record, onHarness: onHarness)
             }
             guard !record.status.isFinal else { return }
             record.turnId = turn.id
@@ -291,7 +266,7 @@ final class ChatMessageQueue: ObservableObject {
     }
 
     /// `settle` for a message whose turn the transcript doesn't have.
-    private func settleWithoutTurn(_ record: inout ChatMessageRecord) {
+    private func settleWithoutTurn(_ record: inout ChatMessageRecord, onHarness: Bool) {
         guard record.text != nil else {
             // It was there and was removed since.
             guard !record.status.isFinal else { return }
@@ -300,10 +275,13 @@ final class ChatMessageQueue: ObservableObject {
             record.finishedAt = now()
             return
         }
-        guard record.status.isFinal || record.mayHaveActed else {
+        let wasTried = record.status == .running || record.handedOver != nil
+        // Claude Code may have it, and nothing on disk says so for certain.
+        let mayBeTaken = !record.status.isFinal && wasTried && (onHarness || record.handedToHarness == true)
+        guard record.status.isFinal || record.mayHaveActed || mayBeTaken else {
             // Nothing came of it: it goes again, unless the app ended each
             // time it was sent.
-            if record.status == .running || record.handedOver != nil { record.attempts = (record.attempts ?? 0) + 1 }
+            if wasTried { record.attempts = (record.attempts ?? 0) + 1 }
             record.handedOver = nil
             let isSpent = record.attempts ?? 0 >= Self.maxAttempts
             record.status = isSpent ? .failed : .queued
@@ -319,7 +297,9 @@ final class ChatMessageQueue: ObservableObject {
             record.status = .failed
             record.reason = .interrupted
         }
+        if mayBeTaken { record.detail = "Osaurus quit while sending it. It may have run." }
         record.turnId = nil
+        record.handedOver = nil
         record.finishedAt = record.finishedAt ?? now()
     }
 
@@ -475,6 +455,7 @@ final class ChatMessageQueue: ObservableObject {
         arrivals.finish(submission.number, chat: chat)
         // The owner is here: a chat that rests after a failed try is asked now.
         HostTurnDelivery.clearRest(chat)
+        if offers[chat] != nil { askedAgain.insert(chat) }
         drain(chat)
         await handing[chat]?.value
         publish([id], in: chat)
@@ -591,6 +572,9 @@ final class ChatMessageQueue: ObservableObject {
 
     func unreadable(in chat: UUID) -> ChatMessageStore.Unreadable? { unreadable[chat] }
 
+    /// Every chat whose messages can't be read, also those not on this Mac.
+    var unreadableChats: [UUID] { unreadable.keys.sorted { $0.uuidString < $1.uuidString } }
+
     /// By the person's choice: moves the chat's unreadable messages out of
     /// the way, so that the phone can send to it again. The file is kept.
     func setUnreadableAside(in chat: UUID) async {
@@ -651,27 +635,30 @@ final class ChatMessageQueue: ObservableObject {
             attachments: ids.flatMap { attachments[$0] ?? [] },
             model: first.model,
             reasoning: first.reasoning,
-            external: batch.contains(where: \.external)
+            external: batch.contains(where: \.external),
+            keys: batch.compactMap(\.key)
         )
         offers[chat] = Offer(messages: ids, ticket: ticket)
         // On disk first: if the app ends during the try, the next launch
         // knows there was one.
-        for id in ids { update(id, in: chat) { $0.handedOver = now() } }
+        let onHarness = Self.isOnHarness(ChatSessionsManager.shared.session(for: chat))
+        for id in ids {
+            update(id, in: chat) { record in
+                record.handedOver = now()
+                record.handedToHarness = onHarness
+            }
+        }
         let text = ChatMessageBatch.text(of: batch)
-        handing[chat] = Task.detached { await self.handOver(ticket, text: text, of: batch, to: chat) }
+        handing[chat] = Task.detached { await self.handOver(ticket, text: text, to: chat) }
     }
 
     /// Offers the turn `drain` made, once the mark is saved.
-    private func handOver(_ ticket: HostTurnTicket, text: String, of batch: [ChatMessageRecord], to chat: UUID) async {
+    private func handOver(_ ticket: HostTurnTicket, text: String, to chat: UUID) async {
         let isMarked = (try? await store.save(chats[chat] ?? [], chat: chat)) != nil
         guard offers[chat]?.ticket === ticket else { return }
         handing[chat] = nil
-        // The key may have been revoked during the save.
-        let isAllowed = batch.allSatisfy { $0.key.map { $0.state == .active } ?? true }
-        guard isMarked, isAllowed, !isQuitting, !ticket.isWithdrawn else {
-            answered(ticket, in: chat, outcome: .busy)
-            if !isAllowed { drain(chat) }
-            return
+        guard isMarked, !isQuitting, !ticket.isWithdrawn else {
+            return answered(ticket, in: chat, outcome: .busy)
         }
         HostTurnDelivery.offer(ticket, text: text, to: chat) { [weak self] outcome in
             self?.answered(ticket, in: chat, outcome: outcome)
@@ -744,6 +731,7 @@ final class ChatMessageQueue: ObservableObject {
     private func answered(_ ticket: HostTurnTicket, in chat: UUID, outcome: HostTurnOutcome) {
         guard let offer = offers[chat], offer.ticket === ticket, let turnId = ticket.turnId else { return }
         offers[chat] = nil
+        let isAskedAgain = askedAgain.remove(chat) != nil
         switch outcome {
         case .accepted:
             started(offer.messages, as: turnId, in: chat)
@@ -754,6 +742,10 @@ final class ChatMessageQueue: ObservableObject {
             Task { @MainActor in await chatIsGone(chat) }
         case .failed:
             lostTry(offer.messages, in: chat)
+        case .busy where isQuitting && ticket.isClaimed && ticket.rejection == nil:
+            // The process may have it, and there is no time left to ask. The
+            // mark stays for the next launch.
+            return
         case .busy:
             takeBack(offer.messages, in: chat)
             if let turns = ticket.alreadySentIn {
@@ -762,10 +754,16 @@ final class ChatMessageQueue: ObservableObject {
             } else if let reason = ticket.rejection {
                 fail(offer.messages, in: chat, reason: reason)
                 drain(chat)
+            } else if ticket.isKeyRefused {
+                drain(chat)
             } else if ticket.isWithdrawn {
                 // One was deleted: the others are still to be offered.
                 HostTurnDelivery.nudge()
             }
+        }
+        if isAskedAgain, outcome == .failed || outcome == .busy {
+            HostTurnDelivery.clearRest(chat)
+            drain(chat)
         }
         scheduleRetry()
     }
@@ -1132,7 +1130,7 @@ final class ChatMessageQueue: ObservableObject {
             await loading?.value
             for offer in offers.values { offer.ticket.withdraw() }
             (chats, offers, attachments, handing) = ([:], [:], [:], [:])
-            (unchecked, checking, unsaved, reading, confirming) = ([], [], [], [], [])
+            (unchecked, checking, unsaved, reading, confirming, askedAgain) = ([], [], [], [], [], [])
             (unreadable, attachmentTries, erased, isQuitting) = ([:], [:], [], false)
             isLoaded = false
             loading = nil

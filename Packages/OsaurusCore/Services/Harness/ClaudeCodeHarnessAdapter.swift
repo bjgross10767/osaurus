@@ -530,35 +530,6 @@ enum ClaudeCodeSessionLocator {
             FileManager.default.fileExists(atPath: project.appendingPathComponent("\(id).jsonl").path)
         }
     }
-
-    /// The text of each message the session took from its user after `since`,
-    /// oldest first. Claude Code writes one down when it begins with it;
-    /// tool results and its own notes are left out.
-    static func userMessages(of id: String, environment: [String: String], since: Date) -> [String] {
-        let projects = configDirectory(environment: environment).appendingPathComponent("projects", isDirectory: true)
-        let folders = try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)
-        let dates = ISO8601DateFormatter()
-        dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return (folders ?? []).flatMap { folder -> [String] in
-            let file = folder.appendingPathComponent("\(id).jsonl")
-            guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return [] }
-            return data.split(separator: UInt8(ascii: "\n")).compactMap { line in
-                guard line.range(of: Data(#""user""#.utf8)) != nil,
-                    let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-                    row["type"] as? String == "user", row["isMeta"] as? Bool != true,
-                    row["isSidechain"] as? Bool != true,
-                    // Written to the millisecond.
-                    let at = (row["timestamp"] as? String).flatMap(dates.date(from:)),
-                    at.addingTimeInterval(0.001) >= since,
-                    let content = (row["message"] as? [String: Any])?["content"]
-                else { return nil }
-                if let text = content as? String { return text }
-                let parts = content as? [[String: Any]] ?? []
-                guard !parts.contains(where: { $0["type"] as? String == "tool_result" }) else { return nil }
-                return parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
-            }
-        }
-    }
 }
 
 /// Per-chat scratch area: the working directory for chats without a folder,

@@ -200,9 +200,16 @@ final class LockableKeychain: KeychainBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: Data] = [:]
     private var locked = false
+    private var hidden = false
     var isLocked: Bool {
         get { lock.withLock { locked } }
         set { lock.withLock { locked = newValue } }
+    }
+
+    /// Says that nothing is there, although it is.
+    var isHidden: Bool {
+        get { lock.withLock { hidden } }
+        set { lock.withLock { hidden = newValue } }
     }
 
     /// Uses it for the queue's files while `body` runs, from an unread key on.
@@ -228,13 +235,14 @@ final class LockableKeychain: KeychainBackend, @unchecked Sendable {
     func copyMatching(_ query: [String: Any]) -> (status: OSStatus, result: AnyObject?) {
         lock.withLock {
             if locked { return (errSecInteractionNotAllowed, nil) }
-            guard let data = items[name(query)] else { return (errSecItemNotFound, nil) }
+            guard !hidden, let data = items[name(query)] else { return (errSecItemNotFound, nil) }
             return (errSecSuccess, data as AnyObject)
         }
     }
     func add(attributes: [String: Any]) -> OSStatus {
         lock.withLock {
             if locked { return errSecInteractionNotAllowed }
+            if items[name(attributes)] != nil { return errSecDuplicateItem }
             items[name(attributes)] = attributes[kSecValueData as String] as? Data
             return errSecSuccess
         }

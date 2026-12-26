@@ -2,6 +2,7 @@
 
 import Foundation
 import Security
+import SwiftUI
 import Testing
 
 @testable import OsaurusCore
@@ -105,7 +106,7 @@ struct ChatMessagesStoreTests {
         }
     }
 
-    @Test("with their key gone the messages stay, are told of, and no new key is made over them")
+    @Test("with their key gone the messages stay and are told of, and other chats go on with a new key")
     func keyMissing() async throws {
         try await PhoneChat.run {
             let (chat, other) = (PhoneChat(), PhoneChat())
@@ -122,12 +123,21 @@ struct ChatMessagesStoreTests {
                 #expect(FileManager.default.fileExists(atPath: file(chat.id).path) && setAside().isEmpty)
                 #expect(ChatMessageQueue.shared.unreadable(in: chat.id) == .forGood)
                 #expect(await chat.list().code == "storage_failed")
-                // Nor by a message for another chat.
-                #expect(try await other.post(UUID(), "no key").code == "storage_failed")
+                // Reading made no key.
                 #expect(backend.all().isEmpty)
+                let kept = try Data(contentsOf: file(chat.id))
+                #expect(try await other.post(UUID(), "from now on").status == 202)
+                try await other.settled()
+                #expect(other.sent == ["from now on"] && !backend.all().isEmpty)
+                #expect(try await chat.post(UUID(), "not over them").code == "storage_failed")
+                await ChatMessageQueue.shared._reloadForTesting()
+                #expect(try Data(contentsOf: file(chat.id)) == kept)
+                #expect(ChatMessageQueue.shared.unreadable(in: chat.id) == .forGood)
+                #expect(ChatMessageQueue.shared.unreadable(in: other.id) == nil)
 
                 // The Keychain comes back: nothing was lost.
                 backend.replaceAll(items)
+                ChatMessageSeal._forgetKeyForTesting()
                 HostTurnDelivery.nudge()
                 try await waitUntil { chat.status(client) != nil }
                 try await chat.settled()
@@ -142,6 +152,45 @@ struct ChatMessagesStoreTests {
                 #expect(!backend.all().isEmpty && setAside().count == 1)
                 try await chat.settled()
             }
+        }
+    }
+
+    @Test("a key the Keychain has after all is never replaced by a new one")
+    func keyHidden() async throws {
+        try await PhoneChat.run {
+            let (chat, other) = (PhoneChat(), PhoneChat())
+            try await LockableKeychain.run { backend in
+                try await chat.busy()
+                try await chat.post(UUID(), "keep me")
+                let items = backend.all()
+                backend.isHidden = true
+                ChatMessageSeal._forgetKeyForTesting()
+                try await relaunch(chat)
+                #expect(try await other.post(UUID(), "not yet").code == "storage_failed")
+                #expect(backend.all() == items)
+                backend.isHidden = false
+                HostTurnDelivery.nudge()
+                try await waitUntil { chat.sent == ["typed on the Mac", "keep me"] }
+                try await chat.settled()
+            }
+        }
+    }
+
+    @Test("Settings lists every chat whose messages can't be read, also one not on this Mac, until set aside")
+    func shownInSettings() async throws {
+        try await PhoneChat.run {
+            @MainActor func height() -> CGFloat {
+                NSHostingView(rootView: UnreadablePhoneMessages()).fittingSize.height
+            }
+            #expect(height() == 0)
+            try FileManager.default.createDirectory(at: ChatMessageStore.folder, withIntermediateDirectories: true)
+            let gone = UUID()
+            try Data("damaged".utf8).write(to: file(gone))
+            await ChatMessageQueue.shared._reloadForTesting()
+            #expect(ChatMessageQueue.shared.unreadableChats == [gone])
+            #expect(height() > 0)
+            await ChatMessageQueue.shared.setUnreadableAside(in: gone)
+            #expect(height() == 0 && setAside().count == 1)
         }
     }
 

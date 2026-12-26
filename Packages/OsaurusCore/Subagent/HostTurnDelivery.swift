@@ -16,6 +16,9 @@ final class HostTurnTicket {
     var owner: OwnerTurn?
     /// Why the chat can never take the message, when that is so.
     var rejection: ChatMessageRecord.Reason?
+    /// An access key of the owner's messages is not known to be good any
+    /// more. The queue finds out which.
+    var isKeyRefused = false
     /// The transcript, when some of the owner's messages turned out to be in
     /// it already. Nothing was sent then.
     var alreadySentIn: [ChatTurnData]?
@@ -271,7 +274,9 @@ enum HostTurnDelivery {
         }
         guard handle != nil else { return answered(false) }
         let taken = await ticket.wasTaken()
-        guard !ticket.isWithdrawn, ticket.rejection == nil, ticket.alreadySentIn == nil else { return .busy }
+        guard !ticket.isWithdrawn, !ticket.isKeyRefused, ticket.rejection == nil, ticket.alreadySentIn == nil else {
+            return .busy
+        }
         return answered(taken, failed: ticket.failed)
     }
 

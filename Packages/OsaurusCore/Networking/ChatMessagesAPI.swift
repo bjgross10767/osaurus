@@ -128,6 +128,11 @@ enum ChatMessagesAPI {
             code: "built_in_agent_not_exposable",
             message: "This agent's chats are only available inside the Osaurus app."
         )
+        static let keyNotAccepted = Refusal(
+            status: .forbidden,
+            code: "key_not_accepted",
+            message: "The access key is not on this Mac's own list, or was revoked. Create one on this Mac."
+        )
         static let tooManyStreams = Refusal(
             status: .tooManyRequests,
             code: "too_many_streams",
@@ -358,6 +363,9 @@ enum ChatMessagesAPI {
     ) async -> Result<ChatsAPI.Reply, Refusal> {
         let body: Body
         do { body = try parse(data) } catch { return .failure(error) }
+        // The gate goes by the signature, which a key made on another Mac of
+        // the owner's has too. Its message would only fail when its turn came.
+        if let state = key?.state, state != .active, state != .unknown { return .failure(.keyNotAccepted) }
         let submission = ChatMessageQueue.Submission(
             chat: chat,
             client: body.client,

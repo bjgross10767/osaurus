@@ -688,6 +688,32 @@ struct ChatMessagesQueueTests {
         }
     }
 
+    @Test("a key revoked while its run waits for a slot stops the message, and the next one goes")
+    func revokedWhileItsRunWaits() async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            LiveChatSessionRegistry.shared._resetForTesting()
+            let scheduler = TaskScheduler.shared
+            let taken = (0 ..< scheduler.store.policy(for: TaskQueue.defaultID).maxConcurrent).map { _ in UUID() }
+            for id in taken { scheduler.occupy(id) }
+            defer { for id in taken { scheduler.finish(id) } }
+            let (lost, client, next) = (self.key(), UUID(), UUID())
+            try await chat.post(client, "from the lost phone", key: lost)
+            try await waitUntil { BackgroundTaskManager.shared.backgroundTasks[chat.id]?.status == .queued }
+            try await chat.post(next, "mine", key: self.key())
+            RevocationStore.shared.revokeKey(address: lost.issuer, nonce: lost.nonce)
+            for id in taken { scheduler.finish(id) }
+            try await waitUntil(timeout: .seconds(30)) { [client, next].allSatisfy { chat.status($0)?.isFinal == true } }
+            #expect(await chat.message(client)?["reason"] as? String == "key_revoked")
+            #expect(await chat.message(client)?["text"] as? String == "from the lost phone")
+            try await chat.settled()
+            let turns = try #require(ChatSessionStore.load(id: chat.id)).turns.filter { $0.role == .user }
+            #expect(turns.dropFirst().map(\.content) == ["mine"])
+            try await waitUntil { BackgroundTaskManager.shared.backgroundTasks[chat.id]?.status.isActive != true }
+            BackgroundTaskManager.shared.finalizeTask(chat.id)
+        }
+    }
+
     @Test("while the list of keys can't be read messages wait, and one deleted from it stops them")
     func unknownKey() async throws {
         try await PhoneChat.run {

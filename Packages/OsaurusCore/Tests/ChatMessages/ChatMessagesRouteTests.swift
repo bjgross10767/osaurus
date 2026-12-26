@@ -311,6 +311,39 @@ struct ChatMessagesRouteTests {
         }
     }
 
+    @Test("a key of the owner's that is not on this Mac's list, or revoked there, is refused at once")
+    func unlistedKey() async throws {
+        try await withListedKey { server, chat, phone, info in
+            try await chat.busy()
+            func post(_ headers: [String: String]) async throws -> Routes.Response {
+                try await Routes.send(
+                    server,
+                    "POST",
+                    "/chats/\(chat.id.uuidString)/messages",
+                    headers: headers,
+                    body: message("hi")
+                )
+            }
+            let elsewhere = try Routes.ownerKey()
+            let refused = try await post(elsewhere)
+            #expect(refused.status == 403 && refused.text.contains("key_not_accepted"), "\(refused.text)")
+            #expect(ChatMessageQueue.shared.currentMessages(in: chat.id).isEmpty)
+            #expect(try await post(phone).status == 202)
+
+            // The revocations could not be read at launch: the list knows.
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let list = try encoder.encode([info.withRevoked()])
+            Keychain.write(service: OsaurusKeychainServices.accessKeys, account: "key-metadata", data: list)
+            APIKeyManager.shared.reload()
+            #expect(APIKeyManager.shared.knows(nonce: info.nonce) == false)
+            #expect(try await post(phone).status == 403)
+            chat.replies.endAll()
+            try await chat.settled()
+            #expect(chat.sent == ["typed on the Mac"])
+        }
+    }
+
     @Test(
         "a stream ends when its key does, and one revoked while the request came in never begins",
         .timeLimit(.minutes(1))

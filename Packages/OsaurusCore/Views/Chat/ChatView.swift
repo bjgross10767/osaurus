@@ -8215,6 +8215,10 @@ final class ChatSession: ObservableObject {
         turnId: UUID,
         ticket: HostTurnTicket
     ) -> HostTurnAnswer {
+        guard owner.keys.allSatisfy({ $0.state == .active }) else {
+            ticket.isKeyRefused = true
+            return .refused
+        }
         guard isFreeForOwnerTurn else { return .refused }
         if turns.contains(where: { turn in
             owner.messageIds.contains { turn.id == $0 || turn.phoneMessageIds?.contains($0) == true }

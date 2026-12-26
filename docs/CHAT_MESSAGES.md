@@ -78,25 +78,34 @@ still `queued` on disk.
 
 - **Lost try.** The process could not start, quit or ignored the text: the turn leaves the chat, the reply ends with
   `reason: not_taken`, and the messages are offered again with the same turn id, after a rest of 20 seconds that doubles
-  each time. A new message from the owner ends the rest. So does a run a closed chat refuses without a reason to wait.
+  each time. A new message from the owner ends the rest, also one that came during the try. A run a closed chat refuses
+  without a reason to wait is a lost try too.
 - **Four lost tries** (`ChatMessageQueue.maxAttempts`, the relay's number; the count is saved): `failed`,
   `not_delivered`. It never goes again by itself.
 - **Stopped by the owner:** `failed`, `stopped`, whether the process had it or not. The turn stays in the chat.
-- **Osaurus quits:** the messages stay in line for the next launch.
+- **Osaurus quits:** messages not yet offered stay in line for the next launch. One the process was given and hasn't
+  confirmed keeps its mark (below).
 
 Waiting for a busy chat is not a try and has no limit.
 
 **The app ends during a try.** The record is marked (`handedOver`) and saved before the chat is offered the message, and
-the mark goes when the try is over. A mark still there at launch counts as a lost try, so a message that takes the app
-down with it stops after four. First the transcript is asked, then, for a Claude Code chat, its own session file
-(`ClaudeCodeSessionLocator.userMessages`): Claude Code runs what it has to the end without Osaurus. Written down there
-after the mark, the message is `done` and not sent again.
+the mark goes when the try is over. At launch the transcript is asked first. A mark still there and no turn means:
+
+- **Claude Code or Pi chat** (then or now): `failed`, `interrupted`, with its text. The process finishes what it has
+  without Osaurus, and nothing on disk says for certain whether it had this: Claude Code's session file keeps some
+  messages in another form, and has lines that look like messages and aren't. So it is neither called done nor sent
+  again. The owner decides.
+- **Native chat:** a lost try, as nothing runs without the app. One that takes the app down with it stops after four.
 
 ## The key it came with
 
 A record holds the id of its access key (`ChatMessageKey`: nonce, issuer, counter, expiry; never the key). It is checked
-when the message's turn comes and again after the mark is saved, right before the offer. Revoked, deleted or expired: the
-message fails with its text. While the Mac's list of keys can't be read, it waits.
+when the request comes, when the message's turn comes, and as the turn enters the chat (`ChatSession.takeOwnerTurn`), since
+a closed chat's run can wait long for its slot. Revoked, deleted or expired: the message fails with its text. While the
+Mac's list of keys can't be read, it waits.
+
+A key with a good signature that is not on this Mac's own list (made on another Mac with the same Osaurus ID) is refused
+with `403`, `key_not_accepted`.
 
 ## Never lost, never twice
 
@@ -108,9 +117,9 @@ message fails with its text. While the Mac's list of keys can't be read, it wait
   sync core's database runs in SQLite's WAL mode, where a commit can be read back and still be lost with the power, so
   `ChatTranscriptFlush` flushes its log (and new attachments) with `F_FULLFSYNC` first. After a relaunch every
   unfinished message is compared with the transcript first. Its turn is there: it is not sent again, and ends `done` when
-  the reply was saved whole, else `failed` (`interrupted`). It is not there: it waits again, unless its reply had been
-  running for 2 seconds or more without being found, when tools may have run; then it is `interrupted` too, and keeps
-  its text.
+  the reply was saved whole, else `failed` (`interrupted`). It is not there: it waits again, unless a Claude Code or Pi
+  process may have it (above) or its reply had been running for 2 seconds or more without being found, when tools may
+  have run; then it is `interrupted` too, and keeps its text.
 - **A failed message the chat doesn't have keeps its text and files** (`ChatMessageRecord.isUndelivered`, `turn_id`
   `null`), without a time limit, and counts toward the 50. The owner sends it again with the same id, which replaces the
   record and starts its tries over, or takes it back.
@@ -133,11 +142,16 @@ Keychain too, so an old genuine copy is refused.
 
 **A file that can't be used stays where it is**: damaged, not this app's, an old copy, or its key is gone. It is never
 taken for an empty queue: the chat's queue answers `storage_failed`, takes nothing in and sends nothing, and a notice in
-that chat on the Mac says so. There the person can set it aside (moved to `set-aside/`, kept), after which the phone can
-send to the chat again. Reading never makes a key, and saving makes one only while there is no sealed file: a new key
-would make the old files unreadable for good. Until then no chat takes messages from the phone.
+that chat on the Mac says so. The Access Keys tab (Server → Network & Access) lists all such chats, also those not on this Mac any more.
+In both places the person can set the file aside (moved to `set-aside/`, kept), after which the phone can send to the
+chat again.
 
-**A locked Keychain** says nothing about a file. It is tried again by itself.
+**A lost key** concerns only the chats whose files it sealed. Reading never makes a key. The next save for another chat
+makes a new one, which changes nothing for the old files: they can't be read without their own key, stay as they are, and
+open again if the Keychain is restored. A new key is only ever added (`Keychain.addItem`), never put in place of one.
+
+**A locked Keychain** says nothing about a file. It is tried again by itself. Until then no chat takes messages
+from the phone, as there may be a key.
 
 **Encrypted** when at-rest encryption is on, and converted with the rest of the storage
 (`StorageDatabaseCatalog.policyAwareDirectories`). A plaintext file next to an encrypted one is set aside.

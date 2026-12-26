@@ -1,6 +1,34 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "A chat that is not on this Mac" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Chat, der nicht auf diesem Mac ist"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 Mac에 없는 채팅"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чат, которого нет на этом Mac"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不在这台 Mac 上的聊天"
+          }
+        }
+      }
+    },
     "Computer Use runs only from a chat open on this Mac, never from an automation, a channel, or the API." : {
       "comment" : "Refusal when a harness agent calls Computer Use from a turn no person started in a chat window (HarnessComputerUse.swift).",
       "localizations" : {
@@ -137,6 +165,34 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "PreToolUse 掛鉤允許了此呼叫。"
+          }
+        }
+      }
+    },
+    "macOS doesn't give Osaurus their key now. It keeps trying." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS gibt Osaurus ihren Schlüssel gerade nicht. Osaurus versucht es weiter."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지금은 macOS가 Osaurus에 해당 키를 제공하지 않습니다. 계속 시도합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS сейчас не даёт Osaurus их ключ. Попытки продолжаются."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 目前不向 Osaurus 提供其密钥。Osaurus 会继续尝试。"
           }
         }
       }
@@ -417,6 +473,62 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Osaurus 無法讀取該檔案。"
+          }
+        }
+      }
+    },
+    "Set Aside" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beiseitelegen"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "따로 보관"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отложить"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移到一旁"
+          }
+        }
+      }
+    },
+    "Some messages from your phone can't be read" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige Nachrichten von deinem Telefon können nicht gelesen werden"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "휴대폰에서 보낸 일부 메시지를 읽을 수 없습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Некоторые сообщения с телефона не удаётся прочитать"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取部分来自你手机的消息"
           }
         }
       }
@@ -1763,6 +1875,34 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "在 Claude Code 回報之前，視窗大小會依模型名稱估算。"
+          }
+        }
+      }
+    },
+    "They are kept, and none is sent. Your phone can't send to these chats." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie bleiben erhalten, und keine wird gesendet. Dein Telefon kann nicht an diese Chats senden."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "메시지는 보관되며 전송되지 않습니다. 휴대폰에서 이 채팅으로 보낼 수 없습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Они сохранены, и ни одно не отправляется. Телефон не может отправлять сообщения в эти чаты."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些消息会保留，不会发送。你的手机无法向这些聊天发送消息。"
           }
         }
       }

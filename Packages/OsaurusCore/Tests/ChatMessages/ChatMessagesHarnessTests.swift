@@ -203,61 +203,100 @@ struct ChatMessagesHarnessTests {
         }
     }
 
-    /// What Claude Code writes down when it begins with a message.
-    private func writeSession(_ claude: ScriptedClaude, _ chat: PhoneChat, _ text: String, at date: Date) throws {
+    enum AfterTheCrash: CaseIterable, Sendable {
+        /// Claude Code's own file says nothing that helps.
+        case nothing
+        /// It has a line that contains the text, and is not the message.
+        case taskNotification
+        /// It has the message, without the space the phone sent at its end.
+        case trimmed
+        case agentIsNativeNow
+        case onPi
+    }
+
+    @Test(
+        "after a crash in the handover a message is neither sent again nor called done: the owner decides",
+        arguments: AfterTheCrash.allCases
+    )
+    func crashInTheHandover(_ found: AfterTheCrash) async throws {
+        try await withClaude { chat, claude in
+            let client = UUID()
+            let text = found == .trimmed ? "run once " : "run once"
+            try await chat.post(client, text)
+            _ = try await claude.message(2)
+            let record = try #require(await chat.saved(client))
+            // Known before Claude Code says it has it.
+            #expect(record.status == .queued && record.handedOver != nil)
+            try claude.emit(Frame.exit)
+            // The live chat's own answer first, with the rest it brings.
+            try await waitUntil { ChatMessageQueue.shared.currentMessages(in: chat.id).last?.attempts == 1 }
+            try await chat.idle()
+            ChatMessageStore.shared.flushSync(timeout: 5)
+            HostTurnDelivery.clearRest(chat.id)
+            await ChatMessageQueue.shared._reloadForTesting(empty: true)
+            switch found {
+            case .nothing: break
+            case .taskNotification: try writeSession(claude, chat, "<task-notification>run once</task-notification>")
+            case .trimmed: try writeSession(claude, chat, "run once")
+            case .agentIsNativeNow:
+                AgentManager.shared.updateRuntime(.builtIn, for: try #require(chat.session.agentId))
+            case .onPi:
+                var runtime = claude.runtime
+                runtime.kind = .piRPC
+                HarnessRuntimeStore.shared.upsert(runtime)
+            }
+            // As the disk was when the app ended.
+            try await ChatMessageStore.shared.save([record], chat: chat.id)
+            for _ in 1 ... 2 {
+                await chat.relaunch()
+                try await waitUntil { chat.status(client)?.isFinal == true }
+                HostTurnDelivery.nudge()
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(claude.received(process: 2).isEmpty && chat.sent == ["go"])
+                let row = try #require(await chat.message(client))
+                #expect(row["status"] as? String == "failed" && row["reason"] as? String == "interrupted")
+                #expect(row["turn_id"] is NSNull && row["text"] as? String == text)
+                ChatMessageStore.shared.flushSync(timeout: 5)
+            }
+            guard found == .nothing else { return }
+            // The owner sends it again.
+            #expect(try await chat.post(client, text).status == 202)
+            let id = try await claude.message(process: 2)
+            try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]), process: 2)
+            try await chat.settled()
+            #expect(chat.status(client) == .done)
+        }
+    }
+
+    /// A `user` row in Claude Code's own session file, written now.
+    private func writeSession(_ claude: ScriptedClaude, _ chat: PhoneChat, _ text: String) throws {
         let folder = claude.directory.appendingPathComponent("projects/p")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let dates = ISO8601DateFormatter()
         dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let row: [String: Any] = [
-            "type": "user", "uuid": UUID().uuidString, "timestamp": dates.string(from: date),
-            "message": ["role": "user", "content": [["type": "text", "text": text]]],
+            "type": "user", "uuid": UUID().uuidString, "timestamp": dates.string(from: Date()),
+            "message": ["role": "user", "content": text],
         ]
         var line = try JSONSerialization.data(withJSONObject: row)
         line.append(UInt8(ascii: "\n"))
         try line.write(to: folder.appendingPathComponent("\(chat.id.uuidString.lowercased()).jsonl"))
     }
 
-    @Test(
-        "after a crash in the handover, a message Claude Code wrote down is done, any other is tried again",
-        arguments: [true, false]
-    )
-    func crashInTheHandover(wasTaken: Bool) async throws {
+    @Test("a message that comes just as a try fails takes the lost one along at once")
+    func newMessageDuringAFailingTry() async throws {
         try await withClaude { chat, claude in
-            let client = UUID()
-            try await chat.post(client, "run once")
+            let (first, second) = (UUID(), UUID())
+            try await chat.post(first, "one")
             _ = try await claude.message(2)
-            let record = try #require(await chat.saved(client))
-            // Known before Claude Code says it has it.
-            #expect(record.status == .queued)
-            let handedOver = try #require(record.handedOver)
+            try await chat.post(second, "two")
             try claude.emit(Frame.exit)
-            // The live chat's own answer first, with the rest it brings.
-            try await waitUntil { ChatMessageQueue.shared.currentMessages(in: chat.id).last?.attempts == 1 }
-            try await chat.idle()
-            // As the disk was when the app ended.
-            ChatMessageStore.shared.flushSync(timeout: 5)
-            // The same words from before that don't count.
-            try writeSession(claude, chat, "run once", at: handedOver.addingTimeInterval(wasTaken ? 0.05 : -60))
-            HostTurnDelivery.clearRest(chat.id)
-            await ChatMessageQueue.shared._reloadForTesting(empty: true)
-            try await ChatMessageStore.shared.save([record], chat: chat.id)
-            await chat.relaunch()
-            if wasTaken {
-                try await waitUntil { chat.status(client) == .done }
-                HostTurnDelivery.nudge()
-                try await Task.sleep(for: .milliseconds(300))
-                #expect(claude.received(process: 2).isEmpty)
-                let row = try #require(await chat.message(client))
-                #expect(row["turn_id"] is NSNull && row["text"] as? String == "run once")
-                try await chat.settled()
-            } else {
-                let id = try await claude.message(process: 2)
-                #expect(ChatMessageQueue.shared.currentMessages(in: chat.id).last?.attempts == 1)
-                try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]), process: 2)
-                try await chat.settled()
-                #expect(chat.status(client) == .done)
-            }
+            // The rest after a lost try is 20 seconds, longer than this waits.
+            let id = try await claude.message(process: 2)
+            #expect(chat.sent == ["go", "one\n\ntwo"])
+            try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]), process: 2)
+            try await chat.settled()
+            #expect(chat.status(first) == .done && chat.status(second) == .done)
         }
     }
 
@@ -297,7 +336,7 @@ struct ChatMessagesHarnessTests {
         }
     }
 
-    @Test("quitting while Claude Code hasn't taken the message keeps it in line")
+    @Test("quitting while Claude Code hasn't said it has the message leaves it to the owner")
     func quits() async throws {
         try await withClaude { chat, claude in
             let client = UUID()
@@ -305,12 +344,20 @@ struct ChatMessagesHarnessTests {
             _ = try await claude.message(2)
             ChatMessageQueue.shared.quit()
             chat.session.stop()
+            try claude.emit(Frame.initFrame, Frame.result(error: "aborted"))
+            // The chat has given the message back before the app is gone.
+            let id = ChatMessageRecord.messageId(chatId: chat.id, clientId: client)
+            try await waitUntil { !ChatMessageQueue.shared.isBeingTaken(id, in: chat.id) }
+            ChatMessageStore.shared.flushSync(timeout: 5)
+            #expect(await chat.saved(client)?.handedOver != nil)
             await chat.relaunch()
             #expect(await userTurns(chat).count == 2)
             HostTurnDelivery.clearRest(chat.id)
-            try await waitUntil { ChatReplies.current(in: chat.id) == nil || claude.messageIds().count > 2 }
-            HostTurnDelivery.nudge()
-            try claude.emit(Frame.initFrame, Frame.result(error: "aborted"))
+            try await waitUntil { chat.status(client) == .failed }
+            #expect(await chat.message(client)?["reason"] as? String == "interrupted")
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(claude.messageIds().count == 2)
+            #expect(try await chat.post(client, "one").status == 202)
             let again = try await claude.message(3)
             try claude.emit(Frame.initFrame, Frame.text("here"), Frame.result([again]))
             try await chat.settled()

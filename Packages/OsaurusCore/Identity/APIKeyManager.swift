@@ -221,12 +221,12 @@ public final class APIKeyManager: @unchecked Sendable {
             && !knownAgentAddressesLower.contains(info.aud.lowercased())
     }
 
-    /// Whether a key with this nonce is on the list; nil while the list
+    /// Whether a key with this nonce is on the list, not revoked; nil while the list
     /// can't be read. True where the Keychain is off (test runs), which has
     /// no list.
     func knows(nonce: String) -> Bool? {
         queue.sync {
-            if keys.contains(where: { $0.nonce == nonce }) { return true }
+            if let key = keys.first(where: { $0.nonce == nonce }) { return !key.revoked }
             if !keys.isEmpty { return false }
             switch lastRead {
             case .found, .notFound: return false
