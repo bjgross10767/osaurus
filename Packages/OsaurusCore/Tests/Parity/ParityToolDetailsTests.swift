@@ -305,10 +305,12 @@ struct ParityToolDetailsTests {
             var (chat, key) = try Self.chat(calls: [native])
             chat.turns[1].toolResults = ["n": "it is \(Self.value)"]
             chat.turns[1].thinking = "is it \(Self.value)?"
+            // Other suites leave made up keys with the default agent.
+            let agent = UUID()
+            chat.agentId = agent
             ChatSessionsManager.shared.save(chat)
             let store = CredentialStore.makeIsolated()
             try await CredentialStore.$taskLocalStore.withValue(store) {
-                let agent = Agent.defaultId
                 _ = store.save(
                     "PLAIN",
                     scope: .agent(agent),
