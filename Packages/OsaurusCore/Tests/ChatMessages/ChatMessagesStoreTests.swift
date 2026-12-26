@@ -210,7 +210,8 @@ struct ChatMessagesStoreTests {
                 backend.deny()
                 #expect(height() == 0)
                 if phoneTried {
-                    #expect(try await chat.post(UUID(), "no").code == "storage_failed")
+                    let answer = try await chat.post(UUID(), "no")
+                    #expect(answer.code == "storage_failed")
                 } else {
                     await ChatMessageQueue.shared.checkKey()
                 }
