@@ -694,36 +694,36 @@
         }
       }
     },
-    "Osaurus couldn't delete them from this chat. Try again." : {
+    "Osaurus couldn't delete all of them from this chat. Try again." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Osaurus konnte sie nicht aus diesem Chat löschen. Versuche es erneut."
+            "value" : "Osaurus konnte nicht alle aus diesem Chat löschen. Versuche es erneut."
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Osaurus가 이 채팅에서 메시지를 삭제하지 못했습니다. 다시 시도하세요."
+            "value" : "Osaurus가 이 채팅에서 일부 메시지를 삭제하지 못했습니다. 다시 시도하세요."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Osaurus не удалось удалить их из этого чата. Попробуйте ещё раз."
+            "value" : "Osaurus не удалось удалить все сообщения из этого чата. Попробуйте ещё раз."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Osaurus 无法从此聊天中删除这些消息。请重试。"
+            "value" : "Osaurus 无法从此聊天中删除全部消息。请重试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Osaurus 無法從此聊天中刪除這些訊息。請再試一次。"
+            "value" : "Osaurus 無法從此聊天中刪除全部訊息。請再試一次。"
           }
         }
       }
@@ -16813,36 +16813,36 @@
         }
       }
     },
-    "Messages not deleted" : {
+    "Some messages weren't deleted" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nachrichten nicht gelöscht"
+            "value" : "Einige Nachrichten wurden nicht gelöscht"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "메시지가 삭제되지 않음"
+            "value" : "일부 메시지가 삭제되지 않음"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Сообщения не удалены"
+            "value" : "Некоторые сообщения не удалены"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "消息未删除"
+            "value" : "部分消息未删除"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "訊息未刪除"
+            "value" : "部分訊息未刪除"
           }
         }
       }

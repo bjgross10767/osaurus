@@ -5053,7 +5053,8 @@ final class ChatSession: ObservableObject {
     }
 
     enum TurnDeletion {
-        /// The store refused: the turns are still there, and still shown.
+        /// The store refused, at the first turn or a later one: all of them
+        /// are still shown.
         case failed
         case done
     }
@@ -5066,8 +5067,8 @@ final class ChatSession: ObservableObject {
         if isSendActiveForComposer { stop() }
         guard delete(self)(turnId) == .failed else { return }
         ToastManager.shared.errorLocalized(
-            "Messages not deleted",
-            message: "Osaurus couldn't delete them from this chat. Try again."
+            "Some messages weren't deleted",
+            message: "Osaurus couldn't delete all of them from this chat. Try again."
         )
     }
 
@@ -5082,6 +5083,7 @@ final class ChatSession: ObservableObject {
     /// turns for a chat not read yet, and a stored turn this window doesn't
     /// have for one it removed.
     private func deleteTurns(at offsets: IndexSet) -> TurnDeletion {
+        let shownBefore = turns
         var kept = turns
         kept.remove(atOffsets: offsets)
         var left = 0
@@ -5094,6 +5096,15 @@ final class ChatSession: ObservableObject {
             }
         }
         turns = kept
+        if let sessionId {
+            // Another window's next save would store them again.
+            let deleted = Set(offsets.map { shownBefore[$0].id })
+            for other in ChatWindowManager.shared.sessions(forSessionId: sessionId)
+            where other !== self && !other.isSendActiveForComposer {
+                other.turns.removeAll { deleted.contains($0.id) }
+                other.rebuildVisibleBlocks()
+            }
+        }
         guard kept.allSatisfy(\.isRemotePreview) else {
             isDirty = true
             rebuildVisibleBlocks()

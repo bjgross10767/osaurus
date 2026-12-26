@@ -508,7 +508,7 @@ enum ChatsAPI {
     }
 
     private static var turnsNotDeleted: Reply {
-        .error(.internalServerError, type: "server_error", "The turns could not be deleted. Try again.")
+        .error(.internalServerError, type: "server_error", "Not every turn could be deleted. Try again.")
     }
 
     /// The secret values the chat's agent can put in a sandbox exec, the

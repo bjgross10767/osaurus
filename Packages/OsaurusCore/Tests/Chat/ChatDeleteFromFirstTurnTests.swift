@@ -388,6 +388,20 @@ struct ChatDeleteFromFirstTurnTests {
         }
     }
 
+    @Test func anotherWindowDoesNotPutTheTurnsBack() async throws {
+        try await withOpenChat { live, data, _ in
+            let window = ChatWindowState(windowId: UUID(), agentId: Agent.defaultId, sessionData: data)
+            await ChatWindowManager.shared.withRegisteredWindowStateForTesting(window) {
+                #expect(window.session !== live && window.session.turns.count == 4)
+                live.deleteByOwner(data.turns[2].id, ChatSession.deleteTurn)
+                #expect(window.session.turns.count == 2)
+                window.session.save()
+                #expect(SyncConversationStore.shared.loadSession(id: data.id)?.turns.count == 2)
+                window.cleanup()
+            }
+        }
+    }
+
     // MARK: - A first message called off
 
     private func sendAndCallOff(_ live: ChatSession) async throws {

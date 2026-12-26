@@ -1125,6 +1125,8 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
                 if lock.withLock({ known[id]?.isEmpty == false }) {
                     throw SyncConversationStoreError.conversationNotFound
                 }
+                // The lookup hides a failed read, which this repeats.
+                _ = try core.conversations()
                 return TurnRemoval()
             }
             // Read now, not from the index: what is left decides whether the chat is empty.
