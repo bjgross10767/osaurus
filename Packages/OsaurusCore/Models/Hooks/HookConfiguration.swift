@@ -16,6 +16,7 @@ import Foundation
 public enum HookEventName: String, CaseIterable, Sendable, Codable {
     case preToolUse = "PreToolUse"
     case postToolUse = "PostToolUse"
+    case postToolUseFailure = "PostToolUseFailure"
     case userPromptSubmit = "UserPromptSubmit"
     case stop = "Stop"
     case sessionStart = "SessionStart"
@@ -24,7 +25,7 @@ public enum HookEventName: String, CaseIterable, Sendable, Codable {
     /// a matcher on the others, and so does Osaurus.
     var supportsMatcher: Bool {
         switch self {
-        case .preToolUse, .postToolUse, .sessionStart: return true
+        case .preToolUse, .postToolUse, .postToolUseFailure, .sessionStart: return true
         case .userPromptSubmit, .stop: return false
         }
     }
@@ -32,7 +33,7 @@ public enum HookEventName: String, CaseIterable, Sendable, Codable {
     /// Claude Code event names Osaurus does not fire yet. A `hooks.json`
     /// entry for one of them is reported as a warning, not an error.
     static let knownUnsupportedNames: Set<String> = [
-        "PostToolUseFailure", "PostToolBatch", "PermissionRequest", "PermissionDenied",
+        "PostToolBatch", "PermissionRequest", "PermissionDenied",
         "Notification", "SubagentStart", "SubagentStop", "SessionEnd", "PreCompact",
         "PostCompact", "StopFailure", "Interrupt", "Setup", "InstructionsLoaded",
         "UserPromptExpansion", "PreSkillShellCommand", "MessageDisplay", "TaskCreated",

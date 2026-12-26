@@ -183,6 +183,26 @@ struct ClaudeCodeRateLimitStoreTests {
         #expect(e.runtimeName == "Work")
     }
 
+    @Test func codecRecordsEveryWindowButNotesOnlyTheReportedOne() async throws {
+        let url = tempFile()
+        let s = store(url)
+        let codec = ClaudeCodeHarnessCodec(runtime: .builtInClaudeCode, rateLimitStore: s)
+        let decoded = codec.decode(
+            line: Data(
+                #"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day","unifiedWindows":{"seven_day":{"utilization":0.49,"status":"allowed"},"five_hour":{"utilization":0.9,"status":"allowed_warning"}}}}"#
+                    .utf8
+            )
+        )
+        #expect(decoded.events.isEmpty)
+        var usage: [String: Double] = [:]
+        for _ in 0 ..< 100 where usage.count < 2 {
+            try await Task.sleep(for: .milliseconds(20))
+            let limits = (try? read(url))?["limits"] as? [[String: Any]] ?? []
+            for row in limits { usage[row["rate_limit_type"] as? String ?? ""] = row["utilization"] as? Double }
+        }
+        #expect(usage == ["seven_day": 0.49, "five_hour": 0.9])
+    }
+
     @Test func codecRecordsRateLimitFrames() async throws {
         let url = tempFile()
         let s = store(url)

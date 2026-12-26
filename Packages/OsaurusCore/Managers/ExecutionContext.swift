@@ -190,7 +190,10 @@ public final class ExecutionContext: ObservableObject {
         // workspace mode: the first turn's mode is the conversation's
         // contract, so a `continue:` passing another mode (or none) keeps it
         // and the tool surface and cached prefix stay the same.
-        if liveSession == nil { session.load(from: existing) }
+        if liveSession == nil {
+            session.hasComposer = false
+            session.load(from: existing)
+        }
         if existing.source == .delegation, session.delegationWorkspaceMode == nil, existing.turns.isEmpty {
             session.delegationWorkspaceMode = delegationWorkspaceMode
         }
@@ -282,8 +285,7 @@ public final class ExecutionContext: ObservableObject {
         generationOverrides: ChatTurnOverrides? = nil,
         attachments: [Attachment] = []
     ) async -> String? {
-        do { try generationOverrides?.validate(forWorkspaceAgent: workspaceTarget != nil) }
-        catch {
+        do { try generationOverrides?.validate(forWorkspaceAgent: workspaceTarget != nil) } catch {
             let message = error.localizedDescription
             chatSession.lastStreamError = message
             return message
@@ -328,6 +330,8 @@ public final class ExecutionContext: ObservableObject {
             case .settling: taken = await chatSession.settled(ticket)
             case .refused: taken = false
             }
+        } else if let ownTurn = ticket.ownTurn {
+            taken = chatSession.takeOwnTurn(ownTurn)
         } else {
             chatSession.send(text, taskIntent: .hostContinuation)
             taken = chatSession.hasRunUnderWay
@@ -361,6 +365,8 @@ public final class ExecutionContext: ObservableObject {
         // dispatch folder (which would lift the sandbox rule for an
         // interactive pick).
         if keepsSessionFolder { return nil }
+        // The harness is already running the turn, in the chat's folder.
+        if hostTurn?.ownTurn != nil { return nil }
         // A dispatch may carry a picker bookmark (GUI-created Watcher) OR a
         // plain path (orchestrator-created Watcher, whose config tool stores
         // no bookmark). Either must reach the run — a path-only dispatch used

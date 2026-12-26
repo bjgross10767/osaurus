@@ -1,6 +1,7 @@
 // Copyright © 2026 osaurus.
 
 import Foundation
+import Security
 import Testing
 
 @testable import OsaurusCore
@@ -88,6 +89,8 @@ final class PhoneChat {
     /// Runs `body` with empty storage and queues.
     static func run(_ body: @MainActor @Sendable @escaping () async throws -> Void) async throws {
         try await ChatHistoryTestStorage.run {
+            ChatMessagesAPI.availabilityForTesting.withLock { $0 = true }
+            defer { ChatMessagesAPI.availabilityForTesting.withLock { $0 = nil } }
             await ChatMessageQueue.shared._reloadForTesting(empty: true)
             ChatRelayService.shared._reloadForTesting(empty: true)
             let result: Result<Void, any Error>
@@ -114,16 +117,23 @@ final class PhoneChat {
     }
 
     @discardableResult
-    func post(_ client: UUID = UUID(), _ text: String, _ more: [String: Any] = [:]) async throws -> Answer {
+    func post(
+        _ client: UUID = UUID(),
+        _ text: String,
+        _ more: [String: Any] = [:],
+        key: ChatMessageKey? = nil
+    ) async throws -> Answer {
         let fields: [String: Any] = ["client_message_id": client.uuidString, "text": text]
         let body = try JSONSerialization.data(withJSONObject: fields.merging(more) { _, new in new })
         let number = ChatMessageArrivals.shared.take(chat: id)
         return await Task.detached { [id] in
-            Answer(await ChatMessagesAPI.post(body, to: id, number: number, external: false))
+            Answer(await ChatMessagesAPI.post(body, to: id, number: number, external: false, key: key))
         }.value
     }
 
     func delete(_ client: UUID) async -> Answer { Answer(await ChatMessagesAPI.delete(client, in: id)) }
+
+    func list() async -> Answer { Answer(await ChatMessagesAPI.list(id)) }
 
     /// `GET .../messages`, one row.
     func message(_ client: UUID) async -> [String: Any]? {
@@ -133,6 +143,11 @@ final class PhoneChat {
 
     func status(_ client: UUID) -> ChatMessageRecord.Status? {
         ChatMessageQueue.shared.currentMessages(in: id).first { $0.clientId == client }?.status
+    }
+
+    /// What the disk says of the message now.
+    func saved(_ client: UUID) async -> ChatMessageRecord? {
+        await ChatMessageStore.shared.load(only: [id]).chats[id]?.first { $0.clientId == client }
     }
 
     /// What the user turns say after the opening exchange.
@@ -150,11 +165,11 @@ final class PhoneChat {
         try await waitUntil { !self.session.isStreaming && !self.session.hasRunUnderWay }
     }
 
-    /// Every message is over and the disk says so.
+    /// Every message is over, and in the stored chat unless it never got there.
     func settled() async throws {
         try await waitUntil {
             let records = ChatMessageQueue.shared.currentMessages(in: self.id)
-            return records.allSatisfy { $0.status.isFinal && $0.text == nil }
+            return records.allSatisfy { !$0.isOpen }
         }
     }
 
@@ -178,4 +193,69 @@ func waitUntil(
     }
     Issue.record(what ?? "timed out", sourceLocation: sourceLocation)
     throw CancellationError()
+}
+
+/// A Keychain in memory that can be locked or lose its items.
+final class LockableKeychain: KeychainBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: Data] = [:]
+    private var locked = false
+    private var hidden = false
+    var isLocked: Bool {
+        get { lock.withLock { locked } }
+        set { lock.withLock { locked = newValue } }
+    }
+
+    /// Says that nothing is there, although it is.
+    var isHidden: Bool {
+        get { lock.withLock { hidden } }
+        set { lock.withLock { hidden = newValue } }
+    }
+
+    /// Uses it for the queue's files while `body` runs, from an unread key on.
+    @MainActor
+    static func run(_ body: (LockableKeychain) async throws -> Void) async throws {
+        let backend = LockableKeychain()
+        Keychain._setBackendForTesting(backend)
+        ChatMessageSeal._forgetKeyForTesting()
+        defer {
+            Keychain._setBackendForTesting(nil)
+            ChatMessageSeal._forgetKeyForTesting()
+        }
+        try await body(backend)
+    }
+
+    private func name(_ query: [String: Any]) -> String {
+        "\(query[kSecAttrService as String] ?? "")/\(query[kSecAttrAccount as String] ?? "")"
+    }
+
+    func all() -> [String: Data] { lock.withLock { items } }
+    func replaceAll(_ new: [String: Data]) { lock.withLock { items = new } }
+
+    func copyMatching(_ query: [String: Any]) -> (status: OSStatus, result: AnyObject?) {
+        lock.withLock {
+            if locked { return (errSecInteractionNotAllowed, nil) }
+            guard !hidden, let data = items[name(query)] else { return (errSecItemNotFound, nil) }
+            return (errSecSuccess, data as AnyObject)
+        }
+    }
+    func add(attributes: [String: Any]) -> OSStatus {
+        lock.withLock {
+            if locked { return errSecInteractionNotAllowed }
+            if items[name(attributes)] != nil { return errSecDuplicateItem }
+            items[name(attributes)] = attributes[kSecValueData as String] as? Data
+            return errSecSuccess
+        }
+    }
+    func update(query: [String: Any], attributes: [String: Any]) -> OSStatus {
+        lock.withLock {
+            if locked { return errSecInteractionNotAllowed }
+            guard items[name(query)] != nil else { return errSecItemNotFound }
+            items[name(query)] = attributes[kSecValueData as String] as? Data
+            return errSecSuccess
+        }
+    }
+    func delete(query: [String: Any]) -> OSStatus {
+        lock.withLock { items.removeValue(forKey: name(query)) == nil ? errSecItemNotFound : errSecSuccess }
+    }
 }

@@ -71,12 +71,14 @@ struct ChatsRouteQueryTests {
             for: session,
             agents: .init(names: [Agent.defaultId: "Orchestrator"])
         )
-        #expect(
-            Set(row.keys) == [
-                "id", "title", "agent_id", "agent_name", "model", "coder_model", "effort", "created_at",
-                "updated_at", "archived", "pinned", "source", "project_id", "replying", "reply_id",
-            ]
-        )
+        let keys: Set<String> = [
+            "id", "title", "agent_id", "agent_name", "model", "coder_model", "effort", "created_at",
+            "updated_at", "archived", "pinned", "source", "project_id", "waiting_messages", "running_subagents",
+        ]
+        #expect(Set(row.keys) == keys)
+        // Only for a caller who may read the chat.
+        let owner = ChatMetadataListing.row(for: session, agents: .init(), replies: .init())
+        #expect(Set(owner.keys) == keys.union(["replying", "reply_id"]))
         #expect(row["model"] as? String == "some-model")
         #expect(row["coder_model"] is NSNull && row["effort"] is NSNull, "not a Claude Code agent")
         #expect(row["agent_id"] as? String == Agent.defaultId.uuidString)
@@ -416,10 +418,27 @@ struct ChatsRouteTests {
             #expect(plainRow["model"] as? String == "gemma-4-12b-it-4bit")
             #expect(plainRow["coder_model"] is NSNull)
             #expect(plainRow["effort"] is NSNull)
+            // What a chat is doing now is for callers who may read it.
+            #expect(plainRow["replying"] == nil && plainRow["reply_id"] == nil)
+            let app = [LocalAPIKeyPolicy.appTokenHeaderName: LocalAPIKeyPolicy.appSessionToken]
+            let appRow = try Self.chats(try await Self.get(server, "/chats", headers: app).body).rows.first
+            #expect(appRow?["id"] != nil && appRow?["replying"] == nil && appRow?["reply_id"] == nil)
+            try await ChatMessagesAPI.withAvailability(true) {
+                for headers in [app, [CLIAccessStore.headerName: store.mint(label: "replying")]] {
+                    let row = try Self.chats(try await Self.get(server, "/chats", headers: headers).body).rows.first
+                    #expect(row?["id"] != nil && row?["replying"] == nil && row?["reply_id"] == nil)
+                }
+                let row = try Self.chats(try await Self.get(server, "/chats", headers: auth).body).rows.first
+                #expect(row?["replying"] as? Bool == false && row?["reply_id"] is NSNull)
+            }
             let harnessRow = try #require(rows.first { $0["id"] as? String == harness.id.uuidString })
             #expect(harnessRow["model"] is NSNull)
             #expect(harnessRow["coder_model"] as? String == "opus")
             #expect(harnessRow["effort"] as? String == "xhigh")
+            for row in [plainRow, harnessRow] {
+                #expect(row["waiting_messages"] as? Int == 0)
+                #expect(row["running_subagents"] as? Int == 0)
+            }
 
             for (session, model, coderModel) in [
                 (plain, "gemma-4-12b-it-4bit" as String?, nil as String?), (harness, nil, "opus"),
@@ -430,6 +449,8 @@ struct ChatsRouteTests {
                 let chat = try #require(object["chat"] as? [String: Any])
                 #expect(chat["model"] as? String == model)
                 #expect(chat["coder_model"] as? String == coderModel)
+                #expect(chat["waiting_messages"] as? Int == 0)
+                #expect(chat["running_subagents"] as? Int == 0)
             }
         }
     }
@@ -464,7 +485,8 @@ func startChatsRouteTestServer(
     validator: APIKeyValidator,
     trustLoopback: Bool,
     cliAccessStore: CLIAccessStore = makeChatsRouteCLIAccessStore(),
-    allowedOrigins: [String] = []
+    allowedOrigins: [String] = [],
+    validatorProvider: (@Sendable () -> APIKeyValidator)? = nil
 ) async throws -> ChatsRouteTestServer {
     var config = ServerConfiguration.default
     config.allowedOrigins = allowedOrigins
@@ -480,6 +502,7 @@ func startChatsRouteTestServer(
                         HTTPHandler(
                             configuration: config,
                             apiKeyValidator: validator,
+                            apiKeyValidatorProvider: validatorProvider,
                             eventLoop: channel.eventLoop,
                             trustLoopback: trustLoopback,
                             peerInferenceSharingProvider: { false },

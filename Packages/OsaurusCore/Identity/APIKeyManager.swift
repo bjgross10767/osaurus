@@ -16,6 +16,8 @@ public final class APIKeyManager: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.osaurus.api-keys", attributes: .concurrent)
     private var keys: [AccessKeyInfo] = []
     private var didLoadFromKeychain = false
+    /// What the Keychain last said about the list.
+    private var lastRead: KeychainReadOutcome?
 
     private static let keychainService = "com.osaurus.access-keys"
     private static let keychainAccount = "key-metadata"
@@ -219,6 +221,21 @@ public final class APIKeyManager: @unchecked Sendable {
             && !knownAgentAddressesLower.contains(info.aud.lowercased())
     }
 
+    /// Whether a key with this nonce is on the list, not revoked; nil while the list
+    /// can't be read. True where the Keychain is off (test runs), which has
+    /// no list.
+    func knows(nonce: String) -> Bool? {
+        queue.sync {
+            if let key = keys.first(where: { $0.nonce == nonce }) { return !key.revoked }
+            if !keys.isEmpty { return false }
+            switch lastRead {
+            case .found, .notFound: return false
+            case .disabled: return true
+            case .unavailable, .accessDenied, .failure, nil: return nil
+            }
+        }
+    }
+
     // MARK: - Delete All
 
     public func deleteAll() {
@@ -243,9 +260,10 @@ public final class APIKeyManager: @unchecked Sendable {
         Keychain.write(service: keychainService, account: keychainAccount, data: data)
     }
 
-    private static func loadFromKeychain() -> [AccessKeyInfo] {
-        guard let data = Keychain.read(service: keychainService, account: keychainAccount)
-        else { return [] }
+    private func loadFromKeychain() -> [AccessKeyInfo] {
+        let outcome = Keychain.readItem(service: Self.keychainService, account: Self.keychainAccount)
+        lastRead = outcome
+        guard let data = outcome.data else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([AccessKeyInfo].self, from: data)) ?? []
@@ -254,7 +272,7 @@ public final class APIKeyManager: @unchecked Sendable {
     /// Force a reload from Keychain.
     public func reload() {
         queue.sync(flags: .barrier) {
-            keys = Self.loadFromKeychain()
+            keys = loadFromKeychain()
             didLoadFromKeychain = true
         }
     }
@@ -262,7 +280,7 @@ public final class APIKeyManager: @unchecked Sendable {
     private func ensureLoadedFromKeychain() {
         queue.sync(flags: .barrier) {
             guard !didLoadFromKeychain else { return }
-            keys = Self.loadFromKeychain()
+            keys = loadFromKeychain()
             didLoadFromKeychain = true
         }
     }

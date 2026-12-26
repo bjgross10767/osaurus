@@ -30,6 +30,13 @@ public enum HarnessEvent: Sendable, Equatable {
     case contextUsage(HarnessContextUsage)
     case turnCompleted
     case turnFailed(HarnessError)
+    /// The harness ended a turn it had started itself (to handle a finished
+    /// background task) and that answered no message still open. `isEmpty`
+    /// when it never ran.
+    case ownTurnEnded(error: HarnessError?, isEmpty: Bool)
+    /// The harness has the sent message in its conversation: it said so, or,
+    /// for one that never says, it answered.
+    case messageTaken
 }
 
 public struct HarnessDialogRequest: Sendable, Equatable, Identifiable {
@@ -225,11 +232,27 @@ protocol HarnessCodec: AnyObject {
     /// A background task ended and the harness will answer it in a turn of
     /// its own that hasn't finished yet.
     var awaitsBackgroundFollowUp: Bool { get }
+    /// The harness is in a turn, whoever started it. Always false for a
+    /// protocol whose harness starts none itself.
+    var isTurnRunning: Bool { get }
+    /// `isTurnRunning` is known, so silence with no turn running means the
+    /// harness isn't working on a message.
+    var reportsTurns: Bool { get }
+    /// The harness names the messages it takes (`.messageTaken`), so one it
+    /// never named didn't reach it.
+    var confirmsMessages: Bool { get }
+    /// Subagents running now, in the reply or in the background. Nil for a
+    /// protocol that doesn't report them.
+    var runningSubagentCount: Int? { get }
 }
 
 extension HarnessCodec {
     var liveBackgroundTaskIds: Set<String> { [] }
     var awaitsBackgroundFollowUp: Bool { false }
+    var isTurnRunning: Bool { false }
+    var reportsTurns: Bool { false }
+    var confirmsMessages: Bool { false }
+    var runningSubagentCount: Int? { nil }
 }
 
 enum HarnessAdapters {

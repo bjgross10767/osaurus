@@ -25,8 +25,11 @@
 //    {"type":"system","subtype":"compact_boundary", ...}
 //    {"type":"user","message":{"content":[{"type":"tool_result",...}]}}
 //    {"type":"result","subtype":"success", ...}       final usage + stop reason
+//                                                     (`TurnEnd`: which messages it
+//                                                     answered, what started it)
 //    {"type":"control_request","request_id":..., "request":{"subtype":...}}
 //                                                     host question; must be answered
+//    {"type":"control_response","response":{...}}     receipt for our interrupt
 //
 //  Two traps that cost visible correctness if missed:
 //
@@ -67,6 +70,9 @@ public enum ClaudeCodeStreamEvent: Sendable, Equatable {
     /// `utilization` and `resetsAt` are absent on many `allowed` frames;
     /// `rateLimitType` names the window (`five_hour`, `seven_day`, ...).
     case rateLimit(status: String, utilization: Double?, resetsAt: Date?, rateLimitType: String?)
+    /// Another usage window reported in the same frame, not the one the
+    /// frame is about. For the record only, never a notice.
+    case rateLimitWindow(status: String, utilization: Double?, resetsAt: Date?, rateLimitType: String)
     /// The CLI reported it is out of usage credits and dropped fast mode.
     case fastModeUnavailable
     /// The CLI reported a failed turn.
@@ -80,6 +86,9 @@ public enum ClaudeCodeStreamEvent: Sendable, Equatable {
     /// stopped (`task_notification`). Claude Code answers it in a turn of
     /// its own, which ends with a `result` frame.
     case backgroundTaskEnded
+    /// The CLI's receipt for an interrupt: which of the messages sent to it
+    /// will still run. The others it hadn't started get no `result`.
+    case interruptReceipt(stillQueued: [String])
 }
 
 /// Incremental NDJSON → `ClaudeCodeStreamEvent` decoder.
@@ -105,7 +114,54 @@ public struct ClaudeCodeStreamDecoder: Sendable {
     /// `result` of this process.
     private var reportedWindow: Int?
 
+    /// What a `result` frame says about the turn it ends.
+    public struct TurnEnd: Sendable, Equatable {
+        /// `origin.kind`: what started the turn. Absent for a message sent
+        /// without one.
+        public var origin: String?
+        /// The uuids of the sent messages the turn answered. Claude Code
+        /// 2.1.259 and later list them all, earlier versions only the last
+        /// (`user_message_uuid`), and the oldest none.
+        public var messageIds: [String]
+        /// The turn never ran, as for a task closed on resume, or one whose
+        /// completion the next turn answers together with others.
+        public var isEmpty: Bool
+
+        /// Claude Code began the turn itself: for a finished background task
+        /// (`task-notification`), a subagent's report (`peer`), or another
+        /// delivery nobody typed. `auto-continuation` is left out, since it
+        /// also carries on a command the person sent.
+        public var isSelfStarted: Bool {
+            ["task-notification", "peer", "coordinator", "channel"].contains(origin)
+        }
+    }
+
+    /// The sent messages the newest line says its turn answers. A turn's
+    /// first reply frame and its result carry them.
+    private(set) public var lineMessageIds: [String] = []
+    /// `claude_code_version` from the `init` frame.
+    private(set) public var cliVersion: String?
+
+    private static func messageIds(_ root: [String: Any]) -> [String] {
+        root["user_message_uuids"] as? [String] ?? (root["user_message_uuid"] as? String).map { [$0] } ?? []
+    }
+
+    /// The newest `result` frame's.
+    private(set) public var lastTurnEnd: TurnEnd?
+    /// The main loop is in a turn: `init` opens every one, `result` ends it.
+    /// A background subagent's frames, which also arrive between turns,
+    /// don't count.
+    private(set) public var isTurnRunning = false
+
     public init() {}
+
+    /// The subagents running now, followed from the same frames.
+    private(set) var subagents = ClaudeCodeSubagentTracker()
+
+    /// Stop was sent: the reply's own subagents end with it.
+    mutating func stopForegroundSubagents() {
+        subagents.endForegroundCalls()
+    }
 
     /// Decode one NDJSON line. Returns zero or more events.
     ///
@@ -113,14 +169,18 @@ public struct ClaudeCodeStreamDecoder: Sendable {
     /// CLI's schema grows between releases and an unknown frame is not a
     /// reason to fail a user's turn.
     public mutating func decode(line: Data) -> [ClaudeCodeStreamEvent] {
+        lineMessageIds = []
         guard !line.isEmpty,
             let root = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
             let type = root["type"] as? String
         else { return [] }
+        lineMessageIds = Self.messageIds(root)
+        subagents.note(type: type, frame: root)
 
         switch type {
         case "stream_event":
             guard let event = root["event"] as? [String: Any] else { return [] }
+            if (root["parent_tool_use_id"] as? String ?? "").isEmpty { isTurnRunning = true }
             return decodeStreamEvent(event)
 
         case "user":
@@ -138,11 +198,19 @@ public struct ClaudeCodeStreamDecoder: Sendable {
             else { return [] }
             return [.controlRequest(requestId: requestId, subtype: subtype)]
 
+        case "control_response":
+            guard let payload = (root["response"] as? [String: Any])?["response"] as? [String: Any],
+                let stillQueued = payload["still_queued"] as? [String]
+            else { return [] }
+            return [.interruptReceipt(stillQueued: stillQueued)]
+
         case "system":
             switch root["subtype"] as? String {
             case "init":
                 if let id = root["session_id"] as? String { sessionId = id }
                 if let model = root["model"] as? String, !model.isEmpty { initModel = model }
+                if let version = root["claude_code_version"] as? String { cliVersion = version }
+                isTurnRunning = true
             case "compact_boundary":
                 return decodeCompactBoundary(root)
             case "background_tasks_changed":
@@ -300,6 +368,12 @@ public struct ClaudeCodeStreamDecoder: Sendable {
 
     private mutating func decodeResult(_ root: [String: Any]) -> [ClaudeCodeStreamEvent] {
         var events: [ClaudeCodeStreamEvent] = []
+        isTurnRunning = false
+        lastTurnEnd = TurnEnd(
+            origin: (root["origin"] as? [String: Any])?["kind"] as? String,
+            messageIds: lineMessageIds,
+            isEmpty: root["num_turns"] as? Int == 0
+        )
 
         // Close out any tool activity the UI is still showing as running.
         events.append(
@@ -464,12 +538,33 @@ public struct ClaudeCodeStreamDecoder: Sendable {
 
     private func decodeRateLimit(_ root: [String: Any]) -> [ClaudeCodeStreamEvent] {
         guard let info = root["rate_limit_info"] as? [String: Any] else { return [] }
+        func date(_ value: Any?) -> Date? { (value as? Double).map { Date(timeIntervalSince1970: $0) } }
         let status = (info["status"] as? String) ?? "unknown"
-        let utilization = info["utilization"] as? Double
-        let resetsAt = (info["resetsAt"] as? Double).map { Date(timeIntervalSince1970: $0) }
         // The window name is not in the Agent SDK type; the CLI sends it as
         // `rateLimitType` alongside `resetsAt`.
         let type = (info["rateLimitType"] as? String) ?? (info["rate_limit_type"] as? String)
-        return [.rateLimit(status: status, utilization: utilization, resetsAt: resetsAt, rateLimitType: type)]
+        // Not in the Agent SDK type either: CLI 2.1.356 reports the usage of
+        // each window here and leaves it out at the top level.
+        let windows = (info["unifiedWindows"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String: Any] }
+        let own = type.flatMap { windows[$0] }
+        var events: [ClaudeCodeStreamEvent] = [
+            .rateLimit(
+                status: status,
+                utilization: info["utilization"] as? Double ?? own?["utilization"] as? Double,
+                resetsAt: date(info["resetsAt"]) ?? date(own?["resetsAt"]),
+                rateLimitType: type
+            )
+        ]
+        for (name, window) in windows.sorted(by: { $0.key < $1.key }) where name != type {
+            events.append(
+                .rateLimitWindow(
+                    status: window["status"] as? String ?? "unknown",
+                    utilization: window["utilization"] as? Double,
+                    resetsAt: date(window["resetsAt"]),
+                    rateLimitType: name
+                )
+            )
+        }
+        return events
     }
 }

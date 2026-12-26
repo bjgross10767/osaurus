@@ -34,6 +34,9 @@ enum ModelPinReason: Equatable {
 
 struct FloatingInputCard: View {
     @Environment(\.composerAllowsWorkflowSelection) private var allowsWorkflowSelection
+    @Environment(\.composerQuestionOpen) private var questionCardOpen
+    /// The "?" shortcuts card. The "?" itself is held back while it is open.
+    @State private var showShortcutsPanel = false
     @ObservedObject private var alignmentPreparation = AlignmentPreparationState.shared
     @Binding var text: String
     @Binding var selectedModel: String?
@@ -150,15 +153,14 @@ struct FloatingInputCard: View {
     /// Binding to the session's auto-speak preference. When true, a chip is shown
     /// so the user can disable it without waiting to be re-prompted.
     @Binding var autoSpeakAssistant: Bool
-    /// Single-slot queued send that was authored while a run was streaming.
-    /// Non-nil renders a chip + flips the Send button into "Send Now"
-    /// (interrupt) mode. Nil → ordinary Send / Queue behavior.
-    @Binding var queuedSend: QueuedSend?
-    /// Cancel + immediately dispatch the queued send. Only invoked when
-    /// `queuedSend != nil` (the SendNow button is otherwise hidden).
-    var onSendNow: (() -> Void)?
-    /// Discard the queued send without sending it. Called by the chip's ×.
-    var onCancelQueued: (() -> Void)?
+    /// Messages authored while a run was streaming, oldest first. Each
+    /// renders a chip; while there is nothing typed, the Send button is
+    /// "Send Now" (interrupt).
+    var queuedSends: [QueuedSend]
+    /// Stop the run and send this queued message (nil: the first) at once.
+    var onSendNow: ((UUID?) -> Void)?
+    /// Discard a queued message without sending it. Called by its chip's ×.
+    var onCancelQueued: ((UUID) -> Void)?
     /// Invoked by the wallet panel's "Add Credits" button (opens the top-up sheet).
     var onAddCredits: (() -> Void)?
     /// Why the user must not change this chat's model: a Mode 2 remote agent
@@ -262,9 +264,9 @@ struct FloatingInputCard: View {
         onSkillSelected: ((UUID) -> Void)? = nil,
         pendingSkillId: Binding<UUID?> = .constant(nil),
         autoSpeakAssistant: Binding<Bool> = .constant(false),
-        queuedSend: Binding<QueuedSend?> = .constant(nil),
-        onSendNow: (() -> Void)? = nil,
-        onCancelQueued: (() -> Void)? = nil,
+        queuedSends: [QueuedSend] = [],
+        onSendNow: ((UUID?) -> Void)? = nil,
+        onCancelQueued: ((UUID) -> Void)? = nil,
         onAddCredits: (() -> Void)? = nil,
         modelPin: ModelPinReason? = nil,
         isPinnedModelUnavailable: Bool = false,
@@ -327,7 +329,7 @@ struct FloatingInputCard: View {
         self.onSkillSelected = onSkillSelected
         self._pendingSkillId = pendingSkillId
         self._autoSpeakAssistant = autoSpeakAssistant
-        self._queuedSend = queuedSend
+        self.queuedSends = queuedSends
         self.onSendNow = onSendNow
         self.onCancelQueued = onCancelQueued
         self.onAddCredits = onAddCredits
@@ -950,8 +952,22 @@ struct FloatingInputCard: View {
         .animation(theme.motion.springAnimation, value: composerLock == nil)
     }
 
-    private var inputCardWithAnchoredMenus: some View {
+    private var inputCardWithShortcuts: some View {
         inputCard
+            .composerShortcutsCard(
+                isPresented: $showShortcutsPanel,
+                context: ComposerShortcutsCardContext(
+                    conversation: inputHistoryKey,
+                    generation: composerGeneration,
+                    attachmentCount: pendingAttachments.count,
+                    questionOpen: questionCardOpen,
+                    locked: !composerEditable
+                )
+            )
+    }
+
+    private var inputCardWithAnchoredMenus: some View {
+        inputCardWithShortcuts
         // Seasonal snow settles on this card's top edge (see `WrappedSnowPile`).
         .wrappedSnowPileSurface(cornerRadius: composerRadius)
         .lessonAnchor("lessons.composer", radius: composerRadius)
@@ -1007,6 +1023,8 @@ struct FloatingInputCard: View {
         )
         .onChange(of: composerText.text) { _, newValue in
             onDraftChange?(newValue)
+                // Text that arrived some other way (paste, dictation, recall).
+                if !newValue.isEmpty { showShortcutsPanel = false }
             // Reset popup selection whenever the typed query changes.
             // Attached here (inside the text observation scope) so the
             // change is detected on scope re-renders — the card itself
@@ -1249,6 +1267,7 @@ struct FloatingInputCard: View {
                 }
             }
             .onChange(of: showVoiceOverlay) { _, isShowing in
+                showShortcutsPanel = false
                 if isShowing {
                     pauseTimerCancellable = Timer.publish(every: 0.1, on: .main, in: .common)
                         .autoconnect()
@@ -2017,6 +2036,7 @@ extension FloatingInputCard {
         // new run kickoff). 300 ms covers the longest observed
         // cascade with margin. Covers both fresh sends and queueing.
         textViewFocusController.lockFocus(for: 0.3)
+        showShortcutsPanel = false
         localText = ""
         text = ""
         // Sending resets history navigation; the sent text becomes the
@@ -2194,7 +2214,9 @@ extension FloatingInputCard {
     /// Return/Enter in the text field: apply the highlighted popup entry when a
     /// popup is open, otherwise send the message.
     private func handleInputCommit() {
-        if showSlashPopup {
+        if showShortcutsPanel {
+            showShortcutsPanel = false
+        } else if showSlashPopup {
             let cmds = slashFilteredCommands
             if cmds.indices.contains(slashSelectedIndex) {
                 applySlashCommand(cmds[slashSelectedIndex])
@@ -2236,6 +2258,10 @@ extension FloatingInputCard {
 
     /// Dismiss completion without rewriting any part of the draft.
     private func handlePopupEscape() -> Bool {
+        if showShortcutsPanel {
+            showShortcutsPanel = false
+            return true
+        }
         if showSlashPopup {
             dismissedSlashQuery = activeSlashQuery
             return true
@@ -2245,6 +2271,26 @@ extension FloatingInputCard {
             return true
         }
         return false
+    }
+
+    /// "?" in the empty composer. See `ComposerShortcutsTrigger`.
+    private func handleTypedText(_ typed: String) -> ComposerShortcutsTrigger.Action {
+        let action = ComposerShortcutsTrigger.action(
+            typed: typed,
+            context: .init(
+                isPanelOpen: showShortcutsPanel,
+                isDraftEmpty: localText.isEmpty,
+                hasAttachments: !pendingAttachments.isEmpty,
+                isComposing: isComposing,
+                hasCompetingPopup: showSlashPopup || showAtPopup || showWorkflowPicker || questionCardOpen
+            )
+        )
+        switch action {
+        case .open: showShortcutsPanel = true
+        case .close, .closeAndInsert: showShortcutsPanel = false
+        case .passThrough: break
+        }
+        return action
     }
 
     private func handleBuiltInSlashAction(_ name: String) {
@@ -2309,55 +2355,33 @@ extension FloatingInputCard {
 
     // MARK: - Queued Send Chip
 
-    /// Compact chip preview of the queued message. Text-only payloads
+    /// Every queued message, in the order they will go.
+    @ViewBuilder
+    private var queuedSendChips: some View {
+        let chips = VStack(alignment: .leading, spacing: theme.space.s4) {
+            ForEach(queuedSends, id: \.id) { queuedSendChip($0) }
+        }
+        if queuedSends.count > 4 {
+            ScrollView { chips }.frame(height: 128)
+        } else if !queuedSends.isEmpty {
+            chips
+        }
+    }
+
+    /// Compact chip preview of a queued message. Text-only payloads
     /// join the active run at the next iteration boundary (mid-run
     /// steering); payloads with attachments or a one-off skill flush when
     /// the run finishes (or dispatch immediately via Send Now).
-    /// Visible only when `queuedSend != nil`.
-    @ViewBuilder
-    private var queuedSendChipView: some View {
-        if let queued = queuedSend {
-            let preview: String = {
-                let trimmed = queued.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty {
-                    return L("Queued attachment")
-                }
-                if trimmed.count <= 80 { return trimmed }
-                return String(trimmed.prefix(80)) + "\u{2026}"
-            }()
-            HStack(spacing: theme.space.s4) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .glyphSize(.footnote, weight: .medium)
-                    .foregroundColor(theme.status.info.foreground)
-                Text("Queued:", bundle: .module)
-                    .textStyle(.footnote, weight: 600)
-                    .foregroundColor(theme.status.info.foreground)
-                Text(verbatim: preview)
-                    .textStyle(.footnote, weight: 500)
-                    .foregroundColor(theme.text.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                SettingsIconButton("xmark", help: "Cancel queued message", size: .extraExtraSmall) {
-                    withAnimation(theme.motion.springAnimation) {
-                        if let onCancelQueued {
-                            onCancelQueued()
-                        } else {
-                            queuedSend = nil
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, theme.space.s10)
-            .padding(.vertical, theme.space.s6)
-            .background(
-                RoundedRectangle(cornerRadius: theme.radius.medium, style: .continuous)
-                    .fill(theme.status.info.background)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: theme.radius.medium, style: .continuous)
-                    .strokeBorder(theme.status.info.border, lineWidth: theme.hairline)
-            )
-        }
+    private func queuedSendChip(_ queued: QueuedSend) -> some View {
+        QueuedMessageChip(
+            icon: "clock.arrow.circlepath",
+            label: "Queued:",
+            text: queued.text,
+            removeHelp: "Cancel queued message",
+            // Left behind by a stopped or failed reply.
+            onSendNow: isStreaming ? nil : { onSendNow?(queued.id) },
+            onRemove: { onCancelQueued?(queued.id) }
+        )
     }
 
     // MARK: - Pending Skill Chip
@@ -5465,12 +5489,15 @@ extension FloatingInputCard {
     // MARK: - Input Card
 
     private var inputCard: some View {
-        let hasChipRow = !pendingAttachments.isEmpty || pendingSkillId != nil || queuedSend != nil
+        let hasChipRow = !pendingAttachments.isEmpty || pendingSkillId != nil || !queuedSends.isEmpty
         let attachmentInset = composerTheme.catalogMetric("padding", fallback: composerTheme.space.s12)
         return VStack(alignment: .leading, spacing: theme.space.s0) {
+            if ChatMessagesAPI.isAvailable, let chat = inputHistoryKey {
+                PhoneMessageChips(chat: chat, inset: attachmentInset)
+            }
             if hasChipRow {
                 HStack(alignment: .center, spacing: theme.space.s6) {
-                    queuedSendChipView
+                    queuedSendChips
                     pendingSkillChipView
                     if !pendingAttachments.isEmpty {
                         inlinePendingAttachmentsPreview
@@ -7124,7 +7151,8 @@ extension FloatingInputCard {
             onShiftCommit: nil,
             onArrowUp: { handleInputArrowUp() },
             onArrowDown: { handleInputArrowDown() },
-            onEscape: (showSlashPopup || showAtPopup) ? { handlePopupEscape() } : nil,
+            onEscape: (showSlashPopup || showAtPopup || showShortcutsPanel) ? { handlePopupEscape() } : nil,
+            onTypedText: { handleTypedText($0) },
             onPasteText: { pasted in
                 // Off in Settings ▸ Conversation ▸ Collapse Long Pastes: return false so
                 // the text view inserts the paste as plain text. Dictation tools that
@@ -7230,10 +7258,10 @@ extension FloatingInputCard {
                     startVoiceInput: startVoiceInput
                 )
                 if isStreaming {
-                    if queuedSend != nil {
-                        sendNowButton
-                    } else if !isPrivacyReviewSheetVisible && canSend {
+                    if !isPrivacyReviewSheetVisible && canSend {
                         sendQueueButton
+                    } else if !queuedSends.isEmpty {
+                        sendNowButton
                     }
                     // The trailing Send position becomes Stop while working.
                     // Privacy review keeps its existing sheet-owned Cancel action.
@@ -7333,7 +7361,7 @@ extension FloatingInputCard {
     private func dispatchQueuedNow() {
         // Stop -> send has a longer focus-lock cascade than an ordinary Send.
         textViewFocusController.lockFocus(for: 0.4)
-        onSendNow?()
+        onSendNow?(nil)
     }
 
     // MARK: - Card Styling

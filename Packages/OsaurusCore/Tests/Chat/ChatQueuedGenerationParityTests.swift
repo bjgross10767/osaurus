@@ -39,7 +39,7 @@ struct ChatQueuedGenerationParityTests {
                 pending.agentDefaultsCaptured = true
             default: pending.agentSettings = .init(templateKwargs: ["format": .string("record")])
             }
-            session.queuedSend = QueuedSend(text: "follow-up", attachments: [], generationControls: pending)
+            session.queuedSends = [QueuedSend(text: "follow-up", attachments: [], generationControls: pending)]
 
             #expect(!session.injectQueuedSteerIfEligible())
             #expect(session.queuedSend?.generationControls == pending)
@@ -62,7 +62,7 @@ struct ChatQueuedGenerationParityTests {
             // An earlier steer carries no new settings. It must not hide the
             // original turn's frozen controls at the next tool boundary.
             session.turns = [user, ChatTurn(role: .user, content: "earlier steer")]
-            session.queuedSend = QueuedSend(text: "follow-up", attachments: [], generationControls: pending)
+            session.queuedSends = [QueuedSend(text: "follow-up", attachments: [], generationControls: pending)]
 
             #expect(session.injectQueuedSteerIfEligible())
             #expect(session.queuedSend == nil)
@@ -79,7 +79,7 @@ struct ChatQueuedGenerationParityTests {
             session.turns = [user]
             var pending = active
             pending.agentSettings = .init(seed: 0)
-            session.queuedSend = QueuedSend(text: "follow-up", attachments: [], generationControls: pending)
+            session.queuedSends = [QueuedSend(text: "follow-up", attachments: [], generationControls: pending)]
             session.remoteSteers = ["remote update"]
 
             #expect(session.injectQueuedSteerIfEligible())
@@ -97,8 +97,13 @@ struct ChatQueuedGenerationParityTests {
             let session = ChatSession()
             var pending = ChatTurnGenerationControls.capture(activeModelOptions: [:])
             pending.overrides = overrides
-            session.queuedSend = QueuedSend(text: "clear inherited template parameters", attachments: [],
-                generationControls: pending)
+            session.queuedSends = [
+                QueuedSend(
+                    text: "clear inherited template parameters",
+                    attachments: [],
+                    generationControls: pending
+                )
+            ]
             #expect(!session.injectQueuedSteerIfEligible())
             #expect(session.queuedSend?.generationControls?.overrides.templateKwargs == [:])
             #expect(session.turns.isEmpty)
@@ -115,7 +120,7 @@ struct ChatQueuedGenerationParityTests {
             session.turns = [user]
             var pending = active
             pending.agentSettings = .init(templateKwargs: ["label": .string("e\u{301}")])
-            session.queuedSend = QueuedSend(text: "follow-up", attachments: [], generationControls: pending)
+            session.queuedSends = [QueuedSend(text: "follow-up", attachments: [], generationControls: pending)]
             #expect(!session.injectQueuedSteerIfEligible())
             #expect(session.queuedSend != nil)
         }
@@ -137,7 +142,7 @@ struct ChatQueuedGenerationParityTests {
             if remoteOnly {
                 session.remoteSteers = ["remote update"]
             } else {
-                session.queuedSend = QueuedSend(text: "follow-up", attachments: [], generationControls: active)
+                session.queuedSends = [QueuedSend(text: "follow-up", attachments: [], generationControls: active)]
             }
             #expect(session.injectQueuedSteerIfEligible())
             #expect(session.turns.last?.generationControls == active)

@@ -280,6 +280,16 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
     /// Set by a `task_notification`, cleared by the next `result` frame
     /// (each notification's turn ends in one).
     private(set) var awaitsBackgroundFollowUp = false
+    var isTurnRunning: Bool { decoder.isTurnRunning }
+    var runningSubagentCount: Int? { decoder.subagents.runningCount }
+
+    /// The uuid of the message sent last, until a result answers it.
+    private var openMessageId: String?
+    /// Messages sent before it. A late result naming only these (a stopped
+    /// turn's) says nothing about the open one.
+    private var earlierMessageIds: Set<String> = []
+    /// The message that was open when the last interrupt was written.
+    private var interruptedMessageId: String?
 
     func beginTurn(_ message: HarnessUserMessage) throws -> [Data] {
         var content: [[String: Any]] = []
@@ -294,12 +304,57 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
             ])
         }
         content.append(["type": "text", "text": message.text])
+        closeMessage()
+        let id = UUID().uuidString.lowercased()
+        openMessageId = id
+        droppedMessage = false
         return [
             try HarnessJSON.encode([
                 "type": "user",
+                "uuid": id,
                 "message": ["role": "user", "content": content],
             ])
         ]
+    }
+
+    private var sawConfirmation = false
+    /// An interrupt's receipt said the open message will never run.
+    private var droppedMessage = false
+    var reportsTurns: Bool { true }
+    /// Since 2.1.265 every message taken is named, also one taken into a
+    /// turn that was already running.
+    var confirmsMessages: Bool {
+        if droppedMessage { return true }
+        guard let version = decoder.cliVersion else { return sawConfirmation }
+        return version.compare("2.1.265", options: .numeric) != .orderedAscending
+    }
+
+    private func closeMessage() {
+        if let openMessageId { earlierMessageIds.insert(openMessageId) }
+        openMessageId = nil
+    }
+
+    /// Whether a result ends the turn of the open message. It does when it
+    /// lists the message (Claude Code takes one sent during a turn of its own
+    /// into that turn), or when a sent message started the turn: a command,
+    /// a blocked prompt, an error, or a CLI that lists none.
+    private func answersOpenMessage(_ end: ClaudeCodeStreamDecoder.TurnEnd) -> Bool {
+        if let openMessageId, end.messageIds.contains(openMessageId) { return true }
+        if !end.messageIds.isEmpty, earlierMessageIds.isSuperset(of: end.messageIds) { return false }
+        return !end.isSelfStarted
+    }
+
+    private func record(status: String, utilization: Double?, resetsAt: Date?, rateLimitType: String?) {
+        guard let runtime else { return }
+        let entry = ClaudeCodeRateLimitEntry(
+            runtime: runtime,
+            rateLimitType: rateLimitType,
+            status: status,
+            utilization: utilization,
+            resetsAt: resetsAt
+        )
+        let store = rateLimitStore
+        Task { await store.record(entry) }
     }
 
     func decode(line: Data) -> (events: [HarnessEvent], replies: [Data]) {
@@ -309,6 +364,10 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
         var turnEnded = false
         var failure: String?
         let display = ClaudeCodeConfiguration.displayToolName
+        if let openMessageId, decoder.lineMessageIds.contains(openMessageId) {
+            sawConfirmation = true
+            events.append(.messageTaken)
+        }
         for event in decoded {
             switch event {
             case .text(let text):
@@ -354,17 +413,7 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
             case .contextUsage(let usage):
                 events.append(.contextUsage(usage))
             case .rateLimit(let status, let utilization, let resetsAt, let rateLimitType):
-                if let runtime {
-                    let entry = ClaudeCodeRateLimitEntry(
-                        runtime: runtime,
-                        rateLimitType: rateLimitType,
-                        status: status,
-                        utilization: utilization,
-                        resetsAt: resetsAt
-                    )
-                    let store = rateLimitStore
-                    Task { await store.record(entry) }
-                }
+                record(status: status, utilization: utilization, resetsAt: resetsAt, rateLimitType: rateLimitType)
                 guard status != "allowed" else { continue }
                 let percent = Int(((utilization ?? 0) * 100).rounded())
                 events.append(
@@ -373,6 +422,8 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                         isError: status != "allowed_warning"
                     )
                 )
+            case .rateLimitWindow(let status, let utilization, let resetsAt, let rateLimitType):
+                record(status: status, utilization: utilization, resetsAt: resetsAt, rateLimitType: rateLimitType)
             case .fastModeUnavailable:
                 events.append(.fastModeUnavailable)
             case .failure(let detail):
@@ -381,9 +432,29 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                 liveBackgroundTaskIds = ids
             case .backgroundTaskEnded:
                 awaitsBackgroundFollowUp = true
+            case .interruptReceipt(let stillQueued):
+                // Stopped before its turn began: no result will follow.
+                if let openMessageId, openMessageId == interruptedMessageId, !decoder.isTurnRunning,
+                    !stillQueued.contains(openMessageId)
+                {
+                    closeMessage()
+                    droppedMessage = true
+                    events.append(.turnCompleted)
+                }
             }
         }
         if turnEnded { awaitsBackgroundFollowUp = false }
+        if turnEnded, let end = decoder.lastTurnEnd, !answersOpenMessage(end) {
+            // Its numbers aren't the open message's.
+            if openMessageId != nil || end.isEmpty {
+                events.removeAll { if case .stats = $0 { return true } else { return false } }
+            }
+            let error = end.isEmpty || !end.isSelfStarted
+                ? nil : failure.map { HarnessError.classify(runtime: runtimeName, detail: $0) }
+            events.append(.ownTurnEnded(error: error, isEmpty: end.isEmpty))
+            return (events, replies)
+        }
+        if turnEnded { closeMessage() }
         if let failure {
             events.append(.turnFailed(HarnessError.classify(runtime: runtimeName, detail: failure)))
         } else if turnEnded {
@@ -417,10 +488,14 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
     }
 
     func interruptRecords() -> [Data] {
+        interruptedMessageId = openMessageId
+        decoder.stopForegroundSubagents()
+        // `cancel_queued`: a message waiting behind a turn Claude Code
+        // started itself must not run after Stop. Older CLIs ignore it.
         let record = try? HarnessJSON.encode([
             "type": "control_request",
             "request_id": "osaurus-interrupt-\(UUID().uuidString)",
-            "request": ["subtype": "interrupt"],
+            "request": ["subtype": "interrupt", "cancel_queued": true] as [String: Any],
         ])
         return record.map { [$0] } ?? []
     }

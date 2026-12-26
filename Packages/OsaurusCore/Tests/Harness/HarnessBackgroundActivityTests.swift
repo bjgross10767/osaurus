@@ -324,3 +324,554 @@ struct HarnessBackgroundActivitySessionTests {
         #expect(sink.values == [true, false])
     }
 }
+
+/// Turns Claude Code starts by itself, against a fake `claude` whose frames
+/// each test writes.
+@Suite("Harness own turns", .serialized)
+struct HarnessOwnTurnSessionTests {
+    private typealias Frame = ScriptedClaude
+
+    /// Turns the session offered to a chat.
+    private final class Offers: Sendable {
+        private let turns = OSAllocatedUnfairLock<[HarnessOwnTurn]>(initialState: [])
+        var all: [HarnessOwnTurn] { turns.withLock { $0 } }
+        func add(_ turn: HarnessOwnTurn) { turns.withLock { $0.append(turn) } }
+    }
+
+    private struct Bench {
+        let claude: ScriptedClaude
+        let session: HarnessSession
+        let offers = Offers()
+
+        init(grace: TimeInterval = 30, silentGrace: TimeInterval = 300, exitDelay: Double = 0) throws {
+            claude = try ScriptedClaude(exitDelay: exitDelay)
+            session = HarnessSession(
+                chatId: UUID(),
+                unansweredGrace: grace,
+                silentGrace: silentGrace,
+                activitySink: { _, _ in },
+                ownTurnSink: { [offers] in offers.add($0) }
+            )
+        }
+
+        func open(_ text: String, systemPrompt: String? = nil) async throws -> Task<[HarnessEvent], Error> {
+            let context = claude.context(chatId: session.chatId, systemPrompt: systemPrompt)
+            let stream = try await session.send(HarnessUserMessage(text: text), context: context)
+            return Task { try await HarnessFixtures.collect(stream) }
+        }
+
+        /// One finished exchange, so the process is up and idle.
+        func start() async throws {
+            let reply = try await open("go")
+            try claude.emit(Frame.initFrame, Frame.result([try await claude.message()]))
+            _ = try await reply.value
+        }
+
+        func close() async {
+            await session.close(grace: 1)
+            claude.remove()
+        }
+    }
+
+    private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
+        for _ in 0 ..< 200 {
+            if await condition() { return true }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        return false
+    }
+
+    // MARK: - One message at a time
+
+    /// "Send now" while the process is still being replaced: the stopped
+    /// message is never written, and the new one is alone.
+    @Test func aMessageStoppedDuringTheLaunchNeverRuns() async throws {
+        let bench = try Bench(exitDelay: 1)
+        try await bench.start()
+        let stopped = Task { try await bench.open("STOPPED", systemPrompt: "changed") }
+        try await Task.sleep(for: .milliseconds(300))
+        stopped.cancel()
+        let reply = try await bench.open("NEW", systemPrompt: "changed")
+        let id = try await bench.claude.message(process: 2)
+        try bench.claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]), process: 2)
+        #expect(try await reply.value.visibleText == "ok")
+        await #expect(throws: CancellationError.self) { _ = try await stopped.value }
+        try await Task.sleep(for: .milliseconds(300))
+        let written = "\(bench.claude.received(process: 2))"
+        #expect(written.contains("NEW") && !written.contains("STOPPED"))
+        #expect(bench.claude.received(process: 3).isEmpty)
+        await bench.close()
+    }
+
+    /// The run that was stopped lets go of its reply a moment later.
+    @Test func aMessageRightAfterAStopWaitsForTheStoppedOne() async throws {
+        let bench = try Bench()
+        try await bench.start()
+        let context = bench.claude.context(chatId: bench.session.chatId)
+        var stream: AsyncThrowingStream<HarnessEvent, Error>? =
+            try await bench.session.send(HarnessUserMessage(text: "one"), context: context)
+        let first = try await bench.claude.message(2)
+        let next = Task { try await bench.open("two") }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(stream != nil)
+        stream = nil
+        #expect(
+            await eventually {
+                bench.claude.received().contains { $0["type"] as? String == "control_request" }
+            }
+        )
+        try bench.claude.emit(Frame.initFrame, Frame.result([first], error: "aborted"))
+        let reply = try await next.value
+        let second = try await bench.claude.message(3)
+        try bench.claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([second]))
+        #expect(try await reply.value.visibleText == "ok")
+        await bench.close()
+    }
+
+    // MARK: - The person's turn ends on its own result
+
+    /// Recorded on a resumed process: it closes an old task just before the
+    /// person's message, and that empty result came first.
+    @Test func aTaskResultBeforeTheAnswerDoesNotEndThePersonsTurn() async throws {
+        let bench = try Bench()
+        let reply = try await bench.open("Say PINEAPPLE.")
+        let id = try await bench.claude.message()
+        try bench.claude.emit(
+            #"{"type":"system","subtype":"task_notification","task_id":"b0","status":"stopped","reason":"unfinished_at_resume","output_file":"","summary":"x"}"#,
+            Frame.initFrame,
+            Frame.result(origin: #"{"kind":"task-notification"}"#, turns: 0),
+            Frame.initFrame,
+            Frame.text("PINEAPPLE"),
+            Frame.result([id])
+        )
+        #expect(try await reply.value.visibleText == "PINEAPPLE")
+        await bench.close()
+    }
+
+    /// Also when that turn did run, failed, or answered a subagent, whose
+    /// report has another origin.
+    @Test(arguments: [ScriptedClaude.taskOrigin, ScriptedClaude.subagentOrigin], [nil, "API Error"])
+    func anotherTurnsResultDoesNotEndOrFailThePersonsTurn(origin: String, error: String?) async throws {
+        let bench = try Bench()
+        let reply = try await bench.open("hello")
+        let id = try await bench.claude.message()
+        try bench.claude.emit(
+            Frame.initFrame,
+            Frame.text("tasks done. "),
+            Frame.result(origin: origin, error: error),
+            Frame.initFrame,
+            Frame.text("hi"),
+            Frame.result([id])
+        )
+        let events = try await reply.value
+        #expect(events.visibleText == "tasks done. hi")
+        #expect(events.filter { if case .stats = $0 { return true } else { return false } }.count == 1)
+        #expect(bench.offers.all.isEmpty)
+        await bench.close()
+    }
+
+    /// Commands, blocked prompts and errors: a result with no origin ends
+    /// the turn, whether or not it lists the message.
+    @Test func aResultWithoutAnOriginEndsTheTurn() async throws {
+        let bench = try Bench()
+        let first = try await bench.open("/cost")
+        _ = try await bench.claude.message()
+        try bench.claude.emit(Frame.result(turns: 0))
+        #expect(try await first.value.visibleText.isEmpty)
+
+        let second = try await bench.open("hello")
+        let id = try await bench.claude.message(2)
+        try bench.claude.emit(Frame.result([id], error: "API Error"))
+        await #expect(throws: HarnessError.self) { _ = try await second.value }
+        await bench.close()
+    }
+
+    /// Recorded (CLI 2.1.356): the task ended as the person sent, so the CLI
+    /// took the message into its own turn. That result has the task's
+    /// origin and lists the message.
+    @Test func aMessageTakenIntoAnOwnTurnEndsOnThatResult() async throws {
+        let bench = try Bench()
+        try await bench.start()
+        try bench.claude.emit(Frame.taskEnded)
+        let reply = try await bench.open("Also say the word PINEAPPLE.")
+        let id = try await bench.claude.message(2)
+        try bench.claude.emit(
+            Frame.initFrame,
+            Frame.text("FOLLOWUP PINEAPPLE"),
+            Frame.result([id], origin: Frame.taskOrigin, turns: 2)
+        )
+        #expect(try await reply.value.visibleText == "FOLLOWUP PINEAPPLE")
+        await bench.close()
+    }
+
+    /// A stopped turn's result that arrives late names only that message.
+    @Test func aLateResultForAnEarlierMessageDoesNotEndTheNextTurn() async throws {
+        let codec = ClaudeCodeHarnessCodec(runtimeName: "Claude Code")
+        let first = HarnessFixtures.json(try codec.beginTurn(HarnessUserMessage(text: "a"))[0])["uuid"] as? String
+        let second = HarnessFixtures.json(try codec.beginTurn(HarnessUserMessage(text: "b"))[0])["uuid"] as? String
+        let a = try #require(first)
+        let b = try #require(second)
+        #expect(a != b)
+        let late = HarnessFixtures.decodeAll(codec, [Frame.result([a], error: "aborted")]).events
+        #expect(late == [.ownTurnEnded(error: nil, isEmpty: false)])
+        #expect(HarnessFixtures.decodeAll(codec, [Frame.result([b])]).events.last == .turnCompleted)
+    }
+
+    // MARK: - A message that never gets a result
+
+    /// A hook dropped the message while the CLI's own turn ran.
+    @Test func aMessageWithoutAResultSettlesAndSaysSo() async throws {
+        let bench = try Bench(grace: 0.3)
+        let reply = try await bench.open("blocked")
+        _ = try await bench.claude.message()
+        try bench.claude.emit(Frame.initFrame, Frame.result(origin: Frame.taskOrigin, turns: 0))
+        await #expect(throws: HarnessError.messageNotTaken(runtime: "Fake Claude")) { _ = try await reply.value }
+        #expect(await bench.session.isBusy == false)
+        // It may be sent again, so it is taken out of the CLI's queue.
+        #expect(
+            await eventually {
+                (bench.claude.received().last?["request"] as? [String: Any])?["cancel_queued"] != nil
+            }
+        )
+        await bench.close()
+    }
+
+    /// The process is up but never reads or answers the message.
+    @Test func aSilentProcessFailsTheMessageAndIsReplaced() async throws {
+        let bench = try Bench(silentGrace: 0.5)
+        let reply = try await bench.open("hello")
+        await #expect(throws: HarnessError.messageNotTaken(runtime: "Fake Claude")) { _ = try await reply.value }
+        let second = try await bench.open("hello again")
+        let id = try await bench.claude.message(process: 2)
+        try bench.claude.emit(Frame.initFrame, Frame.text("hi"), Frame.result([id]), process: 2)
+        #expect(try await second.value.visibleText == "hi")
+        await bench.close()
+    }
+
+    // MARK: - Messages wait for the reply under way
+
+    /// Another copy of the chat can send while a reply runs. Each message
+    /// waits, and they go in the order they came.
+    @Test func sendsDuringAReplyWaitAndGoInOrder() async throws {
+        let bench = try Bench()
+        let first = try await bench.open("one")
+        let one = try await bench.claude.message()
+        let second = Task { try await bench.open("two").value }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let third = Task { try await bench.open("three").value }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(bench.claude.messageIds() == [one])
+
+        try bench.claude.emit(Frame.initFrame, Frame.text("1"), Frame.result([one]))
+        #expect(try await first.value.visibleText == "1")
+        let two = try await bench.claude.message(2)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(bench.claude.messageIds() == [one, two])
+        try bench.claude.emit(Frame.initFrame, Frame.text("2"), Frame.result([two]))
+        #expect(try await second.value.visibleText == "2")
+        let three = try await bench.claude.message(3)
+        try bench.claude.emit(Frame.initFrame, Frame.text("3"), Frame.result([three]))
+        #expect(try await third.value.visibleText == "3")
+        await bench.close()
+    }
+
+    /// Stop on a waiting message ends that message only.
+    @Test func aStoppedWaitingMessageNeverRuns() async throws {
+        let bench = try Bench()
+        let first = try await bench.open("one")
+        let one = try await bench.claude.message()
+        let stopped = Task { try await bench.open("two").value }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let third = Task { try await bench.open("three").value }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        stopped.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await stopped.value }
+
+        try bench.claude.emit(Frame.initFrame, Frame.text("1"), Frame.result([one]))
+        #expect(try await first.value.visibleText == "1")
+        let three = try await bench.claude.message(2)
+        try bench.claude.emit(Frame.initFrame, Frame.text("3"), Frame.result([three]))
+        #expect(try await third.value.visibleText == "3")
+        #expect(bench.claude.messageIds() == [one, three])
+        await bench.close()
+    }
+
+    @Test func aWaitingMessageSurvivesTheProcess() async throws {
+        let bench = try Bench()
+        let first = try await bench.open("one")
+        let one = try await bench.claude.message()
+        // It may still be written to the process that is quitting. That has to
+        // come back as "never got it", which the chat answers by sending again.
+        let second = Task {
+            while true {
+                do {
+                    return try await bench.open("two").value.visibleText
+                } catch let error as HarnessError where error.canResend {
+                    continue
+                }
+            }
+        }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        try bench.claude.emit(
+            Frame.initFrame,
+            Frame.text("1"),
+            Frame.result([one]).replacingOccurrences(of: one, with: "x")
+        )
+        try bench.claude.emit(Frame.exit)
+        _ = try? await first.value
+        let two = try await bench.claude.message(process: 2)
+        try bench.claude.emit(Frame.initFrame, Frame.text("2"), Frame.result([two]), process: 2)
+        #expect(try await second.value == "2")
+        await bench.close()
+    }
+
+    /// Output of a turn of its own is no sign that the CLI has the message.
+    @Test func aMessageCountsAsTakenOnceTheCLINamesIt() async throws {
+        let bench = try Bench()
+        let reply = try await bench.open("hello")
+        let id = try await bench.claude.message()
+        try bench.claude.emit(
+            Frame.initFrame,
+            Frame.text("task. "),
+            Frame.result(origin: Frame.taskOrigin),
+            Frame.initFrame,
+            Frame.text("answer"),
+            Frame.result([id])
+        )
+        let events = try await reply.value
+        #expect(events.filter { $0 == .messageTaken }.count == 1)
+        let taken = try #require(events.firstIndex(of: .messageTaken))
+        #expect(taken > (events.lastIndex(of: .text("answer")) ?? .max))
+        await bench.close()
+    }
+
+    /// Versions that send the origin but don't say they took the message in:
+    /// the reply is there, and the turn settles without a word.
+    @Test func anOlderCLIThatTookTheMessageInSettles() async throws {
+        let bench = try Bench(grace: 0.3)
+        let reply = try await bench.open("hello")
+        _ = try await bench.claude.message()
+        try bench.claude.emit(Frame.oldInitFrame, Frame.text("both answers"), Frame.result(origin: Frame.taskOrigin))
+        let events = try await reply.value
+        #expect(events.visibleText == "both answers")
+        #expect(events.first == .messageTaken)
+        await bench.close()
+    }
+
+    /// The bound only counts while nothing runs: a slow answer isn't cut off.
+    @Test func aTurnThatBeganIsNeverCutOff() async throws {
+        let bench = try Bench(grace: 0.3)
+        let reply = try await bench.open("hello")
+        let id = try await bench.claude.message()
+        try bench.claude.emit(Frame.initFrame, Frame.result(origin: Frame.taskOrigin, turns: 0), Frame.initFrame)
+        try await Task.sleep(nanoseconds: 900_000_000)
+        #expect(await bench.session.isBusy)
+        try bench.claude.emit(Frame.text("slow answer"), Frame.result([id]))
+        #expect(try await reply.value.visibleText == "slow answer")
+        await bench.close()
+    }
+
+    // MARK: - Stop
+
+    /// Recorded (CLI 2.1.356): Stop before the turn began drops the message
+    /// and gives a receipt, never a result.
+    @Test func stopBeforeTheTurnBeginsSettlesOnTheReceipt() async throws {
+        let bench = try Bench()
+        let reply = try await bench.open("hello")
+        let id = try await bench.claude.message()
+        await bench.session.interrupt()
+        #expect(await eventually { bench.claude.received().contains { $0["type"] as? String == "control_request" } })
+        let request = bench.claude.received().last?["request"] as? [String: Any]
+        #expect(request?["cancel_queued"] as? Bool == true)
+        let started = Date()
+        try bench.claude.emit(
+            #"{"type":"control_response","response":{"subtype":"success","request_id":"i","response":{"still_queued":[],"cancelled":[""#
+                + id + #""]}}}"#
+        )
+        #expect(try await !reply.value.contains(.messageTaken))
+        #expect(Date().timeIntervalSince(started) < HarnessSession.interruptGrace / 2)
+        #expect(await bench.session.hasLiveProcess)
+        await bench.close()
+    }
+
+    @Test func stopWhileTheMessageWaitsBehindAnOwnTurnSettles() async throws {
+        let bench = try Bench()
+        let reply = try await bench.open("hello")
+        _ = try await bench.claude.message()
+        try bench.claude.emit(Frame.initFrame, Frame.text("working on the task"))
+        #expect(await eventually { await bench.session.isBusy })
+        await bench.session.interrupt()
+        try bench.claude.emit(Frame.result(origin: Frame.taskOrigin, turns: 3, error: "aborted"))
+        _ = try await reply.value
+        #expect(await bench.session.isBusy == false)
+        #expect(bench.offers.all.isEmpty)
+        await bench.close()
+    }
+
+    // MARK: - Turns the CLI starts itself
+
+    @Test func anOwnTurnIsOfferedOnceAndKeepsEveryEventUntilClaimed() async throws {
+        let bench = try Bench()
+        try await bench.start()
+        try bench.claude.emit(
+            Frame.taskEnded,
+            Frame.initFrame,
+            Frame.text("The tests "),
+            Frame.text("passed."),
+            Frame.result(origin: Frame.taskOrigin)
+        )
+        #expect(await eventually { await bench.session.isBusy == false && !bench.offers.all.isEmpty })
+        #expect(bench.offers.all.count == 1)
+
+        // Claimed only after it ended.
+        let turn = try #require(bench.offers.all.first)
+        #expect(turn.chatId == bench.session.chatId)
+        #expect(await bench.session.isUnclaimed(turn.id))
+        let stream = try #require(await bench.session.claim(turn.id))
+        #expect(try await HarnessFixtures.collect(stream).visibleText == "The tests passed.")
+        #expect(await bench.session.claim(turn.id) == nil)
+        await bench.close()
+    }
+
+    /// Recorded (CLI 2.1.356): two tasks end together. The first completion
+    /// gets an empty result, the second the turn that answers both.
+    @Test func completionsAnsweredTogetherAreOneTurn() async throws {
+        let bench = try Bench()
+        try await bench.start()
+        try bench.claude.emit(
+            Frame.taskEnded,
+            Frame.taskEnded,
+            Frame.initFrame,
+            Frame.result(origin: Frame.taskOrigin, turns: 0)
+        )
+        #expect(await eventually { await bench.session.isBusy == false })
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(bench.offers.all.isEmpty)
+        try bench.claude.emit(Frame.initFrame, Frame.text("DONE"), Frame.result(origin: Frame.taskOrigin))
+        #expect(await eventually { bench.offers.all.count == 1 })
+        let stream = try #require(await bench.session.claim(bench.offers.all[0].id))
+        #expect(try await HarnessFixtures.collect(stream).visibleText == "DONE")
+        await bench.close()
+    }
+
+    /// A background subagent's tool results arrive between turns.
+    @Test func aSubagentsFramesBetweenTurnsAreNotATurn() async throws {
+        let bench = try Bench()
+        try await bench.start()
+        try bench.claude.emit(
+            #"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a"}]},"parent_tool_use_id":"toolu_1"}"#,
+            Frame.initFrame,
+            Frame.text("The agent is done."),
+            Frame.result(origin: Frame.subagentOrigin)
+        )
+        #expect(await eventually { !bench.offers.all.isEmpty })
+        let stream = try #require(await bench.session.claim(bench.offers.all[0].id))
+        let events = try await HarnessFixtures.collect(stream)
+        #expect(events.first == .text("The agent is done."))
+        #expect(bench.offers.all.count == 1)
+        await bench.close()
+    }
+
+    @Test func anOwnTurnThatFailsWithoutOutputStillShows() async throws {
+        let bench = try Bench()
+        try await bench.start()
+        try bench.claude.emit(Frame.initFrame, Frame.result(origin: Frame.taskOrigin, error: "API Error: 500"))
+        #expect(await eventually { !bench.offers.all.isEmpty })
+        let stream = try #require(await bench.session.claim(bench.offers.all[0].id))
+        await #expect(throws: HarnessError.self) { _ = try await HarnessFixtures.collect(stream) }
+        await bench.close()
+    }
+
+    /// Recorded (CLI 2.1.356): the person sends while such a turn runs and no
+    /// chat shows it yet. The message is taken into it, so its whole output is
+    /// the reply, and nothing is offered twice.
+    @Test func aMessageSentDuringAnUnclaimedOwnTurnGetsItsOutput() async throws {
+        let bench = try Bench()
+        try await bench.start()
+        try bench.claude.emit(Frame.taskEnded, Frame.initFrame, Frame.text("FOLLOWUP "))
+        #expect(await eventually { !bench.offers.all.isEmpty })
+        let reply = try await bench.open("Also say the word PINEAPPLE.")
+        let id = try await bench.claude.message(2)
+        #expect(await bench.session.isUnclaimed(bench.offers.all[0].id) == false)
+        try bench.claude.emit(Frame.text("PINEAPPLE"), Frame.result([id], origin: Frame.taskOrigin, turns: 2))
+        #expect(try await reply.value.visibleText == "FOLLOWUP PINEAPPLE")
+        #expect(bench.offers.all.count == 1)
+        await bench.close()
+    }
+
+    // MARK: - Relaunch
+
+    /// Another copy of the chat closed the session: neither the unconfirmed
+    /// message nor the one waiting behind it may end as if it was answered.
+    @Test(arguments: [true, false])
+    func closingTheSessionGivesUnansweredMessagesBack(started: Bool) async throws {
+        let bench = try Bench()
+        // Not started: the CLI has not said it confirms messages.
+        if started { try await bench.start() }
+        let session = bench.session
+        let context = bench.claude.context(chatId: session.chatId, systemPrompt: nil)
+        let first = try await bench.open("one")
+        let second = Task {
+            try await HarnessFixtures.collect(session.send(HarnessUserMessage(text: "two"), context: context))
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        await session.close(grace: 1)
+        for sent in [first, second] {
+            await #expect {
+                _ = try await sent.value
+            } throws: { ($0 as? HarnessError)?.canResend == true }
+        }
+        #expect(await !session.hasLiveProcess)
+    }
+
+    @Test func settingsChangesDoNotCutOffAnOwnTurn() async throws {
+        let bench = try Bench()
+        try await bench.start()
+        let pid = await bench.session.processId
+        // Begun, with nothing to show yet.
+        try bench.claude.emit(Frame.taskEnded, Frame.initFrame)
+        #expect(await eventually { await bench.session.isBusy })
+        #expect(await bench.session.endProcessIfIdle() == false)
+        try bench.claude.emit(Frame.text("still "))
+        #expect(await eventually { !bench.offers.all.isEmpty })
+        #expect(await bench.session.endProcessIfIdle() == false)
+        #expect(await bench.session.processId == pid)
+
+        // A message that needs a relaunch waits for the turn's end.
+        let session = bench.session
+        let context = bench.claude.context(chatId: session.chatId, systemPrompt: "changed")
+        let sent = Task {
+            try await HarnessFixtures.collect(session.send(HarnessUserMessage(text: "next"), context: context))
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(await session.processId == pid)
+        try bench.claude.emit(Frame.text("here"), Frame.result(origin: Frame.taskOrigin))
+        let id = try await bench.claude.message(process: 2)
+        try bench.claude.emit(Frame.initFrame, Frame.text("answer"), Frame.result([id]), process: 2)
+        #expect(try await sent.value.visibleText == "answer")
+
+        let stream = try #require(await session.claim(bench.offers.all[0].id))
+        #expect(try await HarnessFixtures.collect(stream).visibleText == "still here")
+        await bench.close()
+    }
+
+    @Test func closingIdleSessionsSparesAnOwnTurn() async throws {
+        let claude = try ScriptedClaude()
+        let manager = HarnessSessionManager()
+        let session = await manager.session(for: UUID())
+        let stream = try await session.send(
+            HarnessUserMessage(text: "go"),
+            context: claude.context(chatId: session.chatId)
+        )
+        try claude.emit(Frame.initFrame, Frame.result([try await claude.message()]), Frame.initFrame)
+        _ = try await HarnessFixtures.collect(stream)
+        #expect(await eventually { await session.isBusy })
+        await manager.closeIdleSessions(runtimeId: claude.runtime.id)
+        #expect(await session.hasLiveProcess)
+        try claude.emit(Frame.result(origin: Frame.taskOrigin, turns: 0))
+        #expect(await eventually { await session.isBusy == false })
+        await manager.closeIdleSessions(runtimeId: claude.runtime.id)
+        #expect(await session.hasLiveProcess == false)
+        claude.remove()
+    }
+}

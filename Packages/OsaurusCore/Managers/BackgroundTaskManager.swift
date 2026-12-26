@@ -731,6 +731,8 @@ public final class BackgroundTaskManager: ObservableObject {
     /// its cleanup a second time from the synchronous streaming observer.
     /// Ends a registered run whose start was refused.
     private func endUnstartedRun(_ state: BackgroundTaskState, reason: String) {
+        // The run began and failed before its harness took the host turn.
+        guard state.status.isActive else { return }
         if state.executionContext?.hostTurn != nil {
             // Not a failure: the text is kept by its sender and offered again.
             finishChatCancellation(state, stopSession: false)
@@ -742,7 +744,10 @@ public final class BackgroundTaskManager: ObservableObject {
     /// The task is over: a host turn it never started goes back to its
     /// sender, and whatever waited for this chat is offered again.
     private func settleHostTurn(of state: BackgroundTaskState) {
-        if let ticket = state.executionContext?.hostTurn {
+        // One the harness may still have is settled by `startHostTurn`, once
+        // that is known: calling it taken here could lose it.
+        if let ticket = state.executionContext?.hostTurn, state.chatSession?.isHostTurnOpen(ticket.turnId) != true {
+            if let turnId = ticket.turnId, state.chatSession?.failedHostTurn == turnId { ticket.failed = true }
             ticket.settle(state.chatSession?.turns.contains { $0.id == ticket.turnId } ?? false)
         }
         HostTurnDelivery.nudge()
@@ -1498,7 +1503,8 @@ public final class BackgroundTaskManager: ObservableObject {
                 agentId: request.agentId,
                 workspace: request.workspaceTarget,
                 hostContinuation: request.taskIntent == .hostContinuation,
-                bringsHostText: !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                bringsHostText: request.hostTurn?.ownTurn != nil
+                    || !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                 bringsUserTurn: request.continuesWithUserTurn && request.taskIntent != .hostContinuation
                     && (!request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || !request.attachments.isEmpty)

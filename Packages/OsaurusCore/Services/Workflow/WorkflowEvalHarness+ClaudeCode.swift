@@ -223,7 +223,7 @@ extension WorkflowEvalHarness {
                     if let promptTokens { result.promptTokens = (result.promptTokens ?? 0) + promptTokens }
                 case .turnFailed(let error):
                     result.failure = error.localizedDescription
-                case .turnCompleted, .contextUsage:
+                case .turnCompleted, .ownTurnEnded, .contextUsage, .messageTaken:
                     break
                 }
             }

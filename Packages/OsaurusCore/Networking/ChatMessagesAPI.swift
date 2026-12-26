@@ -15,8 +15,37 @@
 
 import Foundation
 import NIOHTTP1
+import os
 
 enum ChatMessagesAPI {
+    /// The one switch of the phone's message queue. While it is false the
+    /// routes above and `/events` answer as unknown ones do, `features`
+    /// doesn't list `chat_messages`, chat rows say nothing of replies, and no
+    /// saved message is read or sent.
+    static let phoneMessageQueueIsReleased = false
+
+    static var isAvailable: Bool {
+        #if DEBUG
+            if let forced = availabilityForTesting.withLock({ $0 }) { return forced }
+        #endif
+        return phoneMessageQueueIsReleased
+    }
+
+    #if DEBUG
+        static let availabilityForTesting = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+
+        @MainActor
+        static func withAvailability(
+            _ available: Bool,
+            _ body: @MainActor () async throws -> Void
+        ) async rethrows {
+            let before = availabilityForTesting.withLock { $0 }
+            availabilityForTesting.withLock { $0 = available }
+            defer { availabilityForTesting.withLock { $0 = before } }
+            try await body()
+        }
+    #endif
+
     static let maxReasoningBytes = 64
     /// The most finished messages `GET` lists.
     static let maxListedFinished = 100
@@ -78,6 +107,16 @@ enum ChatMessagesAPI {
             code: "storage_failed",
             message: "The message could not be saved, so it was not queued. Send it again."
         )
+        static let deleteFailed = Refusal(
+            status: .internalServerError,
+            code: "storage_failed",
+            message: "The change could not be saved, so the message still waits. Try again."
+        )
+        static let unreadable = Refusal(
+            status: .internalServerError,
+            code: "storage_failed",
+            message: "This Mac can't read the chat's saved messages now. Nothing was changed. Try again."
+        )
         static let modelNotFound = Refusal(
             status: .badRequest,
             code: "model_not_found",
@@ -87,6 +126,11 @@ enum ChatMessagesAPI {
             status: .forbidden,
             code: "built_in_agent_not_exposable",
             message: "This agent's chats are only available inside the Osaurus app."
+        )
+        static let keyNotAccepted = Refusal(
+            status: .forbidden,
+            code: "key_not_accepted",
+            message: "The access key is not on this Mac's own list, or was revoked. Create one on this Mac."
         )
         static let tooManyStreams = Refusal(
             status: .tooManyRequests,
@@ -285,8 +329,14 @@ enum ChatMessagesAPI {
     /// `number` is the request's place in line (`ChatMessageArrivals`), given
     /// back here however it ends. Runs off the main actor: a body can hold
     /// megabytes of files.
-    static func post(_ data: Data, to chat: UUID, number: Int64, external: Bool) async -> ChatsAPI.Reply {
-        let result = await accept(data, for: chat, number: number, external: external)
+    static func post(
+        _ data: Data,
+        to chat: UUID,
+        number: Int64,
+        external: Bool,
+        key: ChatMessageKey? = nil
+    ) async -> ChatsAPI.Reply {
+        let result = await accept(data, for: chat, number: number, external: external, key: key)
         ChatMessageArrivals.shared.finish(number, chat: chat)
         switch result {
         case .success(let reply): return reply
@@ -300,10 +350,14 @@ enum ChatMessagesAPI {
         _ data: Data,
         for chat: UUID,
         number: Int64,
-        external: Bool
+        external: Bool,
+        key: ChatMessageKey?
     ) async -> Result<ChatsAPI.Reply, Refusal> {
         let body: Body
         do { body = try parse(data) } catch { return .failure(error) }
+        // The gate goes by the signature, which a key made on another Mac of
+        // the owner's has too. Its message would only fail when its turn came.
+        if let state = key?.state, state != .active, state != .unknown { return .failure(.keyNotAccepted) }
         let submission = ChatMessageQueue.Submission(
             chat: chat,
             client: body.client,
@@ -315,7 +369,8 @@ enum ChatMessagesAPI {
             attachments: body.items.count,
             pictures: body.items.filter(\.isPicture).count,
             attachmentBytes: body.items.reduce(0) { $0 + $1.byteCount },
-            external: external
+            external: external,
+            key: key
         )
         let queue = await ChatMessageQueue.shared
         switch await queue.admit(submission) {
@@ -346,8 +401,9 @@ enum ChatMessagesAPI {
         }
     }
 
-    /// The `202`. Interrupts first, and only for a message that still waits:
-    /// a resend must not stop the reply to itself.
+    /// The `202`. Interrupts first, and only for a message that still waits
+    /// and isn't being handed over: a resend must not stop the reply to
+    /// itself.
     @MainActor
     private static func answer(
         _ accepted: ChatMessageRecord,
@@ -360,7 +416,7 @@ enum ChatMessagesAPI {
             queue.currentMessages(in: chat).first { $0.id == accepted.id } ?? accepted
         }
         var interrupted = false
-        if let replyId, record().status == .queued {
+        if let replyId, record().status == .queued, !queue.isBeingTaken(accepted.id, in: chat) {
             interrupted = ChatReplies.stop(in: chat, replyId: replyId).stopped
         }
         let current = record()
@@ -378,9 +434,17 @@ enum ChatMessagesAPI {
         return .json(body, status: .accepted)
     }
 
+    /// Also those of a chat that is gone, whose text is nowhere else.
+    @MainActor
+    private static func canShowMessages(of id: UUID) async -> Bool {
+        if await chat(id) != nil { return true }
+        return await ChatMessageQueue.shared.messages(in: id).contains(where: \.isUndelivered)
+    }
+
     @MainActor
     static func list(_ id: UUID) async -> ChatsAPI.Reply {
-        guard await chat(id) != nil else { return Refusal.chatNotFound.reply }
+        guard await canShowMessages(of: id) else { return Refusal.chatNotFound.reply }
+        guard await ChatMessageQueue.shared.isReadable(id) else { return Refusal.unreadable.reply }
         _ = await ChatMessageQueue.shared.messages(in: id)
         let reply = ChatReplies.current(in: id)
         return .json([
@@ -391,11 +455,13 @@ enum ChatMessagesAPI {
     }
 
     static func delete(_ client: UUID, in id: UUID) async -> ChatsAPI.Reply {
-        guard await chat(id) != nil else { return Refusal.chatNotFound.reply }
+        guard await canShowMessages(of: id) else { return Refusal.chatNotFound.reply }
         switch await ChatMessageQueue.shared.delete(client: client, in: id) {
         case .deleted: return .json(["deleted": true])
         case .started: return Refusal.started.reply
         case .unknown: return Refusal.messageNotFound.reply
+        case .unreadable: return Refusal.unreadable.reply
+        case .failed: return Refusal.deleteFailed.reply
         }
     }
 
@@ -423,20 +489,23 @@ enum ChatMessagesAPI {
     // MARK: - Records
 
     /// The messages a client sees: all that wait or run and the newest
-    /// finished, in order. Deleted ones are gone for it.
+    /// finished, in order, and all that never reached the chat. Deleted ones are gone for it.
     @MainActor
     static func listed(in chat: UUID) -> [[String: Any]] {
         let records = ChatMessageQueue.shared.currentMessages(in: chat).filter { $0.status != .deleted }
-        var surplus = records.filter(\.status.isFinal).count - maxListedFinished
+        // One that never reached the chat is listed until it is sent or
+        // taken back: its text is nowhere else.
+        func isPast(_ record: ChatMessageRecord) -> Bool { record.status.isFinal && !record.isUndelivered }
+        var surplus = records.filter(isPast).count - maxListedFinished
         return records.filter { record in
-            guard surplus > 0, record.status.isFinal else { return true }
+            guard surplus > 0, isPast(record) else { return true }
             surplus -= 1
             return false
         }
         .map { object(for: $0, in: chat) }
     }
 
-    /// One message. The text only while it waits: afterwards it is in the chat.
+    /// One message. The text only while the chat doesn't have it.
     @MainActor
     static func object(for record: ChatMessageRecord, in chat: UUID) -> [String: Any] {
         let ids = ["client_message_id": record.clientId.uuidString, "message_id": record.id.uuidString]
@@ -452,7 +521,7 @@ enum ChatMessagesAPI {
             "detail": orNull(record.detail),
             "queue_position": orNull(place?.position),
             "queue_reason": orNull(place?.reason.rawValue),
-            "text": orNull(waits ? record.text : nil),
+            "text": orNull(waits || record.turnId == nil ? record.text : nil),
             "attachments": record.attachmentCount,
             "created_at": ChatMetadataListing.formatDate(record.createdAt),
             "started_at": orNull(record.startedAt.map(ChatMetadataListing.formatDate)),

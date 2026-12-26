@@ -662,6 +662,8 @@ struct SecureChannelE2ETests {
     @MainActor
     @Test func secureCall_chatMessages_ownerKey_passesAndStreams() async throws {
         try await ChatHistoryTestStorage.run {
+            ChatMessagesAPI.availabilityForTesting.withLock { $0 = true }
+            defer { ChatMessagesAPI.availabilityForTesting.withLock { $0 = nil } }
             let db = ConversationStores.current
             try db.open()
             let chat = ChatSessionData(title: "Secure chat", turns: [ChatTurnData(role: .user, content: "hi")])

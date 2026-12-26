@@ -88,6 +88,10 @@ enum ChatReplies {
         /// The chats replying now, with the reply's id when it has one.
         var replies: [UUID: UUID?] = [:]
 
+        /// For a caller who may read chats: nil while the queue isn't released.
+        @MainActor
+        static func shown() -> Listing? { ChatMessagesAPI.isAvailable ? current() : nil }
+
         @MainActor
         static func current() -> Listing {
             var chats = Set(ChatWindowManager.shared.allLiveTabSessions.compactMap(\.sessionId))

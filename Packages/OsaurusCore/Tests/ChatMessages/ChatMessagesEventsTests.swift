@@ -24,7 +24,7 @@ struct StreamedEvent {
     }
 }
 
-private final class Listener: ChatEventReceiver, @unchecked Sendable {
+final class EventListener: ChatEventReceiver, @unchecked Sendable {
     private let lock = NSLock()
     private var frames: [String] = []
     private(set) var ended = false
@@ -49,7 +49,7 @@ struct ChatMessagesEventHubTests {
     private let turn = UUID()
 
     private func join(
-        _ listener: Listener,
+        _ listener: EventListener,
         after id: String? = nil,
         frame: ChatEventFrame = .init(),
         secrets: [String: String] = [:]
@@ -73,7 +73,7 @@ struct ChatMessagesEventHubTests {
     }
 
     @Test func aReplyFromStartToEnd() async throws {
-        let listener = Listener()
+        let listener = EventListener()
         _ = try await join(listener)
         let state = try #require(listener.take().first)
         #expect(state.name == "state" && state.data["replying"] as? Bool == false)
@@ -101,7 +101,7 @@ struct ChatMessagesEventHubTests {
     }
 
     @Test func aReplyShorterThanALookIsStillTold() async throws {
-        let listener = Listener()
+        let listener = EventListener()
         _ = try await join(listener)
         _ = listener.take()
         hub.replyEnded(reply, in: chat, .init(outcome: .done))
@@ -120,7 +120,7 @@ struct ChatMessagesEventHubTests {
     }
 
     @Test func toolsAreMaskedAndCapped() async throws {
-        let listener = Listener()
+        let listener = EventListener()
         _ = try await join(listener, secrets: ["KEY": "hunter2-secret"])
         _ = listener.take()
         var tool = ChatEventFrame.Tool(
@@ -146,14 +146,14 @@ struct ChatMessagesEventHubTests {
         #expect(events[1].data["truncated"] as? Bool == true)
 
         // Someone who joins now sees the same.
-        let late = Listener()
+        let late = EventListener()
         _ = try await join(late, frame: frame("", tools: [tool]), secrets: ["KEY": "hunter2-secret"])
         let state = try #require(late.take().first)
         #expect((state.data["tools"] as? [[String: Any]])?.first?["output"] as? String == output)
     }
 
     @Test func resumesWhereItLeftOrStartsOver() async throws {
-        let first = Listener()
+        let first = EventListener()
         let token = try await join(first, frame: frame("one"))
         let state = try #require(first.take().first)
         #expect((state.data["text"] as? [[String: Any]])?.first?["text"] as? String == "one")
@@ -166,7 +166,7 @@ struct ChatMessagesEventHubTests {
         await hub.drain()
         #expect(first.take().isEmpty)
 
-        let second = Listener()
+        let second = EventListener()
         _ = try await join(second, after: seen, frame: frame("one two three"))
         let missed = second.take()
         #expect(missed.map(\.name) == ["text", "message", "replying"])
@@ -174,11 +174,11 @@ struct ChatMessagesEventHubTests {
         #expect(missed[2].data["replying"] as? Bool == true)
 
         // From the state that began a stream, too.
-        let third = Listener()
+        let third = EventListener()
         _ = try await join(third, after: state.id, frame: frame("one two three"))
         #expect(third.take().map(\.name) == ["text", "text", "message", "replying"])
 
-        let stranger = Listener()
+        let stranger = EventListener()
         _ = try await join(stranger, after: "deadbeef-5", frame: frame("one two three"))
         let resync = stranger.take()
         #expect(resync.map(\.name) == ["resync", "state"])
@@ -186,14 +186,14 @@ struct ChatMessagesEventHubTests {
     }
 
     @Test func keepsOnlyTheNewestEvents() async throws {
-        let listener = Listener()
+        let listener = EventListener()
         let token = try await join(listener)
         let old = try #require(listener.take().first?.id)
         for index in 0 ... ChatEventHub.maxEvents { hub.messagesChanged(["{\"n\":\(index)}"], all: "[]", in: chat) }
         await hub.drain()
         #expect(listener.take().count == ChatEventHub.maxEvents + 1)
         hub.leave(chat, token: token)
-        let late = Listener()
+        let late = EventListener()
         _ = try await join(late, after: old)
         #expect(late.take().first?.data["reason"] as? String == "expired")
 
@@ -217,7 +217,7 @@ struct ChatMessagesEventHubTests {
     }
 
     @Test func endsWithTheChat() async throws {
-        let listener = Listener()
+        let listener = EventListener()
         _ = try await join(listener)
         _ = listener.take()
         hub.chatDeleted(chat)
@@ -236,6 +236,9 @@ struct ChatMessagesEventConnectionTests {
         var (ended, closed, resyncs) = (0, 0, 0)
         /// Whether the client takes what is written.
         var reads = true
+        /// Whether the caller's key is still good.
+        var allowed = true
+        var expiresAt: Date?
         lazy var connection = ChatEventConnection(
             loop: loop,
             transport: .init(
@@ -245,8 +248,10 @@ struct ChatMessagesEventConnectionTests {
                 },
                 end: { [unowned self] in ended += 1 },
                 close: { [unowned self] in closed += 1 },
-                resync: { [unowned self] in resyncs += 1 }
-            )
+                resync: { [unowned self] in resyncs += 1 },
+                isAllowed: { [unowned self] in allowed }
+            ),
+            expiresAt: expiresAt
         )
         func read() {
             let waiting = promises
@@ -270,6 +275,40 @@ struct ChatMessagesEventConnectionTests {
         wire.connection.stop()
         wire.loop.advanceTime(by: .seconds(60))
         #expect(wire.written.count == 5 && wire.closed == 0)
+    }
+
+    @Test func theStreamEndsWithItsKey() {
+        let wire = Wire()
+        wire.expiresAt = Date(timeIntervalSinceNow: 5)
+        wire.connection.receive(["a"], fresh: true)
+        wire.loop.advanceTime(by: .seconds(4))
+        #expect(wire.closed == 0)
+        // Before the next heartbeat.
+        wire.loop.advanceTime(by: .seconds(1))
+        #expect(wire.closed == 1)
+
+        // The timer stood still while the Mac slept.
+        let slept = Wire()
+        slept.expiresAt = Date(timeIntervalSinceNow: 0.05)
+        slept.connection.receive(["a"], fresh: true)
+        Thread.sleep(forTimeInterval: 0.1)
+        slept.connection.receive(["b"], fresh: false)
+        #expect(slept.written == ["a"] && slept.closed == 1)
+    }
+
+    @Test func aRevokedKeyEndsTheStream() {
+        let wire = Wire()
+        wire.connection.receive(["a"], fresh: true)
+        wire.allowed = false
+        wire.connection.receive(["b"], fresh: false)
+        #expect(wire.written == ["a"] && wire.closed == 1)
+
+        // A quiet stream ends with its next heartbeat.
+        let quiet = Wire()
+        quiet.connection.receive(["a"], fresh: true)
+        quiet.allowed = false
+        quiet.loop.advanceTime(by: .seconds(15))
+        #expect(quiet.written == ["a"] && quiet.closed == 1)
     }
 
     @Test func slowClientLosesEventsNotTheConnection() {

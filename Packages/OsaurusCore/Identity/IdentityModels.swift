@@ -134,6 +134,18 @@ public struct AccessKeyPayload: Codable, Sendable {
     }
 }
 
+extension AccessKeyPayload {
+    /// What an access key says about itself. Proves nothing: only for a key
+    /// the validator has accepted.
+    init?(ofKey key: String) {
+        let parts = key.split(separator: ".", maxSplits: 2)
+        guard parts.count == 3, let data = Data(base64urlEncoded: String(parts[1])),
+            let payload = try? JSONDecoder().decode(AccessKeyPayload.self, from: data)
+        else { return nil }
+        self = payload
+    }
+}
+
 /// Persisted metadata for a generated access key.
 /// The signature and full key are never stored — only metadata for display and revocation.
 public struct AccessKeyInfo: Codable, Identifiable, Sendable {

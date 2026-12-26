@@ -107,7 +107,7 @@ final class ChatSessionsManager: ObservableObject {
             SyncRouterLink.shared.start()
             SyncAgentDirectory.shared.start()
             SyncHostRunner.shared.start()
-            ChatMessageQueue.shared.start()
+            if ChatMessagesAPI.isAvailable { ChatMessageQueue.shared.start() }
             HostContinuationInbox.shared.start()
             ChatRelayService.shared.start()
             // Chats flagged "failed, needs your attention" before the relaunch.
@@ -260,6 +260,11 @@ final class ChatSessionsManager: ObservableObject {
         upsertInMemory(session)
     }
 
+    #if DEBUG
+        /// Drops the chat from the list only, as before the list was read.
+        func _forgetForTesting(_ id: UUID) { sessions.removeAll { $0.id == id } }
+    #endif
+
     /// Delete a session by ID
     func delete(id: UUID) {
         ChatSessionStore.delete(id: id)
@@ -269,6 +274,7 @@ final class ChatSessionsManager: ObservableObject {
         sessions.removeAll { $0.id == id }
         AttentionProducers.conversationDeleted(id)
         ChatMessageQueue.shared.chatDeleted(id)
+        ChatDraftStore.shared.discardQueue(for: .session(id))
         // Drop the session's file history and collect its now-unreferenced
         // snapshot blobs.
         Task { await FileChangeJournal.shared.purgeSession(id.uuidString) }
@@ -310,6 +316,7 @@ final class ChatSessionsManager: ObservableObject {
         for id in ids {
             AttentionProducers.conversationDeleted(id)
             ChatMessageQueue.shared.chatDeleted(id)
+            ChatDraftStore.shared.discardQueue(for: .session(id))
             Task { await FileChangeJournal.shared.purgeSession(id.uuidString) }
             Task { await HarnessSessionManager.shared.close(chatId: id) }
         }

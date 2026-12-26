@@ -2,7 +2,7 @@
 //  ToolRegistry+Hooks.swift
 //  osaurus
 //
-//  The registry side of user PreToolUse and PostToolUse hooks. Every tool
+//  The registry side of user PreToolUse, PostToolUse and PostToolUseFailure hooks. Every tool
 //  call from every surface passes `ToolRegistry.execute`, so this one seam
 //  covers in-app chats, subagents, plugins, the HTTP API and harness chats;
 //  `HookService` decides per call whether that surface fires hooks.
@@ -60,29 +60,73 @@ extension ToolRegistry {
         )
     }
 
-    /// PostToolUse for a call that succeeded, then any PreToolUse context.
-    /// A failed call skips PostToolUse, as in Claude Code (which has a
-    /// separate PostToolUseFailure event Osaurus does not fire yet).
+    /// PostToolUse for a call that succeeded, or PostToolUseFailure for one
+    /// whose body ran and failed (a non-zero exit counts), then any
+    /// PreToolUse context. A failure hook only adds notes: the result stays
+    /// what it was.
     func applyPostToolHooks(
         name: String,
         argumentsJSON: String,
         result: String,
         startedAt: CFAbsoluteTime,
+        bodyRan: Bool,
         preToolContext: [String]
     ) async -> String {
         var final = result
         var notes = preToolContext
-        if !ToolEnvelope.isError(result),
+        let durationMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
+        let isError = ToolEnvelope.isError(result)
+        let failure =
+            isError
+            ? (bodyRan && Self.isHookableFailure(result) ? result : nil)
+            : Self.nonZeroExitError(result)
+        if let failure {
+            if !Task.isCancelled,
+                let post = await HookService.postToolUseFailure(
+                    toolName: name,
+                    argumentsJSON: argumentsJSON,
+                    error: failure,
+                    durationMs: durationMs
+                )
+            {
+                notes += post.feedback + post.additionalContext
+            }
+        } else if !isError,
             let post = await HookService.postToolUse(
                 toolName: name,
                 argumentsJSON: argumentsJSON,
                 result: result,
-                durationMs: Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
+                durationMs: durationMs
             )
         {
             if let replacement = post.updatedToolOutput { final = replacement }
             notes += post.feedback + post.additionalContext
         }
         return HookService.attach(notes, to: final)
+    }
+
+    /// The `error` text for a command that exited non-zero. Osaurus reports
+    /// it as a success envelope with `exit_code`; Claude Code treats it as a
+    /// failed call whose text starts `Exit code N`. `nil` for anything else,
+    /// including a command the person stopped.
+    nonisolated static func nonZeroExitError(_ result: String) -> String? {
+        guard let payload = ToolEnvelope.successPayload(result) as? [String: Any],
+            let code = payload["exit_code"] as? Int, code != 0,
+            payload["killed_by"] as? String != "user"
+        else { return nil }
+        let output = ["stderr", "stdout"].compactMap { payload[$0] as? String }.filter { !$0.isEmpty }
+        return (["Exit code \(code)"] + output).joined(separator: "\n")
+    }
+
+    /// False for a failure that is really a refusal (policy, the person, a
+    /// missing macOS permission) or a cancelled call: as in Claude Code,
+    /// none of those is a tool failure.
+    nonisolated static func isHookableFailure(_ result: String) -> Bool {
+        if result.drop(while: \.isWhitespace).hasPrefix("[REJECTED]") { return false }
+        guard let object = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any]
+        else { return true }
+        if object["cancelled"] as? Bool == true { return false }
+        let refusals: [ToolEnvelope.Kind] = [.rejected, .userDenied, .permissionDenied]
+        return !refusals.contains { $0.rawValue == object["kind"] as? String }
     }
 }

@@ -26,6 +26,8 @@ final class ChatEventConnection: ChatEventReceiver, @unchecked Sendable {
         var close: () -> Void
         /// Asks the hub to start this stream over.
         var resync: () -> Void
+        /// Whether the caller's key is still good.
+        var isAllowed: () -> Bool = { true }
     }
 
     private let loop: any EventLoop
@@ -39,10 +41,18 @@ final class ChatEventConnection: ChatEventReceiver, @unchecked Sendable {
     private var isEnding = false
     private var heartbeat: Scheduled<Void>?
     private var timeout: Scheduled<Void>?
+    private let expiresAt: Date?
+    private var expiry: Scheduled<Void>?
 
-    init(loop: any EventLoop, transport: Transport) {
+    /// `expiresAt`: when the caller's key ends, and the stream with it. On
+    /// `loop`.
+    init(loop: any EventLoop, transport: Transport, expiresAt: Date? = nil) {
         self.loop = loop
         self.transport = transport
+        self.expiresAt = expiresAt
+        guard let expiresAt else { return }
+        let left = TimeAmount.milliseconds(Int64(max(0, min(expiresAt.timeIntervalSinceNow, 3_153_600_000)) * 1000))
+        expiry = loop.scheduleTask(in: left) { self.drop() }
     }
 
     // MARK: - From the hub
@@ -61,7 +71,10 @@ final class ChatEventConnection: ChatEventReceiver, @unchecked Sendable {
     // MARK: - On the loop
 
     func receive(_ frames: [String], fresh: Bool) {
-        guard transport != nil, !isEnding, fresh || !lostEvents else { return }
+        guard let transport, !isEnding, fresh || !lostEvents else { return }
+        // The key was revoked, or ended while the Mac slept, when the timer
+        // stands still: not a word more.
+        guard transport.isAllowed(), expiresAt.map({ $0 > Date() }) ?? true else { return drop() }
         lostEvents = false
         let bytes = frames.reduce(0) { $0 + $1.utf8.count }
         if !fresh, pendingBytes + bytes > Self.maxPending {
@@ -77,6 +90,7 @@ final class ChatEventConnection: ChatEventReceiver, @unchecked Sendable {
     func stop() {
         heartbeat?.cancel()
         timeout?.cancel()
+        expiry?.cancel()
         transport = nil
         pending = []
     }
