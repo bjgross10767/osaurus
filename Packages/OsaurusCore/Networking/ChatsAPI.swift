@@ -17,7 +17,7 @@
 //  Turns carry their text, tool calls as labels (name and status) and image
 //  references. `detail=full` adds thinking, tool arguments and output and
 //  attached documents' text, each capped, with the agent's secrets masked
-//  (`SecretScrubber`). Never encrypted reasoning, folder or attachment
+//  (`ToolDetailMask`). Never encrypted reasoning, folder or attachment
 //  paths. A page stops at `maxResponseBytes`. `HTTPHandler` authenticates
 //  the caller (the owner's all-agents key only) and hands the request here;
 //  this file parses it, does the work through the same managers the app's
@@ -226,6 +226,7 @@ enum ChatsAPI {
         for turn in session.turns where turn.role == .tool {
             if let callId = turn.toolCallId { results[callId] = turn.content }
         }
+        let mask = ToolDetailMask(secrets: secrets)
         let newestFirst = Array(session.turns.filter(isListed).reversed())
         var start = 0
         if let before = page.before {
@@ -244,7 +245,7 @@ enum ChatsAPI {
                 chatId: session.id,
                 toolResults: results,
                 full: page.full,
-                secrets: secrets
+                mask: mask
             )
             let size = serializedSize(turn) + 1
             if !turns.isEmpty, used + size > byteBudget { break }
@@ -267,7 +268,7 @@ enum ChatsAPI {
     /// are relative, so no Mac path leaves. Tool arguments and output,
     /// thinking and document text only with `full`, cleaned the same way
     /// and capped (`cappedText`); tool arguments and output and thinking
-    /// with `secrets` masked (`SecretScrubber`). A full turn carries at most
+    /// masked (`ToolDetailMask`). A full turn carries at most
     /// `maxFullToolCalls` calls and `maxFullDocuments` documents, and its
     /// `truncated` says when either was cut. A document whose blob hash is
     /// malformed is left out.
@@ -276,7 +277,7 @@ enum ChatsAPI {
         chatId: UUID,
         toolResults: [String: String] = [:],
         full: Bool = false,
-        secrets: [String: String] = [:]
+        mask: ToolDetailMask = .none
     ) -> [String: Any] {
         let allCalls = turn.toolCalls ?? []
         let shownCalls = full ? Array(allCalls.prefix(maxFullToolCalls)) : allCalls
@@ -285,8 +286,8 @@ enum ChatsAPI {
             let status = result.map { ToolEnvelope.isError($0) ? "error" : "ok" } ?? "pending"
             var object: [String: Any] = ["id": call.id, "name": call.function.name, "status": status]
             guard full else { return object }
-            let arguments = shownArguments(call.function.arguments, secrets: secrets)
-            let output = result.map { shownResult($0, secrets: secrets) }
+            let arguments = shownArguments(call.function.arguments, mask: mask)
+            let output = result.map { shownResult($0, mask: mask) }
             object["arguments"] = arguments.text
             object["output"] = output.map { $0.text as Any } ?? NSNull()
             object["truncated"] = arguments.truncated || output?.truncated == true
@@ -311,7 +312,7 @@ enum ChatsAPI {
             "images": images,
         ]
         guard full else { return object }
-        let thinking = cappedText(SyncHostPaths.replyText(SecretScrubber.scrub(turn.thinking, secrets: secrets)))
+        let thinking = cappedText(SyncHostPaths.replyText(mask.mask(turn.thinking)))
         object["thinking"] = thinking.text.isEmpty ? NSNull() as Any : thinking.text
         object["thinking_truncated"] = thinking.truncated
         let allDocuments = turn.attachments.filter { $0.isDocument && hasValidBlobHash($0) }
@@ -330,13 +331,13 @@ enum ChatsAPI {
     }
 
     /// A tool call's arguments as they leave the Mac.
-    static func shownArguments(_ text: String, secrets: [String: String]) -> (text: String, truncated: Bool) {
-        cappedText(SyncHostPaths.relativeToDataFolder(SecretScrubber.scrub(text, secrets: secrets)))
+    static func shownArguments(_ text: String, mask: ToolDetailMask) -> (text: String, truncated: Bool) {
+        cappedText(SyncHostPaths.relativeToDataFolder(mask.mask(text)))
     }
 
     /// A tool's result as it leaves the Mac.
-    static func shownResult(_ text: String, secrets: [String: String]) -> (text: String, truncated: Bool) {
-        cappedText(SyncHostPaths.toolResult(SecretScrubber.scrub(text, secrets: secrets)))
+    static func shownResult(_ text: String, mask: ToolDetailMask) -> (text: String, truncated: Bool) {
+        cappedText(SyncHostPaths.toolResult(mask.mask(text)))
     }
 
     /// False for a blob reference whose hash is not a content hash: a synced
@@ -445,7 +446,12 @@ enum ChatsAPI {
             guard await listedChat(id) != nil, let session = await ChatSessionStore.loadAsync(id: id) else {
                 return chatNotFound
             }
-            let secrets = page.full ? await secretValues(agentId: session.agentId ?? Agent.defaultId) : [:]
+            var secrets: [String: String] = [:]
+            if page.full {
+                let stored = await storedSecrets(agentId: session.agentId ?? Agent.defaultId)
+                guard stored.isComplete else { return ChatMessagesAPI.Refusal.secretsUnreadable.reply }
+                secrets = stored.values
+            }
             switch detailObject(
                 session: session,
                 page: page,
@@ -534,17 +540,17 @@ enum ChatsAPI {
         .error(.conflict, type: "conflict_error", "The chat is replying. Try again when it finishes.")
     }
 
-    /// The secret values the chat's agent can put in a sandbox exec, the
-    /// set sandbox tools scrub their output with: masked in full-detail
-    /// texts in case a tool printed one. Read off the main actor (Keychain).
+    /// The agent's secrets, to mask in texts in case a tool printed one:
+    /// those that can be read now. Read off the main actor (Keychain).
     static func secretValues(agentId: UUID) async -> [String: String] {
+        await storedSecrets(agentId: agentId).values
+    }
+
+    /// The same, and whether that is all of them.
+    static func storedSecrets(agentId: UUID) async -> (values: [String: String], isComplete: Bool) {
         let store = CredentialStore.current
         return await Task.detached(priority: .userInitiated) {
-            CredentialResolver.scrubValues(
-                from: CredentialResolver.sandboxEnvironment(agentId: agentId, store: store),
-                agentId: agentId,
-                store: store
-            )
+            CredentialResolver.storedSecrets(agentId: agentId, store: store)
         }.value
     }
 

@@ -20,8 +20,10 @@ enum ChatTodoFeature {
         detailFields: { chat in
             let list = await ChatTodoLists.shared.load(chat)
             // The Keychain is only read when there is something to mask.
-            let secrets = list == nil ? [:] : await ChatsAPI.secretValues(agentId: chat.agentId ?? Agent.defaultId)
-            return ["todo": object(list, secrets: secrets)]
+            guard list != nil else { return ["todo": NSNull()] }
+            let secrets = await ChatsAPI.storedSecrets(agentId: chat.agentId ?? Agent.defaultId)
+            // Left out, not null: there is a list, but it can't be masked.
+            return secrets.isComplete ? ["todo": object(list, secrets: secrets.values)] : [:]
         },
         events: ChatEventSource(
             prepare: { chat in _ = await ChatTodoLists.shared.load(chat) },
@@ -79,10 +81,11 @@ enum ChatTodoFeature {
 
     static func object(_ list: List?, secrets: [String: String]) -> Any {
         guard let list else { return NSNull() }
+        let mask = ToolDetailMask(secrets: secrets)
         var truncated = list.items.count > maxItems
         let items = list.items.prefix(maxItems).enumerated().map { index, item -> [String: Any] in
             // Masked before it is cut, so no secret is left cut in half.
-            let text = SyncHostPaths.relativeToDataFolder(SecretScrubber.scrub(item.text, secrets: secrets))
+            let text = SyncHostPaths.relativeToDataFolder(mask.mask(item.text))
             if text.count > maxTextLength { truncated = true }
             return [
                 "id": String(index + 1),

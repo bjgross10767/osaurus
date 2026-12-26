@@ -137,6 +137,11 @@ enum ChatMessagesAPI {
             code: "key_list_unreadable",
             message: "This Mac can't read its list of access keys now. Nothing was done. Try again."
         )
+        static let secretsUnreadable = Refusal(
+            status: .serviceUnavailable,
+            code: "secrets_unreadable",
+            message: "This Mac can't read one of the agent's stored secrets now, so it can't mask it. Try again."
+        )
         static let hostedElsewhere = Refusal(
             status: .conflict,
             code: ChatMessageRecord.Reason.hostedElsewhere.rawValue,

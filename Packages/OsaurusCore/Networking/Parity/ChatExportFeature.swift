@@ -23,8 +23,10 @@ enum ChatExportFeature {
         guard let stored = await ChatSessionStore.loadAsync(id: id) else {
             return ChatMessagesAPI.Refusal.chatNotFound.reply
         }
-        let secrets = await ChatsAPI.secretValues(agentId: stored.agentId ?? Agent.defaultId)
-        let chat = shown(stored, secrets: secrets)
+        let (secrets, isComplete) = await ChatsAPI.storedSecrets(agentId: stored.agentId ?? Agent.defaultId)
+        guard isComplete else { return ChatMessagesAPI.Refusal.secretsUnreadable.reply }
+        let mask = ToolDetailMask(secrets: secrets)
+        let chat = shown(stored, mask: mask)
         let tooLarge = ChatMessagesAPI.Refusal(
             status: .payloadTooLarge,
             code: "export_too_large",
@@ -32,7 +34,9 @@ enum ChatExportFeature {
         ).reply
         // Before it is put together, which keeps the main thread busy.
         guard size(of: chat) <= maxBytes else { return tooLarge }
-        let body = Data(await ChatSessionExporter.markdown(for: chat).utf8)
+        // Once more, for what only the Markdown has: the agent's name.
+        let markdown = await ChatSessionExporter.markdown(for: chat)
+        let body = Data(mask.mask(markdown).utf8)
         guard body.count <= maxBytes else { return tooLarge }
         return ChatsAPI.Reply(
             status: .ok,
@@ -44,19 +48,19 @@ enum ChatExportFeature {
 
     /// `chat` as the phone may have it. Secrets are masked in every text: this
     /// is made to be passed on.
-    static func shown(_ chat: ChatSessionData, secrets: [String: String]) -> ChatSessionData {
+    static func shown(_ chat: ChatSessionData, mask: ToolDetailMask) -> ChatSessionData {
         var shown = chat
-        shown.title = SecretScrubber.scrub(chat.title, secrets: secrets)
+        shown.title = mask.mask(chat.title)
         shown.turns = []
         // The calls of the last assistant turn that are left out.
         var dropped: Set<String> = []
         for var turn in chat.turns where turn.role != .system {
             if turn.role == .tool {
                 if let id = turn.toolCallId, dropped.contains(id) { continue }
-                turn.content = marked(ChatsAPI.shownResult(turn.content, secrets: secrets))
+                turn.content = marked(ChatsAPI.shownResult(turn.content, mask: mask))
             } else {
                 turn.content = SyncHostPaths.syncedContent(
-                    SecretScrubber.scrub(turn.content, secrets: secrets),
+                    mask.mask(turn.content),
                     role: turn.role
                 )
             }
@@ -70,13 +74,13 @@ enum ChatExportFeature {
                         type: call.type,
                         function: .init(
                             name: call.function.name,
-                            arguments: marked(ChatsAPI.shownArguments(call.function.arguments, secrets: secrets))
+                            arguments: marked(ChatsAPI.shownArguments(call.function.arguments, mask: mask))
                         )
                     )
                 }
                 if !left.isEmpty { turn.content += "\n\n[\(left.count) more tool calls are not in this export]" }
             }
-            turn.attachments = turn.attachments.map(withoutFolder)
+            turn.attachments = turn.attachments.map { named($0, mask: mask) }
             shown.turns.append(turn)
         }
         return shown
@@ -87,10 +91,11 @@ enum ChatExportFeature {
     }
 
     /// The export only names an attachment; an imported one's name can be a
-    /// path.
-    private static func withoutFolder(_ attachment: Attachment) -> Attachment {
-        guard let filename = attachment.filename, filename.contains("/") else { return attachment }
-        let name = (filename as NSString).lastPathComponent
+    /// path. Masked before the folder is cut off, which could cut a secret.
+    private static func named(_ attachment: Attachment, mask: ToolDetailMask) -> Attachment {
+        guard let filename = attachment.filename else { return attachment }
+        let name = (mask.mask(filename) as NSString).lastPathComponent
+        guard name != filename else { return attachment }
         if attachment.isAudio { return Attachment(kind: .audio(Data(), format: "", filename: name)) }
         if attachment.isDocument { return Attachment(kind: .document(filename: name, content: "", fileSize: 0)) }
         return Attachment(kind: .video(Data(), filename: name))
