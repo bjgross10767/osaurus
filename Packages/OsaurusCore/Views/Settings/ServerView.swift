@@ -512,6 +512,7 @@ struct AccessKeysSection: View {
                 }
             }
         }
+        .task { if ChatMessagesAPI.isAvailable { await ChatMessageQueue.shared.checkKey() } }
         .sheet(isPresented: $showingKeyGenerator) {
             AccessKeyGeneratorSheet(
                 theme: theme,

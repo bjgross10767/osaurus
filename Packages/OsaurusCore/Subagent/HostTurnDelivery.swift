@@ -139,7 +139,7 @@ enum HostTurnDelivery {
                 let failed = ticket.failed
                 if taken {
                     clearRest(sessionId)
-                } else if failed || live.returnedHostTurn == turnId {
+                } else if !ticket.isKeyRefused, failed || live.returnedHostTurn == turnId {
                     openResting.insert(sessionId)
                     _ = answer(false, from: sessionId)
                 }

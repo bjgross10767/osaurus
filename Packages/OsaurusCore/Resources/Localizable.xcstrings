@@ -197,6 +197,62 @@
         }
       }
     },
+    "macOS doesn't let Osaurus read the key that protects them. Unlock your keychain, or open the item %@ in Keychain Access and allow Osaurus to use it. Messages already here are kept." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS lässt Osaurus den Schlüssel, der sie schützt, nicht lesen. Entsperre deinen Schlüsselbund oder öffne den Eintrag %@ in der Schlüsselbundverwaltung und erlaube Osaurus den Zugriff. Bereits vorhandene Nachrichten bleiben erhalten."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS가 Osaurus에서 메시지를 보호하는 키를 읽도록 허용하지 않습니다. 키체인을 잠금 해제하거나 키체인 접근에서 %@ 항목을 열어 Osaurus의 사용을 허용하세요. 이미 있는 메시지는 보관됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS не разрешает Osaurus прочитать ключ, который их защищает. Разблокируйте связку ключей или откройте объект %@ в приложении «Связка ключей» и разрешите Osaurus его использовать. Уже полученные сообщения сохранены."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 不允许 Osaurus 读取保护这些消息的密钥。请解锁钥匙串，或在“钥匙串访问”中打开项目 %@ 并允许 Osaurus 使用它。已有的消息会保留。"
+          }
+        }
+      }
+    },
+    "Not sent: the access key this message from your phone came with was revoked or has expired." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht gesendet: Der Zugriffsschlüssel, mit dem diese Nachricht von deinem Telefon kam, wurde widerrufen oder ist abgelaufen."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전송되지 않음: 휴대폰에서 보낸 이 메시지의 액세스 키가 취소되었거나 만료되었습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено: ключ доступа, с которым пришло это сообщение с телефона, отозван или истёк."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送：这条来自你手机的消息所用的访问密钥已被撤销或已过期。"
+          }
+        }
+      }
+    },
     "Run Hooks" : {
       "comment" : "User hooks (docs/HOOKS.md).",
       "localizations" : {
@@ -6111,6 +6167,34 @@
     },
     "Your chats couldn't be opened" : {
 
+    },
+    "Your phone can't send messages to this Mac's chats" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Telefon kann keine Nachrichten an die Chats dieses Mac senden"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "휴대폰에서 이 Mac의 채팅으로 메시지를 보낼 수 없습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Телефон не может отправлять сообщения в чаты этого Mac"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的手机无法向这台 Mac 的聊天发送消息"
+          }
+        }
+      }
     },
     "Your sync account can get its security upgrade once every device runs the latest Osaurus and has connected since. A device you haven't used in 30 days can be removed instead." : {
       "localizations" : {

@@ -1,5 +1,6 @@
 // Copyright © 2026 osaurus.
 
+import Combine
 import Foundation
 import Security
 import Testing
@@ -13,11 +14,15 @@ final class HandWrittenReplies: ChatEngineProtocol, @unchecked Sendable {
     private var isAutomatic = false
     private var hasSpoken = false
     private var started = 0
+    private var request: String?
+    /// All that the last reply was asked with.
+    var lastRequest: String? { lock.withLock { request } }
 
     var count: Int { lock.withLock { started } }
 
-    func streamChat(request _: ChatCompletionRequest) async throws -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { continuation in
+    func streamChat(request: ChatCompletionRequest) async throws -> AsyncThrowingStream<String, Error> {
+        lock.withLock { self.request = "\(request.messages)" }
+        return AsyncThrowingStream { continuation in
             let automatic = lock.withLock {
                 started += 1
                 if !isAutomatic { open.append(continuation) }
@@ -195,15 +200,39 @@ func waitUntil(
     throw CancellationError()
 }
 
+/// When a message's key is revoked, once the chat has taken the message.
+enum KeyEnds: CaseIterable, Sendable {
+    case asTheRunBegins, whileItPrepares
+
+    @MainActor
+    func revoke(_ key: ChatMessageKey, in session: ChatSession) -> AnyCancellable {
+        let count = session.turns.count
+        func revoke() { RevocationStore.shared.revokeKey(address: key.issuer, nonce: key.nonce) }
+        switch self {
+        case .asTheRunBegins:
+            return session.$isStreaming.sink { if $0 { revoke() } }
+        // The empty answer is added after the first check.
+        case .whileItPrepares:
+            return session.$turns.sink { if $0.count > count + 1, $0.last?.role == .assistant { revoke() } }
+        }
+    }
+}
+
 /// A Keychain in memory that can be locked or lose its items.
 final class LockableKeychain: KeychainBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: Data] = [:]
     private var locked = false
     private var hidden = false
+    private var lockedStatus = errSecInteractionNotAllowed
     var isLocked: Bool {
         get { lock.withLock { locked } }
         set { lock.withLock { locked = newValue } }
+    }
+
+    /// macOS refuses this app, for good.
+    func deny() {
+        lock.withLock { (locked, lockedStatus) = (true, errSecAuthFailed) }
     }
 
     /// Says that nothing is there, although it is.
@@ -234,14 +263,14 @@ final class LockableKeychain: KeychainBackend, @unchecked Sendable {
 
     func copyMatching(_ query: [String: Any]) -> (status: OSStatus, result: AnyObject?) {
         lock.withLock {
-            if locked { return (errSecInteractionNotAllowed, nil) }
+            if locked { return (lockedStatus, nil) }
             guard !hidden, let data = items[name(query)] else { return (errSecItemNotFound, nil) }
             return (errSecSuccess, data as AnyObject)
         }
     }
     func add(attributes: [String: Any]) -> OSStatus {
         lock.withLock {
-            if locked { return errSecInteractionNotAllowed }
+            if locked { return lockedStatus }
             if items[name(attributes)] != nil { return errSecDuplicateItem }
             items[name(attributes)] = attributes[kSecValueData as String] as? Data
             return errSecSuccess
@@ -249,7 +278,7 @@ final class LockableKeychain: KeychainBackend, @unchecked Sendable {
     }
     func update(query: [String: Any], attributes: [String: Any]) -> OSStatus {
         lock.withLock {
-            if locked { return errSecInteractionNotAllowed }
+            if locked { return lockedStatus }
             guard items[name(query)] != nil else { return errSecItemNotFound }
             items[name(query)] = attributes[kSecValueData as String] as? Data
             return errSecSuccess

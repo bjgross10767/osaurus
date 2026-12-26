@@ -702,6 +702,9 @@ final class ChatSession: ObservableObject {
     /// the messages it is made of when there are several.
     private var phoneTurnId: UUID?
     private var phoneTurnMessageIds: [UUID]?
+    private var phoneTurnKeys: [ChatMessageKey] = []
+    /// Why the run stopped before it asked the model (`checkPhoneKey`).
+    private var phoneKeyRefusal: ChatMessageRecord.Reason?
     /// Nobody is known to be at this Mac for the run: it answers a message
     /// the owner sent from the phone, or one left waiting here that only
     /// went out because something else arrived, or it carries on such a run.
@@ -5746,6 +5749,7 @@ final class ChatSession: ObservableObject {
             detail: failure?.reason
         )
         if let turnId = hostTurnForCurrentRun {
+            if turnId == phoneTurnId { end.keyRefusal = phoneKeyRefusal }
             if turnId == returnedHostTurn || turnId == untakenHostTurn {
                 end.wasNotTaken = true
                 ChatMessageQueue.shared.notTaken(turnId: turnId, in: sessionId, detail: end.detail)
@@ -8251,6 +8255,8 @@ final class ChatSession: ObservableObject {
         }
         phoneTurnId = turnId
         phoneTurnMessageIds = owner.messageIds.count > 1 ? owner.messageIds : nil
+        phoneTurnKeys = owner.keys
+        phoneKeyRefusal = nil
         let external = owner.external || ChatExecutionContext.isExternalSurface
         isSendingUnattended = true
         defer { isSendingUnattended = false }
@@ -8266,12 +8272,32 @@ final class ChatSession: ObservableObject {
         return preSendHandshakeTask == nil && untakenHostTurn == nil ? .taken : .settling
     }
 
+    /// Throws when the run answers a message from the phone whose access key
+    /// was revoked or has ended since the chat took it. The message stays in
+    /// a native chat, but no model reads it, now or later; one that Claude
+    /// Code would get goes back to the queue, which ends it.
+    func checkPhoneKey() throws {
+        guard let turnId = hostTurnForCurrentRun, turnId == phoneTurnId,
+            let refusal = phoneTurnKeys.lazy.compactMap(\.refusal).first
+        else { return }
+        phoneKeyRefusal = refusal
+        for turn in turns[(turns.firstIndex { $0.id == turnId } ?? turns.endIndex)...] {
+            turn.modelContextExcluded = true
+        }
+        isDirty = true
+        throw ChatMessageKeyEnded()
+    }
+
     /// `hostTurnSettled`, noting on the ticket when a hook refused the turn.
     func settled(_ ticket: HostTurnTicket) async -> Bool {
         guard let turnId = ticket.turnId else { return false }
         let taken = await hostTurnSettled(turnId)
         ticket.failed = !taken && failedHostTurn == turnId
         if !taken, ticket.owner != nil, hookBlockedHostTurn == turnId { ticket.rejection = .blockedByHook }
+        if !taken, turnId == phoneTurnId, phoneKeyRefusal != nil {
+            ticket.isKeyRefused = true
+            ticket.failed = false
+        }
         return taken
     }
 
@@ -8682,6 +8708,15 @@ final class ChatSession: ObservableObject {
                             (model: $0, speculativeDecoding: turnGenerationControls.agentSettings?.speculativeDecoding)
                         }
                     )
+                }
+
+                do { try checkPhoneKey() } catch {
+                    let notice = ChatTurn(role: .assistant, content: error.localizedDescription)
+                    notice.modelContextExcluded = true
+                    turns.append(notice)
+                    lastStreamError = notice.content
+                    shouldPersistConversationArtifacts = false
+                    return
                 }
 
                 if case .unavailable(let reason) = folder.issue, !isRemoteAgentTarget {
@@ -10241,6 +10276,8 @@ final class ChatSession: ObservableObject {
                             )
                         },
                         modelStep: { msgs, attempt in
+                            // Again: loading and preparing take their time.
+                            if attempt == 1 { try self.checkPhoneKey() }
                             // The host's routed call takes the first step's
                             // place: no generation decides the route. The loop
                             // records and runs it like any model call, then the

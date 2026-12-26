@@ -718,6 +718,36 @@ struct ChatMessagesQueueTests {
         }
     }
 
+    @Test(
+        "a key revoked before the model is asked stops the reply; no model reads the message later either",
+        arguments: KeyEnds.allCases
+    )
+    func revokedDuringTheRun(_ ends: KeyEnds) async throws {
+        try await PhoneChat.run {
+            let chat = PhoneChat()
+            chat.replies.endAll()
+            let (lost, client) = (self.key(), UUID())
+            let watch = ends.revoke(lost, in: chat.session)
+            defer { watch.cancel() }
+            try await chat.post(client, "from the lost phone", key: lost)
+            try await waitUntil { chat.status(client) == .failed }
+            try await chat.idle()
+            #expect(chat.replies.count == 0)
+            #expect(await chat.message(client)?["reason"] as? String == "key_revoked")
+            try await chat.settled()
+            let turns = try #require(ChatSessionStore.load(id: chat.id)).turns
+            let left = try #require(turns.firstIndex { $0.content == "from the lost phone" })
+            #expect(turns[left...].allSatisfy { $0.modelContextExcluded })
+            #expect(await chat.message(client)?["turn_id"] as? String == turns[left].id.uuidString)
+
+            try await chat.post(UUID(), "mine")
+            try await waitUntil { chat.replies.count == 1 }
+            #expect(chat.replies.lastRequest?.contains("mine") == true)
+            #expect(chat.replies.lastRequest?.contains("from the lost phone") == false)
+            try await chat.settled()
+        }
+    }
+
     @Test("while the list of keys can't be read messages wait, and one deleted from it stops them")
     func unknownKey() async throws {
         try await PhoneChat.run {

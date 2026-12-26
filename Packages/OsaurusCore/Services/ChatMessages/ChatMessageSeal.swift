@@ -80,6 +80,13 @@ enum ChatMessageSeal {
         }
     }
 
+    /// Whether there may be a key that can't be read now: the Keychain is
+    /// locked, or refuses this app. Blocks like `storedKey`.
+    static var isKeyBlocked: Bool {
+        do { _ = try storedKey() } catch { return true }
+        return false
+    }
+
     /// Never in place of another: should the Keychain have one after all, that
     /// one stays, and nothing is sealed until it can be read.
     private static func newKey() throws -> SymmetricKey {
