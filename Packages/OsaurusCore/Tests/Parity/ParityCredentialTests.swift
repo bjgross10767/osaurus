@@ -199,9 +199,12 @@ struct ParityCredentialTests {
         let owner = try Routes.ownerKey()
         let chat = UUID().uuidString
         for path in ["//projects", "/projects/", "/Projects", "/%70rojects", "/projects/x", "/chats/\(chat)/project/"] {
-            for headers in [owner, [:]] {
-                let answer = try await Routes.send(server, "GET", path, headers: headers)
-                #expect(!ParityCalls.gotThrough(answer.status, answer.text), "\(path): \(answer.status) \(answer.text)")
+            for method in ["GET", "PUT", "POST", "DELETE"] {
+                let mine = try await Routes.send(server, method, path, headers: owner)
+                #expect(mine.status == 404, "\(method) \(path): \(mine.status) \(mine.text)")
+                #expect(!mine.text.contains("chat_not_found") && !mine.text.contains("\"projects\""), "\(mine.text)")
+                let nobody = try await Routes.send(server, method, path, headers: [:])
+                #expect([401, 404].contains(nobody.status), "\(method) \(path): \(nobody.status)")
             }
         }
     }
