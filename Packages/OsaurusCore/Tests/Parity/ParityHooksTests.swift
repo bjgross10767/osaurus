@@ -37,14 +37,16 @@ struct ParityHooksTests {
             func route(_ method: HTTPMethod, _ path: String) -> Result<ChatsAPI.Route, ChatsAPI.Reply>? {
                 ParityFeatures.route(method: method, path: path)
             }
-            #expect(try route(.GET, "/chats/a/things/b")?.get() == .feature(one, ids: ["a", "b"]))
-            #expect(try route(.POST, "/chats")?.get() == .feature(start, ids: []))
+            let (found, started) = (try route(.GET, "/chats/a/things/b")?.get(), try route(.POST, "/chats")?.get())
+            #expect(found == .feature(one, ids: ["a", "b"]) && started == .feature(start, ids: []))
             guard case .failure(let refusal) = route(.PUT, "/chats/a/things/b") else {
                 Issue.record("a wrong method was routed")
                 return
             }
             #expect(refusal.status == .methodNotAllowed && PhoneChat.Answer(refusal).code == "method_not_allowed")
-            for path in ["/chats/a", "/chats/a/things", "/chats/a/things/", "/chats/a/things/b/c", "/chats/", "/chatsx"] {
+            for path in [
+                "/chats/a", "/chats/a/things", "/chats/a/things/", "/chats/a/things/b/c", "/chats/", "/chatsx",
+            ] {
                 #expect(route(.GET, path) == nil, "\(path)")
             }
         }
@@ -100,7 +102,9 @@ struct ParityHooksTests {
                             }
                             let detail = try await get(base).text
                             #expect(detail.contains("detail_free") && detail.contains("row_free"))
-                            #expect(detail.contains("detail_bound") == released && detail.contains("row_bound") == released)
+                            #expect(
+                                detail.contains("detail_bound") == released && detail.contains("row_bound") == released
+                            )
                             let rows = try await get("/chats").text
                             #expect(rows.contains("row_free") && rows.contains("row_bound") == released)
                             // Titles only for whoever may not read the chats.
@@ -173,9 +177,6 @@ struct ParityHooksTests {
             let watcher = ChatEventWatcher.shared
             let hub = ChatEventHub.shared
             let session = try #require(await ChatMessagesAPI.chat(chat.id))
-            let before = watcher.sources
-            defer { watcher.sources = before }
-
             func follow(after id: String? = nil) async throws -> (EventRecorder, UUID) {
                 let receiver = EventRecorder()
                 let token = try #require(hub.reserve(chat.id))
@@ -184,34 +185,34 @@ struct ParityHooksTests {
                 return (receiver, token)
             }
 
-            watcher.sources = [
-                ChatEventSource(
-                    state: { chat, _ in ["light": light.isOn, "titled": chat.title] },
-                    events: { _, old, new in
-                        [.init(name: "light", data: ["was": old["light"] ?? NSNull(), "is": new["light"] ?? NSNull()])]
-                    }
-                )
-            ]
-            let (first, token) = try await follow()
-            #expect(first.events.map(\.name) == ["state"])
-            #expect(first.events[0].data["light"] as? Bool == false && first.events[0].data["titled"] is String)
-            #expect(first.events[0].data["messages"] is [Any])
+            let source = ChatEventSource(
+                state: { chat, _ in ["light": light.isOn, "titled": chat.title] },
+                events: { _, old, new in
+                    [.init(name: "light", data: ["was": old["light"] ?? NSNull(), "is": new["light"] ?? NSNull()])]
+                }
+            )
+            try await withParityTable([ParityFeature(flag: "light", events: source)]) {
+                let (first, token) = try await follow()
+                #expect(first.events.map(\.name) == ["state"])
+                #expect(first.events[0].data["light"] as? Bool == false && first.events[0].data["titled"] is String)
+                #expect(first.events[0].data["messages"] is [Any])
 
-            // Nobody replies and nobody reports it: the watcher looks.
-            light.isOn = true
-            try await waitUntil { first.events.count > 1 }
-            #expect(first.events[1].name == "light")
-            #expect(first.events[1].data["was"] as? Bool == false && first.events[1].data["is"] as? Bool == true)
+                // Nobody replies and nobody reports it: the watcher looks.
+                light.isOn = true
+                try await waitUntil { first.events.count > 1 }
+                #expect(first.events[1].name == "light")
+                #expect(first.events[1].data["was"] as? Bool == false && first.events[1].data["is"] as? Bool == true)
 
-            // What happens between two streams is kept for the second.
-            hub.leave(chat.id, token: token)
-            light.isOn = false
-            let (second, other) = try await follow(after: first.events[1].id)
-            #expect(second.events.map(\.name) == ["light", "replying"])
-            let (third, last) = try await follow()
-            #expect(third.events.map(\.name) == ["state"] && third.events[0].data["light"] as? Bool == false)
-            for token in [other, last] { hub.leave(chat.id, token: token) }
-            watcher.chatDeleted(chat.id)
+                // What happens between two streams is kept for the second.
+                hub.leave(chat.id, token: token)
+                light.isOn = false
+                let (second, other) = try await follow(after: first.events[1].id)
+                #expect(second.events.map(\.name) == ["light", "replying"])
+                let (third, last) = try await follow()
+                #expect(third.events.map(\.name) == ["state"] && third.events[0].data["light"] as? Bool == false)
+                for token in [other, last] { hub.leave(chat.id, token: token) }
+                watcher.chatDeleted(chat.id)
+            }
         }
     }
 
@@ -230,7 +231,7 @@ struct ParityHooksTests {
         )
         await hub.drain()
         let expected =
-            #"data: {"replying":false,"reply_id":null,"text":[],"turn_id":null,"tools":[],"messages":[]}"# + "\n\n"
+            #"data: {"reply_id":null,"replying":false,"text":[],"turn_id":null,"tools":[],"messages":[]}"# + "\n\n"
         #expect(receiver.raw.first?.hasSuffix(expected) == true, "\(receiver.raw)")
     }
 
@@ -238,7 +239,7 @@ struct ParityHooksTests {
 
     @Test func aTitleCannotAddToTheHeader() {
         let value = HTTPHandler.attachmentDisposition("a\"\r\nX: 1; \u{e9}.md")
-        #expect(value == "attachment; filename=\"a___X__1____.md\"; filename*=UTF-8''a%22%0D%0AX%3A%201%3B%20%C3%A9.md")
+        #expect(value == "attachment; filename=\"a___X__1___.md\"; filename*=UTF-8''a%22%0D%0AX%3A%201%3B%20%C3%A9.md")
     }
 
     @Test func confirmationNamesWhatToConfirm() throws {

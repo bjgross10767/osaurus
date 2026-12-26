@@ -31,8 +31,7 @@ final class ChatEventWatcher {
         var fields: [ChatEventSource.Fields] = []
     }
 
-    /// Replaced only by tests.
-    var sources = ParityFeatures.all.compactMap(\.events)
+    private var sources: [ChatEventSource] { ParityFeatures.available.compactMap(\.events) }
     /// The chats followed.
     private var watched: [UUID: Watched] = [:]
     private var loop: Task<Void, Never>?
