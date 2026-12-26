@@ -169,14 +169,16 @@ struct ParityToolMaskTests {
         }
     }
 
-    /// Masking shortens a text: what was cut behind the cap can then be seen.
+    /// Masking shortens a text: what was cut behind the cap can then be seen,
+    /// and half of this one looks like nothing.
     @Test func aSecretCutBehindTheCapStaysOut() {
-        let long = Array(repeating: FakeKeys.pem, count: 200).joined(separator: "\n")
-        for before in [0, 1, 7, 19, 40] {
-            let end = 1024 + ToolDetailMask.margin
-            var text = long.prefix(end - 60 - before) + "\n-----END " + "PRIVATE KEY-----\n"
-            text += String(repeating: "x", count: max(0, end - text.utf8.count - 14)) + " postgres://me:hunter2@db"
-            #expect(!own.cut(String(text), to: 1024).text.contains("hunt"), "\(before)")
+        let secret = "AC" + String(repeating: "0123456789abcdef", count: 2)
+        let (begin, end) = ("-----BEGIN " + "PRIVATE KEY-----\n", "\n-----END " + "PRIVATE KEY-----\n")
+        for shown in [6, 20, 33] {
+            let length = 1024 + ToolDetailMask.margin - shown - begin.utf8.count - end.utf8.count
+            let text = begin + String(repeating: "A", count: length) + end + secret + " and more"
+            let cut = plain.cut(text, to: 1024)
+            #expect(cut.truncated && cut.text == "[REDACTED:private_key]", "\(cut.text)")
         }
     }
 
