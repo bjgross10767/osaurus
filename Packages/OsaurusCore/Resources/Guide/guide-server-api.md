@@ -144,8 +144,10 @@ None of them return thinking, tool arguments or output or document text unless y
  "model": "gemma-4-12b-it-4bit", "coder_model": null, "effort": null,
  "created_at": "2026-12-22T23:12:48.920Z", "updated_at": "2026-12-22T23:20:58.921Z",
  "archived": false, "pinned": false, "source": "chat", "project_id": null,
- "waiting_messages": 0, "running_subagents": 0}
+ "waiting_messages": 0, "running_subagents": 0, "replying": false, "reply_id": null}
 ```
+
+`replying` is `true` while a reply is being written, wherever it began; `reply_id` names that reply (`null` when another device writes it).
 
 `waiting_messages` and `running_subagents` are the sidebar's two badges. `waiting_messages` counts messages from other chats that wait to get into this one (not messages you typed or sent from the phone). `running_subagents` counts the subagents the chat is running now, in its reply or in the background, never shell commands or other jobs; it can be above 0 while the chat is not replying. It is `null` when this Mac cannot tell: a chat on a runtime that does not report subagents, or one that runs on another Mac. Both are read with the list; no event carries them. `GET /agents/{id}` lists `chat_activity_counts` in `features`.
 
@@ -178,5 +180,26 @@ None of them return thinking, tool arguments or output or document text unless y
      "tokens": 812, "tint": "purple"}], "messages": [{"id": "conversation", "label": "Conversation", "tokens": 2210,
      "tint": "blue"}], "auto_disabled": null}}
   ```
+
+### Live chat
+
+Send messages without waiting for the chat, follow it live, and stop it. For the same callers as the other single-chat routes. They are not turned on in this version: until `GET /agents/{id}` lists `chat_messages` in `features`, they answer `404` and chats carry no `replying` or `reply_id`. Errors are `{"error": {"code": "...", "message": "...", "type": "..."}}`.
+
+- `POST /chats/{id}/messages` queues a message, busy or not, for native and Claude Code chats:
+  ```json
+  {"client_message_id": "5B0E0C4E-6C0B-4E0B-9B0B-0E7E6B1F2A11", "text": "And run the tests"}
+  ```
+  Optional: `osaurus_attachments`, and in native chats `model` and `reasoning`. The answer is `202` once the message is saved on this Mac:
+  ```json
+  {"client_message_id": "5B0E0C4E-...", "message_id": "A3C1...", "status": "queued", "queue_position": 1,
+   "queue_reason": "busy", "duplicate": false, "interrupted": false, "message": {"...": "..."}}
+  ```
+  `status` is `started` when it went in at once. `queue_reason` is `busy`, `behind`, `starting`, `question`, `compacting`, `loading` or `local_model`. When the chat is free, all waiting messages go in as one turn, joined by blank lines; they are split where the model or reasoning differ, around a text that begins with `/`, and at 200,000 bytes of text, 8 attachments, 4 pictures or 7 MB. A message typed on the Mac goes first, messages from other chats go after. Send the same `client_message_id` again after a timeout: it is never sent twice (ids are kept 7 days, and longer as long as the turn is in the chat). With other content it returns `409` (`message_id_conflict`), after a delete `410` (`message_deleted`).
+  `"interrupt": {"reply_id": "..."}` also stops that reply, if it is still the one running, so the waiting messages go now; `interrupted` says whether it did.
+  Other refusals: `400` (`invalid_request`, `local_command`, `not_supported_for_coder`, `model_not_found`, `invalid_attachment`), `403` (`built_in_agent_not_exposable`; `key_not_accepted`: the key is not on this Mac's own list), `404` (`chat_not_found`), `409` (`session_hosted_elsewhere`), `413` (`message_too_long`, `attachment_too_large`), `415` (`unsupported_attachment`), `429` (`queue_full`: 50 per chat; `attachment_storage_full`: 256 MB waiting), `500` (`storage_failed`: send it again).
+- `GET /chats/{id}/messages` lists what is queued, running and recently finished (newest 100), oldest first, with `replying` and `reply_id`. Each has `client_message_id`, `message_id`, `turn_id` (the turn in `GET /chats/{id}` that holds it; shared by messages sent together), `status` (`queued`, `running`, `done`, `failed`), `reason` (`reply_failed`, `stopped`, `interrupted` when Osaurus quit during the reply or while handing the message to Claude Code, so it may have run, `not_delivered` when four tries to send it failed, `key_revoked` or `key_expired` when the access key it came with ended first, `chat_not_found` when its chat is gone, or why else it could not be sent), `detail`, `queue_position`, `queue_reason`, `text` (while the chat doesn't have it: queued, or failed with `turn_id` `null`), `attachments` (how many), `created_at`, `started_at` and `finished_at`. A failed message is not sent again by itself. One that never reached the chat (`turn_id` is `null`) stays listed with its text: send the same `client_message_id` and content again to retry it, or delete it.
+- `DELETE /chats/{id}/messages/{client_message_id}` takes back a message that is queued or failed without reaching the chat: `{"deleted": true}`, also when repeated; `409` (`message_started`) once it is in the chat or being handed to it; `500` (`storage_failed`) when that could not be saved, and it still waits.
+- `POST /chats/{id}/stop` stops the running reply, however it began, and keeps what it wrote. Send `{"reply_id": "..."}` so a late stop can't hit the next reply. Returns `{"stopped": true, "reply_id": "...", "stale": false}`; `stale` is `true` when another reply (or none) was running. Waiting messages go on right away: delete them first to stop everything.
+- `GET /chats/{id}/events` streams server-sent events: `state` (everything now), `replying`, `message` (a queued message changed), `text` (`turn_id`, `offset` in UTF-16 units, `delta`, `replace` when the text was rewritten), `tool` (name, label, status, arguments and output up to 8 KB, secrets masked), `turn_finished` (`outcome`: `done`, `failed`, `stopped`), `resync` (events were missed; a `state` follows), `chat_deleted` and, after 15 quiet seconds, `heartbeat`. Reconnect with the last `id` as `Last-Event-ID` or `?last_event_id=` to get what you missed. At most 4 streams per chat and 16 in all (`429`, `too_many_streams`).
 
 An unknown chat or turn returns `404`, and so does a chat `GET /chats` does not list. A malformed id returns `400`. Turn text is the chat's text, with paths into Osaurus's data folder made relative; system turns and tool results are not listed. Every path also answers under `/v1`.

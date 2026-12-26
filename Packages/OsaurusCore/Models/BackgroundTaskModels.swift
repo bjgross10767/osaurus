@@ -154,6 +154,10 @@ public final class BackgroundTaskState: ObservableObject, Identifiable {
     /// Original window ID (unique identifier for this background task)
     public let id: UUID
 
+    /// Names the reply this run gives, from before it starts
+    /// (`ChatSession.replyId`).
+    let replyId = UUID()
+
     /// Display title for the task
     public var taskTitle: String
 

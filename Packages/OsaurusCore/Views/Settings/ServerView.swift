@@ -494,6 +494,8 @@ struct AccessKeysSection: View {
                 InlineBanner(kind: .error, title: accessKeyError)
             }
 
+            if ChatMessagesAPI.isAvailable { UnreadablePhoneMessages() }
+
             if accessKeys.isEmpty {
                 SettingsEmptyState(
                     inline: "lock.shield.fill",

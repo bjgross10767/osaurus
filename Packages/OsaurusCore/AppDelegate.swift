@@ -1720,6 +1720,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             // ── Phase 0: freeze everything that can dispatch new work ──
             // All cheap + synchronous (cancel timers / tasks, stop FSEvents,
             // tear down audio taps), so no per-step deadline is needed.
+            ChatMessageQueue.shared.quit()
             ChatWindowManager.shared.stopAllSessions()
             BackgroundTaskManager.shared.cancelAllTasks()
             RemoteProviderManager.shared.disconnectAll()
@@ -1908,6 +1909,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             { WorkflowRunStore.flushPendingWrites(timeout: 2.5) },
             { HostContinuationInbox.Store.flushSync(timeout: 2.5) },
             { ChatRelayStore.flushSync(timeout: 2.5) },
+            { ChatMessageStore.shared.flushSync(timeout: 2.5) },
             { Keychain.flushPendingWrites(timeout: 2.5) },
             {
                 try? SyncConversationStore.shared.performWrite { SyncAgentDirectory.writePresence(.quitting, core: $0) }

@@ -322,13 +322,12 @@ public final class ExecutionContext: ObservableObject {
     /// chat as it stands. Returns why nothing started, so the task ends
     /// instead of waiting for a stream that never comes.
     private func startHostTurn(_ ticket: HostTurnTicket, text: String) async -> String? {
+        guard !ticket.isWithdrawn else { return "The message was taken back." }
         let taken: Bool
-        if let turnId = ticket.turnId {
-            switch chatSession.takeHostTurn(text, turnId: turnId) {
+        if ticket.turnId != nil {
+            switch chatSession.take(ticket, text: text) {
             case .taken: taken = true
-            case .settling:
-                taken = await chatSession.hostTurnSettled(turnId)
-                ticket.failed = !taken && chatSession.failedHostTurn == turnId
+            case .settling: taken = await chatSession.settled(ticket)
             case .refused: taken = false
             }
         } else if let ownTurn = ticket.ownTurn {

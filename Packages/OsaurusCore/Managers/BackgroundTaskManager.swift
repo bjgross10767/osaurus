@@ -1441,6 +1441,7 @@ public final class BackgroundTaskManager: ObservableObject {
                                                             request.inferenceSourceOverride
                                                         ) {
                                                             context.chatSession.nextSendAuthor = request.author
+                                                            context.chatSession.nextReplyId = state.replyId
                                                             if let startFailure = await context.start(
                                                                 prompt: request.prompt, taskIntent: request.taskIntent,
                                                                 generationOverrides: request.generationOverrides,
@@ -1449,6 +1450,7 @@ public final class BackgroundTaskManager: ObservableObject {
                                                                 // A rejected start never flips isStreaming. Complete this
                                                                 // registered task explicitly rather than waiting forever
                                                                 // for the ordinary streaming-observed terminal path.
+                                                                context.chatSession.nextReplyId = nil
                                                                 self.endUnstartedRun(state, reason: startFailure)
                                                                 self.pumpQueue()
                                                             }

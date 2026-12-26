@@ -296,6 +296,12 @@ struct ChatSessionOwnTurnTests {
             #expect(bench.userTexts == ["go"])
             #expect(relay.waitingCount(for: bench.chatId) == 1)
             #expect(relay.isAwaitingReplyForTesting(id))
+            // The relay hears of the lost try a moment after the chat. Asked
+            // before that, it offers nothing, and then the chat rests.
+            try await waitUntil {
+                ChatRelayStore.flushSync()
+                return ChatRelayStore.load().queued.first { $0.message.id == id }?.failedAttempts == 1
+            }
 
             relay.deliverWaitingMessages(to: bench.chatId)
             let again = try await bench.claude.message(process: 2)

@@ -2373,45 +2373,14 @@ extension FloatingInputCard {
     /// steering); payloads with attachments or a one-off skill flush when
     /// the run finishes (or dispatch immediately via Send Now).
     private func queuedSendChip(_ queued: QueuedSend) -> some View {
-        let preview: String = {
-            let trimmed = queued.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                return L("Queued attachment")
-            }
-            if trimmed.count <= 80 { return trimmed }
-            return String(trimmed.prefix(80)) + "\u{2026}"
-        }()
-        return HStack(spacing: theme.space.s4) {
-            Image(systemName: "clock.arrow.circlepath")
-                .glyphSize(.footnote, weight: .medium)
-                .foregroundColor(theme.status.info.foreground)
-            Text("Queued:", bundle: .module)
-                .textStyle(.footnote, weight: 600)
-                .foregroundColor(theme.status.info.foreground)
-            Text(verbatim: preview)
-                .textStyle(.footnote, weight: 500)
-                .foregroundColor(theme.text.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if !isStreaming {
-                // Left behind by a stopped or failed reply.
-                SettingsIconButton("arrow.up", help: "Send Now", size: .extraExtraSmall) {
-                    onSendNow?(queued.id)
-                }
-            }
-            SettingsIconButton("xmark", help: "Cancel queued message", size: .extraExtraSmall) {
-                withAnimation(theme.motion.springAnimation) { onCancelQueued?(queued.id) }
-            }
-        }
-        .padding(.horizontal, theme.space.s10)
-        .padding(.vertical, theme.space.s6)
-        .background(
-            RoundedRectangle(cornerRadius: theme.radius.medium, style: .continuous)
-                .fill(theme.status.info.background)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: theme.radius.medium, style: .continuous)
-                .strokeBorder(theme.status.info.border, lineWidth: theme.hairline)
+        QueuedMessageChip(
+            icon: "clock.arrow.circlepath",
+            label: "Queued:",
+            text: queued.text,
+            removeHelp: "Cancel queued message",
+            // Left behind by a stopped or failed reply.
+            onSendNow: isStreaming ? nil : { onSendNow?(queued.id) },
+            onRemove: { onCancelQueued?(queued.id) }
         )
     }
 
@@ -5523,6 +5492,9 @@ extension FloatingInputCard {
         let hasChipRow = !pendingAttachments.isEmpty || pendingSkillId != nil || !queuedSends.isEmpty
         let attachmentInset = composerTheme.catalogMetric("padding", fallback: composerTheme.space.s12)
         return VStack(alignment: .leading, spacing: theme.space.s0) {
+            if ChatMessagesAPI.isAvailable, let chat = inputHistoryKey {
+                PhoneMessageChips(chat: chat, inset: attachmentInset)
+            }
             if hasChipRow {
                 HStack(alignment: .center, spacing: theme.space.s6) {
                     queuedSendChips

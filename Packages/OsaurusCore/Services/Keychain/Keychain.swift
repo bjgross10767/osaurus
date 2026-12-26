@@ -324,6 +324,28 @@ enum Keychain {
         }
     }
 
+    /// Adds `data` for (`service`, `account`) and leaves an item that is there
+    /// already alone (`.failure(errSecDuplicateItem)`): for a key that others
+    /// depend on.
+    static func addItem(
+        service: String,
+        account: String,
+        data: Data,
+        accessible: CFString = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    ) -> KeychainMutationOutcome {
+        let (backend, bypassesGate) = currentBackend()
+        if !bypassesGate, KeychainQueryHelpers.disablesKeychain(for: service) { return .disabled }
+        return onWriteQueueSync {
+            var add = baseQuery(service: service, account: account)
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = accessible
+            let status = backend.add(attributes: add)
+            if status == errSecSuccess { return .success }
+            logFailure("add", service: service, status: status)
+            return mutationOutcome(for: status)
+        }
+    }
+
     /// Read (`service`, `account`) with a typed outcome distinguishing
     /// absence from transient unavailability and access denial.
     static func readItem(service: String, account: String) -> KeychainReadOutcome {

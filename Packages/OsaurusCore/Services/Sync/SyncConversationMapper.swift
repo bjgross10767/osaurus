@@ -82,7 +82,7 @@ enum SyncConversationMapper {
         "generationTokensPerSecond", "modelLoadSeconds", "terminalStopReason", "reasoningItemId",
         "reasoningEncrypted", "responsesOutputItems", "modelContextExcluded", "routerBilling",
         "injectedContextPrefix", "author", "remoteParticipantMessageId", "hostRun", "truncated",
-        "origin", "runLocation",
+        "origin", "runLocation", "phoneMessageIds",
     ]
     /// Turn fields dropped, in this order, when a turn still doesn't fit.
     static let turnDropOrder = ["injectedContextPrefix", "responsesOutputItems", "reasoningEncrypted", "thinking"]

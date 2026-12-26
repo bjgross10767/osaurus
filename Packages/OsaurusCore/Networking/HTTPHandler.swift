@@ -308,6 +308,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         /// The nonce of that verified key (its id in the access key list,
         /// never the key itself), for audit records.
         var callerAccessKeyNonce: String?
+        /// `APIKeyValidatorEpoch` before the request's key was looked at.
+        var keyEpoch: UInt64 = 0
         /// Set when the request arrived as an encrypted `/secure/call`
         /// envelope and was rewritten to its inner request. Routes that
         /// hard-require end-to-end encryption (`/agents/{id}/run`,
@@ -545,6 +547,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             stateRef.value.callerHasVerifiedAccessKey = false
             stateRef.value.callerAccessKeyIsMaster = false
             stateRef.value.callerAccessKeyNonce = nil
+            stateRef.value.keyEpoch = APIKeyValidatorEpoch.shared.current()
             stateRef.value.harnessGrant = nil
             stateRef.value.loopbackTrustWithdrawn = false
             stateRef.value.cliAccessGranted = false
@@ -5356,11 +5359,15 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// `run_attachments`, `dispatch_attachments`: those routes take
     /// `osaurus_attachments` from the owner (`RequestAttachments`).
     /// `chat_activity_counts`: chat rows carry `waiting_messages` and `running_subagents`.
-    static let connectFeatures = [
-        "session_create", "host_history", "conversation_events", "caller_v2", "context_usage", "voice_call_context",
-        HostedWorkflowHost.feature, "dispatch_continue", "run_attachments", "dispatch_attachments",
-        "chat_activity_counts",
-    ]
+    /// `chat_messages`: `/chats/{id}/messages`, `/events` and `/stop`, and `replying` on chat rows
+    /// (`ChatMessagesAPI`), once those are released.
+    static var connectFeatures: [String] {
+        [
+            "session_create", "host_history", "conversation_events", "caller_v2", "context_usage",
+            "voice_call_context", HostedWorkflowHost.feature, "dispatch_continue", "run_attachments",
+            "dispatch_attachments", "chat_activity_counts",
+        ] + (ChatMessagesAPI.isAvailable ? ["chat_messages"] : [])
+    }
 
     /// The Action Bar a client shows for `agent`: its own, else for the
     /// Orchestrator the configure-oriented defaults its Mac chat shows (a
@@ -6755,23 +6762,27 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             return
         }
         // The CLI and app tokens get titles only: message search would let
-        // them probe what the chats say, one guess at a time.
-        let searchesMessages = callerMayReadChatContent(context)
+        // them probe what the chats say, one guess at a time, and `replying`
+        // would let them follow what the chats do.
+        let readsContent = callerMayReadChatContent(context)
         let loop = context.eventLoop
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: context.channel, loop: loop)
         runRequestTask(priority: .userInitiated) {
             let sessions = await ChatSessionStore.loadAllAsync()
             var contentMatches: Set<UUID> = []
-            if searchesMessages, let search = query.search {
+            if readsContent, let search = query.search {
                 contentMatches = await ChatSessionStore.sessionIds(withContentContaining: search)
             }
-            let agents = await MainActor.run { ChatMetadataListing.Agents.current() }
+            let (agents, replies) = await MainActor.run {
+                (ChatMetadataListing.Agents.current(), readsContent ? ChatReplies.Listing.shown() : nil)
+            }
             let object = ChatMetadataListing.responseObject(
                 sessions: sessions,
                 query: query,
                 contentMatches: contentMatches,
-                agents: agents
+                agents: agents,
+                replies: replies
             )
             let json = Self.jsonObjectString(object)
             let count = (object["chats"] as? [Any])?.count ?? 0
@@ -6793,10 +6804,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     }
 
     /// GET, PATCH, DELETE /chats/{id}, GET /chats/{id}/context, POST
-    /// /chats/{id}/truncate and GET /chats/{id}/turns/{turn}/images/{n}
-    /// (`ChatsAPI`). Only the owner's all-agents key, on this Mac or through
-    /// the Secure Channel, never from a browser (`callerMayReadChatContent`):
-    /// the CLI and app tokens, which list chats, get 403 `owner_key_required`.
+    /// /chats/{id}/truncate, GET /chats/{id}/turns/{turn}/images/{n} and the
+    /// live routes `messages`, `events` and `stop` (`ChatsAPI`). Only the
+    /// owner's all-agents key, on this Mac or through the Secure Channel,
+    /// never from a browser (`callerMayReadChatContent`): the CLI and app
+    /// tokens, which list chats, get 403 `owner_key_required`.
     private func handleChatEndpoint(
         head: HTTPRequestHead,
         context: ChannelHandlerContext,
@@ -6823,6 +6835,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             sendChatsReply(reply, head: head, context: context, cors: cors, path: path, startTime: startTime, userAgent: userAgent)
             return
         }
+        if case .events(let chat) = route {
+            streamChatEvents(chat, head: head, context: context, path: path, startTime: startTime, userAgent: userAgent)
+            return
+        }
         let query = Self.queryItems(from: head.uri)
         var body = Data()
         if var buffer = stateRef.value.requestBodyBuffer {
@@ -6831,8 +6847,25 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let loop = context.eventLoop
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: context.channel, loop: loop)
-        runRequestTask(priority: .userInitiated) {
-            let reply = await ChatsAPI.respond(to: route, query: query, body: body)
+        var posting: Task<ChatsAPI.Reply, Never>?
+        if case .postMessage(let chat) = route {
+            // Its place in line is taken here, in the order requests arrive.
+            // Detached: once taken in, the message is kept even when the
+            // phone hangs up, and its run inherits nothing of the request.
+            let number = ChatMessageArrivals.shared.take(chat: chat)
+            let external = !isLoopbackConnection(context)
+            let key = ChatMessageKey(ofKey: Self.bearerKey(of: head))
+            posting = Task.detached(priority: .userInitiated) { [body] in
+                await ChatMessagesAPI.post(body, to: chat, number: number, external: external, key: key)
+            }
+        }
+        runRequestTask(priority: .userInitiated) { [posting] in
+            let reply: ChatsAPI.Reply
+            if let posting {
+                reply = await posting.value
+            } else {
+                reply = await ChatsAPI.respond(to: route, query: query, body: body)
+            }
             hop {
                 self.sendChatsReply(
                     reply,
@@ -6842,6 +6875,108 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     path: path,
                     startTime: startTime,
                     userAgent: userAgent
+                )
+            }
+        }
+    }
+
+    private static func bearerKey(of head: HTTPRequestHead) -> String {
+        String((head.headers.first(name: "Authorization") ?? "").dropFirst("Bearer ".count))
+    }
+
+    /// Whether the request's all-agents key still opens this Mac: looked up
+    /// again when any key changed, for a stream that outlives its request.
+    private func ownerKeyCheck(_ key: String, since epoch: UInt64) -> () -> Bool {
+        let provider = apiKeyValidatorProvider
+        var checkedAt = epoch
+        return {
+            let epoch = APIKeyValidatorEpoch.shared.current()
+            guard epoch != checkedAt else { return true }
+            checkedAt = epoch
+            let validator = provider()
+            guard case .valid(_, let audience, _) = validator.validate(rawKey: key) else { return false }
+            return validator.isMasterScoped(audience: audience)
+        }
+    }
+
+    /// GET /chats/{id}/events (`ChatEventHub`), once `handleChatEndpoint` let
+    /// the caller through.
+    private func streamChatEvents(
+        _ chat: UUID,
+        head: HTTPRequestHead,
+        context: ChannelHandlerContext,
+        path: String,
+        startTime: Date,
+        userAgent: String?
+    ) {
+        let cors = stateRef.value.corsHeaders
+        let hub = ChatEventHub.shared
+        let loop = context.eventLoop
+        let channel = context.channel
+        let ctx = NIOLoopBound(context, eventLoop: loop)
+        let hop = Self.makeHop(channel: channel, loop: loop)
+        // From before the key was accepted: a revocation since then counts.
+        let keyEpoch = stateRef.value.keyEpoch
+        let key = Self.bearerKey(of: head)
+        let lastEventId = head.headers.first(name: "Last-Event-ID") ?? Self.queryItems(from: head.uri)["last_event_id"]
+        runRequestTask(priority: .userInitiated) {
+            let session = await ChatMessagesAPI.chat(chat)
+            let isReadable = await ChatMessageQueue.shared.isReadable(chat)
+            hop {
+                let token = session == nil || !isReadable ? nil : hub.reserve(chat)
+                guard let session, let token else {
+                    let refusal: ChatMessagesAPI.Refusal =
+                        session == nil ? .chatNotFound : isReadable ? .tooManyStreams : .unreadable
+                    self.sendChatsReply(
+                        refusal.reply,
+                        head: head,
+                        context: ctx.value,
+                        cors: cors,
+                        path: path,
+                        startTime: startTime,
+                        userAgent: userAgent
+                    )
+                    return
+                }
+                let connection = ChatEventConnection(
+                    loop: loop,
+                    transport: .init(
+                        write: { text, written in
+                            var buffer = channel.allocator.buffer(capacity: text.utf8.count)
+                            buffer.writeString(text)
+                            let part = HTTPServerResponsePart.body(.byteBuffer(buffer))
+                            ctx.value.writeAndFlush(NIOAny(part), promise: written)
+                        },
+                        end: {
+                            let part = HTTPServerResponsePart.end(nil as HTTPHeaders?)
+                            ctx.value.writeAndFlush(NIOAny(part)).whenComplete { _ in ctx.value.close(promise: nil) }
+                        },
+                        close: { ctx.value.close(promise: nil) },
+                        resync: { hub.resync(chat, token: token) },
+                        isAllowed: self.ownerKeyCheck(key, since: keyEpoch)
+                    ),
+                    expiresAt: AccessKeyPayload(ofKey: key)?.exp.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                )
+                channel.closeFuture.whenComplete { _ in
+                    connection.stop()
+                    hub.leave(chat, token: token)
+                }
+                // The pipelining handler reads nothing while a response is
+                // open, so a client that hangs up would go unnoticed until a
+                // write fails. This read ends when it does.
+                try? ctx.value.pipeline.syncOperations.context(handlerType: HTTPServerPipelineHandler.self).read()
+                SSEResponseWriter().writeHeaders(ctx.value, extraHeaders: cors + [("X-Content-Type-Options", "nosniff")])
+                Task { @MainActor in
+                    await ChatEventWatcher.shared.follow(
+                        session, token: token, receiver: connection, lastEventId: lastEventId)
+                }
+                self.logRequest(
+                    method: "GET",
+                    path: path,
+                    userAgent: userAgent,
+                    requestBody: nil,
+                    responseStatus: 200,
+                    startTime: startTime
                 )
             }
         }
@@ -8915,6 +9050,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         } else {
             detachedRun = nil
         }
+        // How `POST /chats/{id}/stop` ends this run.
+        let runControl = detachedRun ?? DetachedPhoneRun(id: "")
 
         guard
             let admissionToken = acquireInferenceAdmissionOrReject(
@@ -9394,7 +9531,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 // Its composer waits for this run (see `isPhoneReplying`).
                 await MainActor.run {
                     PhoneChatHandoff.shared.notePhoneRun(sessionId: continuedSessionId, keyNonce: callerKeyNonce)
-                    RemoteSessionContinuation.beginPhoneRun(continuedSessionId)
+                    RemoteSessionContinuation.beginPhoneRun(continuedSessionId, control: runControl)
                 }
             }
             // A turn of the owner's phone call (docs/MOBILE_PROTOCOL.md §6.5).
@@ -10554,7 +10691,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             )
         }
         // Stopped from the phone (§6.4): as if the client had hung up.
-        detachedRun?.onStop {
+        runControl.onStop {
             disconnected.value = true
             runTask.cancel()
         }

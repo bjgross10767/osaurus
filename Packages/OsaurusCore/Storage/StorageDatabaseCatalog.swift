@@ -139,6 +139,7 @@ public enum StorageDatabaseCatalog {
                 url: OsaurusPaths.syncLocalState(),
                 rawFileNames: ["legacy-import.json"]
             ),
+            PolicyAwareDirectory(label: "phone messages", url: ChatMessageStore.folder, rawFileNames: []),
         ]
     }
 

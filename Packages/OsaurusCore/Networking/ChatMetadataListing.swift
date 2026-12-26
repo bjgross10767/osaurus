@@ -114,7 +114,8 @@ enum ChatMetadataListing {
         sessions: [ChatSessionData],
         query: Query,
         contentMatches: Set<UUID> = [],
-        agents: Agents
+        agents: Agents,
+        replies: ChatReplies.Listing? = nil
     ) -> [String: Any] {
         let matching =
             sessions
@@ -131,7 +132,7 @@ enum ChatMetadataListing {
                 lhs.updatedAt != rhs.updatedAt
                     ? lhs.updatedAt > rhs.updatedAt : lhs.id.uuidString < rhs.id.uuidString
             }
-        let rows = matching.prefix(query.limit).map { row(for: $0, agents: agents) }
+        let rows = matching.prefix(query.limit).map { row(for: $0, agents: agents, replies: replies) }
         return ["chats": rows, "truncated": matching.count > query.limit]
     }
 
@@ -141,7 +142,13 @@ enum ChatMetadataListing {
     /// launches with now (null for other agents, and `effort` when unset).
     /// `running_subagents` is null when the app can't tell: a harness that
     /// doesn't report them, or a chat that runs on another Mac.
-    static func row(for session: ChatSessionData, agents: Agents) -> [String: Any] {
+    /// `replying` and `reply_id` say whether a reply is being written now;
+    /// left out without `replies` (a caller who may not read chat content).
+    static func row(
+        for session: ChatSessionData,
+        agents: Agents,
+        replies: ChatReplies.Listing? = nil
+    ) -> [String: Any] {
         let agentId = session.agentId ?? Agent.defaultId
         let model = session.selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let claudeCode = agents.claudeCode[agentId]
@@ -149,7 +156,7 @@ enum ChatMetadataListing {
         let subagents = agents.activity.runningSubagents[session.id] ?? 0
         let runsElsewhere = session.workspace.map { !$0.isServedForTeammate } ?? false
         let unknown = subagents == 0 && (runsElsewhere || agents.unreportedSubagents.contains(agentId))
-        return [
+        let row: [String: Any] = [
             "id": session.id.uuidString,
             "title": session.title,
             "agent_id": agentId.uuidString,
@@ -166,6 +173,7 @@ enum ChatMetadataListing {
             "waiting_messages": agents.activity.waitingMessages[session.id] ?? 0,
             "running_subagents": unknown ? NSNull() as Any : subagents,
         ]
+        return row.merging(replies?.fields(for: session.id) ?? [:]) { row, _ in row }
     }
 
     static func formatDate(_ date: Date) -> String {

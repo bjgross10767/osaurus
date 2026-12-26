@@ -11,6 +11,7 @@
 //  - `DELETE /chats/{id}`: the sidebar's Delete.
 //  - `POST /chats/{id}/truncate`: drops a turn and everything after it.
 //  - `GET /chats/{id}/context`: the Sync `context-usage/1` record.
+//  - `/chats/{id}/messages`, `/events` and `/stop`: see `ChatMessagesAPI`.
 //
 //  Turns carry their text, tool calls as labels (name and status) and image
 //  references. `detail=full` adds thinking, tool arguments and output and
@@ -51,6 +52,11 @@ enum ChatsAPI {
         case truncate(UUID)
         case context(UUID)
         case image(chat: UUID, turn: UUID, index: Int)
+        case messages(UUID)
+        case postMessage(UUID)
+        case deleteMessage(chat: UUID, client: UUID)
+        case events(UUID)
+        case stop(UUID)
     }
 
     /// A finished response: status, content type and body bytes. An
@@ -86,12 +92,19 @@ enum ChatsAPI {
 
     // MARK: - Routing
 
+    /// The parts of a chat `ChatMessagesAPI` serves.
+    private static let liveRoutes: Set<String> = ["messages", "events", "stop"]
+
     /// The route for a normalized path under `/chats/` (no `/v1` or `/api`
     /// prefix, no query). A known shape with the wrong method is `405`; an
     /// unknown shape `404`; a malformed id `400`.
     static func route(method: HTTPMethod, path: String) -> Result<Route, Reply> {
         let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard parts.count >= 2, parts[0] == "chats" else { return .failure(.notFound("Unknown chats route.")) }
+        // Not told apart from a path that never existed.
+        if parts.count > 2, liveRoutes.contains(parts[2]), !ChatMessagesAPI.isAvailable {
+            return .failure(.notFound("Unknown chats route."))
+        }
         let allowed: HTTPMethod
         switch parts.count {
         case 2:
@@ -101,19 +114,38 @@ enum ChatsAPI {
             allowed = .GET
         case 3 where parts[2] == "truncate":
             allowed = .POST
+        case 3 where parts[2] == "messages" && (method == .GET || method == .POST):
+            allowed = method
+        case 3 where parts[2] == "messages" || parts[2] == "events":
+            allowed = .GET
+        case 3 where parts[2] == "stop":
+            allowed = .POST
+        case 4 where parts[2] == "messages":
+            allowed = .DELETE
         case 6 where parts[2] == "turns" && parts[4] == "images":
             allowed = .GET
         default:
             return .failure(.notFound("Unknown chats route."))
         }
         guard method == allowed else { return .failure(methodNotAllowed(path)) }
+        let isLive = parts.count > 2 && liveRoutes.contains(parts[2])
         guard let chatId = UUID(uuidString: parts[1]) else {
+            if isLive { return .failure(ChatMessagesAPI.Refusal.invalid("The chat id must be a UUID.").reply) }
             return .failure(.badRequest("The chat id must be a UUID."))
         }
         switch (parts.count, method) {
         case (2, .GET): return .success(.detail(chatId))
         case (2, .PATCH): return .success(.update(chatId))
         case (2, _): return .success(.delete(chatId))
+        case (3, .GET) where parts[2] == "messages": return .success(.messages(chatId))
+        case (3, .GET) where parts[2] == "events": return .success(.events(chatId))
+        case (3, _) where parts[2] == "messages": return .success(.postMessage(chatId))
+        case (3, _) where parts[2] == "stop": return .success(.stop(chatId))
+        case (4, _):
+            guard let client = UUID(uuidString: parts[3]) else {
+                return .failure(ChatMessagesAPI.Refusal.invalid("The client_message_id must be a UUID.").reply)
+            }
+            return .success(.deleteMessage(chat: chatId, client: client))
         case (3, .GET): return .success(.context(chatId))
         case (3, _): return .success(.truncate(chatId))
         default:
@@ -180,6 +212,7 @@ enum ChatsAPI {
         session: ChatSessionData,
         page: Page,
         agents: ChatMetadataListing.Agents,
+        replies: ChatReplies.Listing? = nil,
         secrets: [String: String] = [:],
         byteBudget: Int = maxResponseBytes
     ) -> Result<[String: Any], Reply> {
@@ -195,7 +228,7 @@ enum ChatsAPI {
             }
             start = index + 1
         }
-        let chat = ChatMetadataListing.row(for: session, agents: agents)
+        let chat = ChatMetadataListing.row(for: session, agents: agents, replies: replies)
         var used = serializedSize(chat)
         var turns: [[String: Any]] = []
         var end = start
@@ -318,11 +351,11 @@ enum ChatsAPI {
         }
     }
 
-    /// `text` cut to `maxFullTextBytes` UTF-8 bytes on a character boundary,
-    /// and whether it was cut.
-    static func cappedText(_ text: String) -> (text: String, truncated: Bool) {
-        guard text.utf8.count > maxFullTextBytes else { return (text, false) }
-        var end = text.utf8.index(text.utf8.startIndex, offsetBy: maxFullTextBytes)
+    /// `text` cut to `limit` UTF-8 bytes on a character boundary, and whether
+    /// it was cut.
+    static func cappedText(_ text: String, to limit: Int = maxFullTextBytes) -> (text: String, truncated: Bool) {
+        guard text.utf8.count > limit else { return (text, false) }
+        var end = text.utf8.index(text.utf8.startIndex, offsetBy: limit)
         while end > text.startIndex, end.samePosition(in: text) == nil {
             end = text.utf8.index(before: end)
         }
@@ -395,7 +428,14 @@ enum ChatsAPI {
                 return chatNotFound
             }
             let secrets = page.full ? await secretValues(agentId: session.agentId ?? Agent.defaultId) : [:]
-            switch detailObject(session: session, page: page, agents: .current(), secrets: secrets) {
+            switch detailObject(
+                session: session,
+                page: page,
+                agents: .current(),
+                replies: ChatReplies.Listing.shown(),
+                secrets: secrets
+            )
+            {
             case .success(let object): return .json(object)
             case .failure(let reply): return reply
             }
@@ -452,6 +492,12 @@ enum ChatsAPI {
                 return .error(.internalServerError, type: "server_error", "Could not encode the context usage.")
             }
             return Reply(status: .ok, contentType: Reply.jsonType, body: data)
+
+        case .messages(let id): return await ChatMessagesAPI.list(id)
+        case .deleteMessage(let id, let client): return await ChatMessagesAPI.delete(client, in: id)
+        case .stop(let id): return await ChatMessagesAPI.stop(id, body: body)
+        // `HTTPHandler` numbers the one and streams the other.
+        case .postMessage, .events: return .notFound("Unknown chats route.")
         }
     }
 
@@ -464,7 +510,7 @@ enum ChatsAPI {
     /// The secret values the chat's agent can put in a sandbox exec, the
     /// set sandbox tools scrub their output with: masked in full-detail
     /// texts in case a tool printed one. Read off the main actor (Keychain).
-    private static func secretValues(agentId: UUID) async -> [String: String] {
+    static func secretValues(agentId: UUID) async -> [String: String] {
         let store = CredentialStore.current
         return await Task.detached(priority: .userInitiated) {
             CredentialResolver.scrubValues(
@@ -477,14 +523,14 @@ enum ChatsAPI {
 
     @MainActor
     private static func row(for session: ChatSessionData) -> [String: Any] {
-        ChatMetadataListing.row(for: session, agents: .current())
+        ChatMetadataListing.row(for: session, agents: .current(), replies: ChatReplies.Listing.shown())
     }
 
     /// The chat's metadata (no turns), when it is one `GET /chats` lists:
     /// the routes here never reach a chat the list leaves out (raw
     /// inference records, the app's internal conversations).
     @MainActor
-    private static func listedChat(_ id: UUID) async -> ChatSessionData? {
+    static func listedChat(_ id: UUID) async -> ChatSessionData? {
         await ChatSessionStore.loadAllAsync().first { $0.id == id }
     }
 

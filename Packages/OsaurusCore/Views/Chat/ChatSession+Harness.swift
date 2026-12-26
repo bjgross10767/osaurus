@@ -66,7 +66,7 @@ extension ChatSession {
         // Computer Use over the bridge runs only for a turn a person started
         // in this chat's window (`HarnessBridgeCall.attendedScope`).
         if HarnessBridgeCall.isAttendedTurn(
-            hasWindow: windowState != nil,
+            hasWindow: windowState != nil && !isUnattendedRun,
             personPresent: ChatExecutionContext.hasPersonPresent,
             reviewsElsewhere: ChatExecutionContext.reviewsElsewhere
                 || ChatExecutionContext.hasInteractiveToolReviewer
