@@ -312,7 +312,7 @@ enum ChatsAPI {
             "images": images,
         ]
         guard full else { return object }
-        let thinking = cappedText(SyncHostPaths.replyText(mask.mask(turn.thinking)))
+        let thinking = mask.cut(SyncHostPaths.replyText(turn.thinking), to: maxFullTextBytes)
         object["thinking"] = thinking.text.isEmpty ? NSNull() as Any : thinking.text
         object["thinking_truncated"] = thinking.truncated
         let allDocuments = turn.attachments.filter { $0.isDocument && hasValidBlobHash($0) }
@@ -332,12 +332,12 @@ enum ChatsAPI {
 
     /// A tool call's arguments as they leave the Mac.
     static func shownArguments(_ text: String, mask: ToolDetailMask) -> (text: String, truncated: Bool) {
-        cappedText(SyncHostPaths.relativeToDataFolder(mask.mask(text)))
+        mask.cut(SyncHostPaths.relativeToDataFolder(text), to: maxFullTextBytes)
     }
 
     /// A tool's result as it leaves the Mac.
     static func shownResult(_ text: String, mask: ToolDetailMask) -> (text: String, truncated: Bool) {
-        cappedText(SyncHostPaths.toolResult(mask.mask(text)))
+        mask.cut(SyncHostPaths.toolResult(text), to: maxFullTextBytes)
     }
 
     /// False for a blob reference whose hash is not a content hash: a synced
@@ -427,6 +427,9 @@ enum ChatsAPI {
 
     // MARK: - Handling
 
+    /// Built off the main thread, then handed over whole.
+    private struct Detail: @unchecked Sendable { let result: Result<[String: Any], Reply> }
+
     /// Does the work for an authenticated owner's request.
     @MainActor
     static func respond(
@@ -452,15 +455,22 @@ enum ChatsAPI {
                 guard stored.isComplete else { return ChatMessagesAPI.Refusal.secretsUnreadable.reply }
                 secrets = stored.values
             }
-            switch detailObject(
-                session: session,
-                page: page,
-                agents: .current(),
-                replies: ChatReplies.Listing.shown(),
-                extras: .current(),
-                secrets: secrets
-            )
-            {
+            let (agents, replies) = (ChatMetadataListing.Agents.current(), ChatReplies.Listing.shown())
+            let (rowExtras, known) = (ChatRowExtras.current(), secrets)
+            // Masking long texts takes time the main thread doesn't have.
+            let detail = await Task.detached(priority: .userInitiated) {
+                Detail(
+                    result: detailObject(
+                        session: session,
+                        page: page,
+                        agents: agents,
+                        replies: replies,
+                        extras: rowExtras,
+                        secrets: known
+                    )
+                )
+            }.value
+            switch detail.result {
             case .success(let object):
                 let extras = await ParityFeatures.detailFields(for: session)
                 return .json(object.merging(extras) { own, _ in own })
@@ -540,16 +550,14 @@ enum ChatsAPI {
         .error(.conflict, type: "conflict_error", "The chat is replying. Try again when it finishes.")
     }
 
-    /// The agent's secrets, to mask in texts in case a tool printed one:
-    /// those that can be read now. Read off the main actor (Keychain).
-    static func secretValues(agentId: UUID) async -> [String: String] {
-        await storedSecrets(agentId: agentId).values
-    }
-
-    /// The same, and whether that is all of them.
-    static func storedSecrets(agentId: UUID) async -> (values: [String: String], isComplete: Bool) {
-        let store = CredentialStore.current
-        return await Task.detached(priority: .userInitiated) {
+    /// The agent's secrets that can be read now, to mask in texts in case a
+    /// tool printed one, and whether that is all of them. Read off the main
+    /// actor (Keychain).
+    static func storedSecrets(
+        agentId: UUID,
+        store: CredentialStore = .current
+    ) async -> (values: [String: String], isComplete: Bool) {
+        await Task.detached(priority: .userInitiated) {
             CredentialResolver.storedSecrets(agentId: agentId, store: store)
         }.value
     }

@@ -23,15 +23,17 @@ enum ChatExportFeature {
         guard let stored = await ChatSessionStore.loadAsync(id: id) else {
             return ChatMessagesAPI.Refusal.chatNotFound.reply
         }
-        let (secrets, isComplete) = await ChatsAPI.storedSecrets(agentId: stored.agentId ?? Agent.defaultId)
-        guard isComplete else { return ChatMessagesAPI.Refusal.secretsUnreadable.reply }
-        let mask = ToolDetailMask(secrets: secrets)
-        let chat = shown(stored, mask: mask)
         let tooLarge = ChatMessagesAPI.Refusal(
             status: .payloadTooLarge,
             code: "export_too_large",
             message: "The export would be larger than \(maxBytes) bytes. Export the chat on the Mac."
         ).reply
+        // Before the masking, which takes long on a huge chat.
+        guard roughSize(of: stored) <= maxBytes else { return tooLarge }
+        let (secrets, isComplete) = await ChatsAPI.storedSecrets(agentId: stored.agentId ?? Agent.defaultId)
+        guard isComplete else { return ChatMessagesAPI.Refusal.secretsUnreadable.reply }
+        let mask = ToolDetailMask(secrets: secrets)
+        let chat = shown(stored, mask: mask)
         // Before it is put together, which keeps the main thread busy.
         guard size(of: chat) <= maxBytes else { return tooLarge }
         // Once more, for what only the Markdown has: the agent's name.
@@ -99,6 +101,26 @@ enum ChatExportFeature {
         if attachment.isAudio { return Attachment(kind: .audio(Data(), format: "", filename: name)) }
         if attachment.isDocument { return Attachment(kind: .document(filename: name, content: "", fileSize: 0)) }
         return Attachment(kind: .video(Data(), filename: name))
+    }
+
+    /// What the texts of `shown` take before anything is masked.
+    private static func roughSize(of chat: ChatSessionData) -> Int {
+        var (size, dropped) = (0, Set<String>())
+        for turn in chat.turns where turn.role != .system {
+            if turn.role == .tool {
+                if let id = turn.toolCallId, dropped.contains(id) { continue }
+                size += min(turn.content.utf8.count, ChatsAPI.maxFullTextBytes)
+                continue
+            }
+            size += turn.content.utf8.count
+            guard turn.role == .assistant else { continue }
+            let calls = turn.toolCalls ?? []
+            dropped = Set(calls.dropFirst(ChatsAPI.maxFullToolCalls).map(\.id))
+            for call in calls.prefix(ChatsAPI.maxFullToolCalls) {
+                size += min(call.function.arguments.utf8.count, ChatsAPI.maxFullTextBytes)
+            }
+        }
+        return size
     }
 
     /// At most what the export's texts and tool calls take.

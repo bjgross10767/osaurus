@@ -56,7 +56,7 @@ struct ChatTodoFeatureTests {
         let secret = "sk-very-secret-value"
         let items = (0 ..< 101).map { AgentTodoItem(id: "x", text: "step \($0)", isDone: $0 == 0) }
         let long = try #require(
-            ChatTodoFeature.object(.init(items: items), secrets: [:]) as? [String: Any]
+            ChatTodoFeature.object(.init(items: items), mask: .none) as? [String: Any]
         )
         let rows = try #require(long["items"] as? [[String: Any]])
         #expect(rows.count == 100 && long["truncated"] as? Bool == true && long["updated_at"] is NSNull)
@@ -67,7 +67,7 @@ struct ChatTodoFeatureTests {
         let text = String(repeating: "a", count: 490) + secret
         let item = AgentTodoItem(id: "x", text: text, isDone: false)
         let masked = try #require(
-            ChatTodoFeature.object(.init(items: [item]), secrets: ["TOKEN": secret]) as? [String: Any]
+            ChatTodoFeature.object(.init(items: [item]), mask: .init(secrets: ["TOKEN": secret])) as? [String: Any]
         )
         let shown = try #require((masked["items"] as? [[String: Any]])?.first?["text"] as? String)
         #expect(shown.count == 500 && !shown.contains("sk-") && masked["truncated"] as? Bool == true)
@@ -106,6 +106,36 @@ struct ChatTodoFeatureTests {
             #expect((list?["items"] as? [[String: Any]])?.first?["status"] as? String == "completed")
             hub.leave(chat.id, token: token)
             ChatEventWatcher.shared.chatDeleted(chat.id)
+        }
+    }
+
+    @Test func aMaskIsMadeOnceForTheSameSecrets() {
+        let lists = ChatTodoLists()
+        for _ in 0 ..< 3 { #expect(lists.mask(for: ["K": "secret-one"]).mask("secret-one") == "[REDACTED:K]") }
+        #expect(lists.masks.count == 1)
+        let changed = lists.mask(for: ["K": "secret-two"])
+        #expect(changed.mask("secret-one secret-two") == "secret-one [REDACTED:K]" && lists.masks.count == 2)
+        for index in 0 ..< 20 { _ = lists.mask(for: ["K": "secret-\(index)"]) }
+        #expect(lists.masks.count <= 8)
+    }
+
+    @Test func aSecretStoredWhileSomeoneFollowsIsMasked() async throws {
+        try await PhoneChat.run {
+            try await CredentialStore.$taskLocalStore.withValue(CredentialStore.makeIsolated()) {
+                let chat = ChatSessionData(title: "Closed", turns: try Self.turns("- [ ] use brand-new-secret"))
+                ChatSessionsManager.shared.save(chat)
+                let (hub, receiver) = (ChatEventHub.shared, EventRecorder())
+                let listed = try #require(await ChatMessagesAPI.chat(chat.id))
+                let token = try #require(hub.reserve(chat.id))
+                await ChatEventWatcher.shared.follow(listed, token: token, receiver: receiver, lastEventId: nil)
+                await hub.drain()
+                #expect(receiver.raw.first?.contains("brand-new-secret") == true)
+                CredentialStore.current.save("NEW", scope: .global, value: "brand-new-secret", origin: .user)
+                try await waitUntil { receiver.events.contains { $0.name == "todo" } }
+                #expect(receiver.raw.last?.contains("use [REDACTED:NEW]") == true, "\(receiver.raw)")
+                hub.leave(chat.id, token: token)
+                ChatEventWatcher.shared.chatDeleted(chat.id)
+            }
         }
     }
 

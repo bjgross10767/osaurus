@@ -23,11 +23,14 @@ enum ChatTodoFeature {
             guard list != nil else { return ["todo": NSNull()] }
             let secrets = await ChatsAPI.storedSecrets(agentId: chat.agentId ?? Agent.defaultId)
             // Left out, not null: there is a list, but it can't be masked.
-            return secrets.isComplete ? ["todo": object(list, secrets: secrets.values)] : [:]
+            return secrets.isComplete ? ["todo": object(list, mask: ToolDetailMask(secrets: secrets.values))] : [:]
         },
         events: ChatEventSource(
             prepare: { chat in _ = await ChatTodoLists.shared.load(chat) },
-            state: { chat, secrets in ["todo": object(ChatTodoLists.shared.current(chat), secrets: secrets)] },
+            state: { chat, secrets in
+                let lists = ChatTodoLists.shared
+                return ["todo": object(lists.current(chat), mask: lists.mask(for: secrets))]
+            },
             events: { _, _, new in [.init(name: "todo", data: new)] }
         )
     )
@@ -79,14 +82,14 @@ enum ChatTodoFeature {
         return nil
     }
 
-    static func object(_ list: List?, secrets: [String: String]) -> Any {
+    static func object(_ list: List?, mask: ToolDetailMask) -> Any {
         guard let list else { return NSNull() }
-        let mask = ToolDetailMask(secrets: secrets)
         var truncated = list.items.count > maxItems
         let items = list.items.prefix(maxItems).enumerated().map { index, item -> [String: Any] in
             // Masked before it is cut, so no secret is left cut in half.
-            let text = SyncHostPaths.relativeToDataFolder(mask.mask(item.text))
-            if text.count > maxTextLength { truncated = true }
+            let cut = mask.cut(SyncHostPaths.relativeToDataFolder(item.text), to: 4 * maxTextLength)
+            let text = cut.text
+            if cut.truncated || text.count > maxTextLength { truncated = true }
             return [
                 "id": String(index + 1),
                 "text": String(text.prefix(maxTextLength)),
@@ -142,6 +145,19 @@ final class ChatTodoLists {
     private var stored: [UUID: Stored] = [:]
     private var parsed: [String: Parsed] = [:]
     private var loading: Set<UUID> = []
+
+    private static let maxMasks = 8
+    private(set) var masks: [(secrets: [String: String], mask: ToolDetailMask)] = []
+
+    /// The mask for exactly these secrets, made once: a followed chat is
+    /// looked at ten times a second.
+    func mask(for secrets: [String: String]) -> ToolDetailMask {
+        if let known = masks.first(where: { $0.secrets == secrets }) { return known.mask }
+        let mask = ToolDetailMask(secrets: secrets)
+        if masks.count >= Self.maxMasks { masks.removeAll() }
+        masks.append((secrets, mask))
+        return mask
+    }
 
     func load(_ chat: ChatSessionData) async -> ChatTodoFeature.List? {
         if hasNoList(chat) { return nil }

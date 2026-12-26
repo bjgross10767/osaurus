@@ -7,11 +7,15 @@
 //  looks for a value as it is; here one that stands in JSON, was cut off, or
 //  is shown line by line counts as well.
 //
+//  `cut` masks and shortens, `mask` only masks. Neither belongs on the main
+//  thread with a long text.
+//
 //  A net with holes: a secret that isn't stored goes through, and so does one
 //  that was encoded, split up or colored.
 //
 
 import Foundation
+import os
 
 struct ToolDetailMask: Sendable {
     /// Every way a value can be written, longest first.
@@ -40,17 +44,47 @@ struct ToolDetailMask: Sendable {
             }
         }
         self.variants = variants.map { ($0[0], $0[1]) }.sorted { ($0.1.utf8.count, $1.0) > ($1.1.utf8.count, $0.0) }
-        cuttable = secrets.filter { $0.value.utf8.count > Self.minimumPiece }.map { ($0.key, Array($0.value.utf8)) }
-            .sorted { $0.1.count > $1.1.count }
+        cuttable = self.variants.map { ($0.key, Array($0.value.utf8)) }
+    }
+
+    /// How far behind a cut the text is still masked.
+    static let margin = 16 * 1024
+
+    /// `text` masked, then cut to `limit` UTF-8 bytes; never the other way
+    /// round, which could leave part of a secret that nothing recognizes.
+    /// What is far behind the cut isn't looked at: a secret that ends there is
+    /// one the text ends in the middle of.
+    func cut(_ text: String, to limit: Int) -> (text: String, truncated: Bool) {
+        let head = ChatsAPI.cappedText(text, to: limit + Self.margin)
+        let cut = ChatsAPI.cappedText(mask(head.text), to: limit)
+        return (cut.text, cut.truncated || head.truncated)
     }
 
     func mask(_ text: String) -> String {
-        guard !text.isEmpty else { return text }
+        #if DEBUG
+            Self.onMaskForTesting.withLock { $0 }?(Thread.isMainThread)
+        #endif
+        guard !text.isEmpty, !variants.isEmpty else { return text }
         var result = text
-        for (key, value) in variants where result.contains(value) {
+        // Masking adds none of the values.
+        let bytes = Array(text.utf8)
+        for (key, value) in variants where Self.mayContain(bytes, value) {
             result = result.replacingOccurrences(of: value, with: "[REDACTED:\(key)]")
         }
         return maskPieces(result)
+    }
+
+    #if DEBUG
+        /// Told of every `mask`, and whether it runs on the main thread.
+        static let onMaskForTesting = OSAllocatedUnfairLock<(@Sendable (Bool) -> Void)?>(initialState: nil)
+    #endif
+
+    /// Many times quicker than `String.contains`. Beyond ASCII the same text
+    /// can have other bytes.
+    private static func mayContain(_ bytes: [UInt8], _ value: String) -> Bool {
+        let value = Array(value.utf8)
+        return value.contains { $0 >= 0x80 }
+            || bytes.withUnsafeBytes { all in memmem(all.baseAddress!, all.count, value, value.count) != nil }
     }
 
     /// A value the text ends in the middle of, or begins in the middle of.

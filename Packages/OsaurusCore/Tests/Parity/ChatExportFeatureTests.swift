@@ -168,6 +168,29 @@ struct ChatExportFeatureTests {
         }
     }
 
+    /// The main thread draws the app; masking long texts can take seconds.
+    @Test func masksOffTheMainThread() async throws {
+        try await ChatHistoryTestStorage.run {
+            try await CredentialStore.$taskLocalStore.withValue(CredentialStore.makeIsolated()) {
+                try ConversationStores.current.open()
+                CredentialStore.current.save("TOKEN", scope: .global, value: "result-1", origin: .user)
+                let chat = Self.chat()
+                try ConversationStores.current.saveSession(chat)
+                let detail = try await Masks.during {
+                    let full = PhoneChat.Answer(
+                        await ChatsAPI.respond(to: .detail(chat.id), query: ["detail": "full"], body: Data())
+                    )
+                    #expect(full.status == 200)
+                    #expect(String(decoding: full.body, as: UTF8.self).contains("[REDACTED:TOKEN]"))
+                }
+                // Arguments, output and thinking.
+                #expect(detail.count >= 3 && !detail.contains(true), "\(detail)")
+                let export = try await Masks.during { _ = await ChatExportFeature.export(chat.id) }
+                #expect(export.count >= 3 && !export.contains(true), "\(export)")
+            }
+        }
+    }
+
     @Test func refusesOneThatIsTooLarge() async throws {
         try await ChatHistoryTestStorage.run {
             try ConversationStores.current.open()
@@ -176,8 +199,11 @@ struct ChatExportFeatureTests {
             let size = await ChatExportFeature.export(chat.id).body.count
             #expect(await ChatExportFeature.export(chat.id, maxBytes: size).status == .ok)
             for limit in [size - 1, 5] {
-                let refused = PhoneChat.Answer(await ChatExportFeature.export(chat.id, maxBytes: limit))
-                #expect(refused.status == 413 && refused.code == "export_too_large")
+                let masks = try await Masks.during {
+                    let refused = PhoneChat.Answer(await ChatExportFeature.export(chat.id, maxBytes: limit))
+                    #expect(refused.status == 413 && refused.code == "export_too_large")
+                }
+                #expect(masks.isEmpty == (limit == 5), "far too large is refused before the masking")
             }
         }
     }
