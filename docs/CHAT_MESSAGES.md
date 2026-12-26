@@ -157,6 +157,12 @@ that chat on the Mac says so. The Access Keys tab (Server → Network & Access) 
 In both places the person can set the file aside (moved to `set-aside/`, kept), after which the phone can send to the
 chat again.
 
+**Set aside is not deleted.** The phone would otherwise take the empty queue for a deletion and drop its own copies. So
+`GET .../messages` and `state` have `set_aside_at`, and streams get `queue_set_aside`. The time is in the kept file's name
+(`<milliseconds>-<chat>.json.aside`), so it survives a relaunch. A copy that was only next to the messages is
+`<milliseconds>-copy-...` and doesn't count. Deleting the chat renames its files to `<milliseconds>-deleted-...`.
+Finished messages are trimmed (7 days, 2,000) only once they had reached the chat.
+
 **A lost key** concerns only the chats whose files it sealed. Reading never makes a key. The next save for another chat
 makes a new one, which changes nothing for the old files: they can't be read without their own key, stay as they are, and
 open again if their key is restored. Files sealed since then with the new key are then the ones that can't be read; they

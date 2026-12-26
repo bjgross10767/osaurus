@@ -448,7 +448,10 @@ enum ChatMessagesAPI {
     @MainActor
     private static func canShowMessages(of id: UUID) async -> Bool {
         if await chat(id) != nil { return true }
-        return await ChatMessageQueue.shared.messages(in: id).contains(where: \.isUndelivered)
+        let queue = ChatMessageQueue.shared
+        if await queue.messages(in: id).contains(where: \.isUndelivered) { return true }
+        // Some may have been among those that can't be read, or were set aside.
+        return queue.unreadable(in: id) != nil || queue.setAsideAt[id] != nil
     }
 
     @MainActor
@@ -459,6 +462,7 @@ enum ChatMessagesAPI {
         let reply = ChatReplies.current(in: id)
         return .json([
             "messages": listed(in: id),
+            "set_aside_at": orNull(setAsideAt(id)),
             "replying": reply != nil,
             "reply_id": orNull(reply?.id?.uuidString),
         ])
@@ -497,6 +501,12 @@ enum ChatMessagesAPI {
     }
 
     // MARK: - Records
+
+    /// When the owner last set the chat's unreadable messages aside.
+    @MainActor
+    static func setAsideAt(_ chat: UUID) -> String? {
+        ChatMessageQueue.shared.setAsideAt[chat].map(ChatMetadataListing.formatDate)
+    }
 
     /// The messages a client sees: all that wait or run and the newest
     /// finished, in order, and all that never reached the chat. Deleted ones are gone for it.
