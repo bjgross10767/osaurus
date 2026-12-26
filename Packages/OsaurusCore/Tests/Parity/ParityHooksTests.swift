@@ -56,6 +56,15 @@ struct ParityHooksTests {
         await withParityTable([]) { #expect(ParityFeatures.route(method: .POST, path: "/chats") == nil) }
     }
 
+    /// Held until the owner releases them. Whoever flips the constant changes
+    /// this test with it. That an unavailable feature shows nowhere is below.
+    @Test func noFeatureIsReleasedYet() {
+        #expect(!ParityFeatures.areReleased)
+        #expect(ParityFeatures.available(released: false).isEmpty)
+        #expect(!ParityFeatures.available(released: true).isEmpty)
+        #expect(!ParityFeatures.roots.isEmpty, "their paths stay owner only")
+    }
+
     /// Two features alike, but for one needing the unreleased queue.
     @MainActor
     @Test func whatNeedsTheMessageQueueWaitsForIt() async throws {
