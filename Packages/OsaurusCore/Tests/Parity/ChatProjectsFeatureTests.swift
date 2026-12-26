@@ -30,13 +30,27 @@ struct ChatProjectsFeatureTests {
         }
     }
 
-    /// An accepted confirmation of everything, for tests about something else.
-    private static let all =
-        #","confirm":["project_instructions","project_knowledge","project_memory","project_folder"]"#
-
     private func put(_ server: ChatsRouteTestServer, _ chat: UUID, _ body: String) async throws -> Routes.Response {
         let path = "/chats/\(chat.uuidString)/project"
         return try await Routes.send(server, "PUT", path, headers: try Routes.ownerKey(), body: body)
+    }
+
+    /// Asks, and agrees to what is asked back.
+    private func agree(_ server: ChatsRouteTestServer, _ chat: UUID, _ project: Project) async throws
+        -> Routes.Response
+    {
+        let asked = try await put(server, chat, #"{"project_id":"\#(project.id.uuidString)"}"#)
+        return try await put(server, chat, try Self.agreement(to: asked, project))
+    }
+
+    private static func agreement(to asked: Routes.Response, _ project: Project) throws -> String {
+        let error = try #require(try asked.object()["error"] as? [String: Any], "\(asked.text)")
+        let body: [String: Any] = [
+            "project_id": project.id.uuidString.lowercased(),
+            "confirm": try #require(error["confirm"] as? [String], "\(asked.text)"),
+            "digest": try #require(error["digest"] as? String),
+        ]
+        return String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
     }
 
     private func row(_ server: ChatsRouteTestServer, _ project: Project) async throws -> [String: Any] {
@@ -72,12 +86,11 @@ struct ChatProjectsFeatureTests {
     @Test func movesAChatAndEveryOpenCopyOfIt() async throws {
         try await withProject { server, chat, project in
             let updated = ChatSessionsManager.shared.session(for: chat.id)?.updatedAt
-            for _ in 0 ..< 2 {
-                let moved = try await put(
-                    server,
-                    chat.id,
-                    #"{"project_id":"\#(project.id.uuidString.lowercased())"\#(Self.all)}"#
-                )
+            for again in [false, true] {
+                let moved =
+                    again
+                    ? try await put(server, chat.id, #"{"project_id":"\#(project.id.uuidString.lowercased())"}"#)
+                    : try await agree(server, chat.id, project)
                 #expect(moved.status == 200, "\(moved.text)")
                 #expect(try moved.object()["project_id"] as? String == project.id.uuidString)
             }
@@ -110,6 +123,7 @@ struct ChatProjectsFeatureTests {
                 (chat.id, #"{"project_id":"x"}"#, 400, "invalid_request"),
                 (chat.id, #"{"project_id":1}"#, 400, "invalid_request"),
                 (chat.id, #"{"project_id":null,"confirm":"yes"}"#, 400, "invalid_request"),
+                (chat.id, #"{"project_id":null,"digest":1}"#, 400, "invalid_request"),
                 (chat.id, #"{"project_id":"\#(UUID().uuidString)"}"#, 404, "project_not_found"),
                 (UUID(), to, 404, "chat_not_found"),
             ]
@@ -120,7 +134,7 @@ struct ChatProjectsFeatureTests {
             #expect(ChatSessionsManager.shared.session(for: chat.id)?.projectId == nil)
             // Only the status is logged, not even why.
             let rows = InsightsService.shared.logs.filter { $0.path == "/chats/\(chat.id.uuidString)/project" }
-            #expect(rows.count == 6)
+            #expect(rows.count == 7)
             for row in rows {
                 #expect(!"\(row)".contains("project_not_found") && !"\(row)".contains("invalid_request"))
             }
@@ -169,31 +183,34 @@ struct ChatProjectsFeatureTests {
                     ProjectManager.shared.update(plain)
                 }
                 change { $0.instructions = "Be brief" }
-                #expect(try codes(try await into()) == ["project_instructions"])
+                #expect(try codes(try await into()) == ["project_instructions", "project_shares_chat"])
                 change { $0.knowledgeCollectionIds = [UUID()] }
-                #expect(try codes(try await into()) == ["project_knowledge"])
+                #expect(try codes(try await into()) == ["project_knowledge", "project_shares_chat"])
                 change { $0.folderPath = "/Users/someone/Code/atlas" }
-                #expect(try codes(try await into()) == ["project_folder"])
+                #expect(try codes(try await into()) == ["project_shares_chat", "project_folder"])
                 change { $0.folderBookmark = Data([1]) }
-                #expect(try codes(try await into()) == ["project_folder"])
+                #expect(try codes(try await into()) == ["project_shares_chat", "project_folder"])
                 change {
                     $0.instructions = "Be brief"; $0.folderPath = "/a/b/c"
                 }
-                #expect(try codes(try await into()) == ["project_instructions", "project_folder"])
+                let all = ["project_instructions", "project_shares_chat", "project_folder"]
+                let asked = try await into()
+                #expect(try codes(asked) == all)
                 // Agreeing to one is not agreeing to the other.
-                let part = try await into(#","confirm":["project_folder"]"#)
-                #expect(try codes(part) == ["project_instructions", "project_folder"])
+                let digest = try #require((try asked.object()["error"] as? [String: Any])?["digest"] as? String)
+                #expect(try codes(try await into(#","confirm":["project_folder"],"digest":"\#(digest)""#)) == all)
+                let everything = #","confirm":["project_folder","project_shares_chat","project_instructions","other"]"#
+                #expect(try codes(try await into(everything)) == all, "without what it was about")
                 #expect(
                     ChatSessionsManager.shared.session(for: chat.id)?.projectId == nil && chat.session.projectId == nil
                 )
-                let agreed = try await into(#","confirm":["project_folder","project_instructions","other"]"#)
+                let agreed = try await into(everything + #","digest":"\#(digest)""#)
                 #expect(agreed.status == 200)
                 #expect(try await into().status == 200, "it is there already")
                 #expect(try await put(server, chat.id, #"{"project_id":null}"#).status == 200, "leaving needs none")
 
                 change { $0.instructions = "  \n" }
-                #expect(try await into().status == 200, "nothing changes")
-                #expect(try await put(server, chat.id, #"{"project_id":null}"#).status == 200)
+                #expect(try codes(try await into()) == ["project_shares_chat"], "all that is said is remembered")
                 try MemoryDatabase.shared.insertTranscriptTurn(
                     agentId: MemoryNamespace.project(project.id).key,
                     conversationId: "other chat",
@@ -202,18 +219,66 @@ struct ChatProjectsFeatureTests {
                     content: "remembered",
                     tokenCount: 1
                 )
-                #expect(try codes(try await into()) == ["project_memory"])
+                #expect(try codes(try await into()) == ["project_memory", "project_shares_chat"])
                 MemoryDatabase.shared.close()
-                #expect(try codes(try await into()) == ["project_memory"], "it can't be told, so it is said")
+                #expect(
+                    try codes(try await into()) == ["project_memory", "project_shares_chat"],
+                    "it can't be told, so it is said"
+                )
                 var off = MemoryConfiguration.default
                 off.enabled = false
                 MemoryConfigurationStore.save(off)
-                #expect(try await into().status == 200)
+                #expect(try await into().status == 200, "nothing changes")
             }
         }
     }
 
-    @Test func aChatOnAnotherRuntimeOnlyGetsTheFolder() async throws {
+    /// The person agrees to what is in the project, not to a kind of thing.
+    @Test func agreeingCoversWhatWasShown() async throws {
+        try await withProject { server, chat, project in
+            func ask() async throws -> Routes.Response {
+                try await put(server, chat.id, #"{"project_id":"\#(project.id.uuidString)"}"#)
+            }
+            @MainActor func change(_ edit: (inout Project) -> Void) {
+                guard var changed = ProjectManager.shared.project(for: project.id) else { return }
+                edit(&changed)
+                ProjectManager.shared.update(changed)
+            }
+            change { $0.knowledgeCollectionIds = [UUID()] }
+            let edits: [(inout Project) -> Void] = [
+                { $0.instructions = "secret instructions, others" }, { $0.knowledgeCollectionIds = [UUID()] },
+                { $0.folderPath = "/Users/someone/Other/atlas" }, { $0.folderBookmark = Data([2]) },
+                { $0.name += " renamed" },
+            ]
+            for (index, edit) in edits.enumerated() {
+                let shown = try await ask()
+                #expect(!shown.text.contains("secret") && !shown.text.contains("someone"))
+                change(edit)
+                let late = try await put(server, chat.id, try Self.agreement(to: shown, project))
+                #expect(late.status == 409 && late.text.contains("confirmation_required"), "\(index): \(late.text)")
+            }
+            // For this chat only.
+            let other = ChatSessionData(title: "Other", turns: [ChatTurnData(role: .user, content: "hi")])
+            ChatSessionsManager.shared.save(other)
+            let agreement = try Self.agreement(to: try await ask(), project)
+            #expect(try await put(server, other.id, agreement).status == 409)
+            #expect(try await put(server, chat.id, agreement).status == 200)
+        }
+    }
+
+    @Test func aChatDeletedMeanwhileIsNotFound() async throws {
+        try await withProject { _, _, project in
+            let gone = ChatSessionData(title: "Gone", turns: [])
+            for to in ["null", "\"\(project.id.uuidString)\""] {
+                let reply = PhoneChat.Answer(
+                    await ChatProjectsFeature.move(gone, body: Data(#"{"project_id":\#(to)}"#.utf8))
+                )
+                #expect(reply.status == 404 && reply.code == "chat_not_found", "\(to)")
+            }
+        }
+    }
+
+    @Test func aChatOnAnotherRuntimeGetsNothingToRead() async throws {
         try await withProject { _, _, project in
             var agent = Agent(name: "Coder", autonomousExec: AutonomousExecConfig(enabled: false))
             agent.runtime = .harness(UUID())
@@ -221,9 +286,11 @@ struct ChatProjectsFeatureTests {
             var full = project
             full.knowledgeCollectionIds = [UUID()]
             var chat = ChatSessionData(title: "x", turns: [])
-            #expect(ChatProjectsFeature.changes(by: full, in: chat, remembers: true).count == 4)
+            #expect(ChatProjectsFeature.changes(by: full, in: chat, memory: .filled).count == 5)
             chat.agentId = agent.id
-            #expect(ChatProjectsFeature.changes(by: full, in: chat, remembers: true) == [.folder])
+            #expect(ChatProjectsFeature.changes(by: full, in: chat, memory: .filled) == [.sharesChat, .folder])
+            #expect(ChatProjectsFeature.changes(by: full, in: chat, memory: .empty) == [.sharesChat, .folder])
+            #expect(ChatProjectsFeature.changes(by: full, in: chat, memory: .off) == [.folder])
             _ = await AgentManager.shared.delete(id: agent.id)
         }
     }
@@ -247,9 +314,8 @@ struct ChatProjectsFeatureTests {
                 try #require(AgentManager.shared.agent(for: agent.id))
             )
 
-            let to = #"{"project_id":"\#(project.id.uuidString)"\#(Self.all)}"#
-            #expect(try await put(server, stored.id, to).status == 200)
-            #expect(try await put(server, chat.id, to).status == 200)
+            #expect(try await agree(server, stored.id, project).status == 200)
+            #expect(try await agree(server, chat.id, project).status == 200)
             try await waitUntil { await ChatSessionStore.loadAsync(id: stored.id)?.projectId == project.id }
 
             let after = try JSONEncoder.osaurusCanonical().encode(
@@ -282,7 +348,9 @@ struct ChatProjectsFeatureTests {
             }
             let open = [
                 chat(.channel, key: "agent-channel:1"), chat(.plugin, plugin: "telegram"), chat(.webhook), chat(.email),
-                chat(.http, key: "peer"), chat(.chat, plugin: "telegram"), chat(.automation), chat(.automation, .email),
+                chat(.http, key: HTTPHandler.dispatchSessionKey("s", audience: "0xpeer", keyNonce: "n")),
+                chat(.delegation), chat(.delegation, key: AgentDelegationDispatcher.externalSessionKey(for: UUID())),
+                chat(.chat, plugin: "telegram"), chat(.automation), chat(.automation, .email),
                 chat(.automation, .webhook), chat(.automation, .channelMessage), chat(.automation, .app),
                 chat(.automation, .rss), chat(.automation, .sse), chat(.workspace),
             ]
@@ -294,13 +362,21 @@ struct ChatProjectsFeatureTests {
             }
             let own = [
                 chat(.chat), chat(.chat, key: RemoteSessionContinuation.phoneChatKey), chat(.http), chat(.imported),
-                chat(.delegation), chat(.automation, .schedule), chat(.automation, .folder), chat(.selfSchedule),
+                // The phone's own dispatches: the owner's key leaves the session key as it is.
+                chat(.http, key: HTTPHandler.dispatchSessionKey("s", audience: nil, keyNonce: "n")),
+                chat(.automation, .schedule), chat(.automation, .folder), chat(.selfSchedule),
             ]
             for one in own { #expect(ChatProjectsFeature.isOwnersAlone(one), "\(one.source)") }
 
-            for var one in open.prefix(2) {
+            // A peer that sent no session key can still read the task.
+            let task = chat(.http)
+            HTTPHandler.DispatchTaskOwnership.shared.record(taskId: task.id, audience: "0xpeer", keyNonce: "n")
+            defer { HTTPHandler.DispatchTaskOwnership.shared.removeAll() }
+            #expect(!ChatProjectsFeature.isOwnersAlone(task))
+
+            for var one in open.prefix(2) + [task] {
                 ChatSessionsManager.shared.save(one)
-                let to = #"{"project_id":"\#(project.id.uuidString)"\#(Self.all)}"#
+                let to = #"{"project_id":"\#(project.id.uuidString)"}"#
                 let refused = try await put(server, one.id, to)
                 #expect(refused.status == 409 && refused.text.contains("chat_open_to_others"), "\(refused.text)")
                 #expect(ChatSessionsManager.shared.session(for: one.id)?.projectId == nil)

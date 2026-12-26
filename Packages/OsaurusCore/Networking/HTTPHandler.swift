@@ -4560,6 +4560,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             return false }
     }
 
+    /// Before the session key of a chat an agent-scoped key dispatched.
+    static let scopedSessionKeyPrefix = "credential:"
+
     static func dispatchSessionKey(_ supplied: String?, audience: String?, keyNonce: String?) -> String? {
         guard let supplied else {
                 return nil }
@@ -4567,7 +4570,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         guard let keyNonce, !keyNonce.isEmpty else { return nil }
         // Encode a tuple: separators in user input cannot collide with scope.
         let data = try? JSONEncoder().encode([audience.lowercased(), keyNonce, supplied])
-        return data.map { "credential:" + $0.base64EncodedString() }
+        return data.map { scopedSessionKeyPrefix + $0.base64EncodedString() }
     }
 
     /// Which access-key audience created each HTTP-dispatched background task,

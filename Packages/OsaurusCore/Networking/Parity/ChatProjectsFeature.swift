@@ -12,6 +12,7 @@
 //  chat that people outside may write in never gets into a project here.
 //
 
+import CryptoKit
 import Foundation
 
 enum ChatProjectsFeature {
@@ -70,14 +71,19 @@ enum ChatProjectsFeature {
         case knowledge = "project_knowledge"
         /// The chat recalls what the project's other chats left in memory.
         case memory = "project_memory"
+        /// What is said in the chat from then on goes into the memory the
+        /// project's other chats recall, whatever runtime answers it.
+        case sharesChat = "project_shares_chat"
         /// New chats begun on the Mac from this one open the project's
         /// folder, which also turns their agent's sandbox off.
         case folder = "project_folder"
     }
 
-    /// `remembers`: the project's shared memory holds something.
+    /// Of a project's shared memory.
+    enum Memory { case off, empty, filled }
+
     @MainActor
-    static func changes(by project: Project, in chat: ChatSessionData, remembers: Bool) -> [Change] {
+    static func changes(by project: Project, in chat: ChatSessionData, memory: Memory) -> [Change] {
         let agentId = chat.agentId ?? Agent.defaultId
         // A chat on another runtime gets none of the project's context.
         let isNative = AgentManager.shared.effectiveHarness(for: agentId) == nil
@@ -88,31 +94,64 @@ enum ChatProjectsFeature {
             case .instructions:
                 return isNative && !project.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             case .knowledge: return isNative && !granted.isSuperset(of: project.knowledgeCollectionIds)
-            case .memory: return isNative && remembers
+            case .memory: return isNative && memory == .filled
+            // The project's memory is written even when the agent's is off.
+            case .sharesChat: return memory != .off
             case .folder: return project.folderBookmark != nil || ParityFolder(path: project.folderPath) != nil
             }
         }
     }
 
-    /// Whether the project's shared memory holds anything; true when that
-    /// can't be read. Blocks on the database: not for the main actor.
-    private static func hasMemory(_ project: UUID) -> Bool {
-        guard MemoryConfigurationStore.load().enabled else { return false }
-        let key = MemoryNamespace.project(project).key
-        guard let counts = try? MemoryDatabase.shared.projectNamespaceCounts() else { return true }
-        return counts.contains { $0.namespaceKey == key && $0.count > 0 }
+    private static let digestKey = SymmetricKey(size: .bits256)
+
+    /// Stands for what the person is asked: this move with these changes, and
+    /// what is behind them now. Its key is this launch's own, so nothing can
+    /// be guessed from it. What the project remembers changes all the time and
+    /// isn't in it.
+    static func digest(of changes: [Change], by project: Project, in chat: UUID) -> String {
+        var parts: [Data?] = [Data(chat.uuidString.utf8), Data(project.id.uuidString.utf8), Data(project.name.utf8)]
+        for change in changes {
+            parts.append(Data(change.rawValue.utf8))
+            switch change {
+            case .instructions: parts.append(Data(project.instructions.utf8))
+            case .knowledge:
+                let collections = project.knowledgeCollectionIds.map(\.uuidString).sorted()
+                parts.append(Data(collections.joined(separator: ",").utf8))
+            case .folder: parts += [project.folderPath.map { Data($0.utf8) }, project.folderBookmark]
+            case .memory, .sharesChat: break
+            }
+        }
+        let code = HMAC<SHA256>.authenticationCode(for: Data(RequestDigest.of(parts).utf8), using: digestKey)
+        return code.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Whether only the owner writes in the chat. The next message of a
-    /// channel, plugin, webhook or mail runs in the same stored chat, and its
-    /// sender gets the answer, which could quote the project. Anything not
-    /// known to be the owner's counts as open to others.
+    /// Filled when that can't be read. Blocks on the database: not for the
+    /// main actor.
+    private static func memory(of project: UUID) -> Memory {
+        guard MemoryConfigurationStore.load().enabled else { return .off }
+        let key = MemoryNamespace.project(project).key
+        guard let counts = try? MemoryDatabase.shared.projectNamespaceCounts() else { return .filled }
+        return counts.contains { $0.namespaceKey == key && $0.count > 0 } ? .filled : .empty
+    }
+
+    /// Whether only the owner writes in the chat and reads its answers. The
+    /// next message of a channel, plugin, webhook or mail runs in the same
+    /// stored chat, and its sender gets the answer, which could quote the
+    /// project. Anything not known to be the owner's counts as open to others.
     static func isOwnersAlone(_ chat: ChatSessionData) -> Bool {
         guard chat.sourcePluginId == nil, chat.workspace == nil else { return false }
         switch chat.source {
-        case .chat, .imported, .delegation, .schedule, .watcher, .selfSchedule: return true
-        // With a key of its own a paired peer can carry it on.
-        case .http: return chat.externalSessionKey == nil
+        case .chat, .imported, .schedule, .watcher, .selfSchedule: return true
+        // The chat that handed out the work can carry it on and gets the
+        // report. Which one that was isn't stored; it can be a channel's.
+        case .delegation: return false
+        // The phone's own dispatches are these too. One by a paired peer has
+        // a scoped session key, with which it can carry the chat on, or an
+        // owner on record, who can read its last answer. With neither, `/tasks`
+        // refuses every peer, also when the record was lost.
+        case .http:
+            return chat.externalSessionKey?.hasPrefix(HTTPHandler.scopedSessionKeyPrefix) != true
+                && HTTPHandler.DispatchTaskOwnership.shared.owner(of: chat.id) == nil
         case .automation:
             switch chat.automationKind {
             case .schedule, .folder, .runFailed, .macApp: return true
@@ -122,34 +161,48 @@ enum ChatProjectsFeature {
         }
     }
 
-    private static func move(_ chat: ChatSessionData, body: Data) async -> ChatsAPI.Reply {
+    static func move(_ chat: ChatSessionData, body: Data) async -> ChatsAPI.Reply {
         let invalid = ChatMessagesAPI.Refusal.invalid(
-            "Expected {\"project_id\": \"<project id>\" or null, \"confirm\"?: [\"<code>\"]}."
+            "Expected {\"project_id\": \"<project id>\" or null, \"confirm\"?: [\"<code>\"], "
+                + "\"digest\"?: \"<digest>\"}."
         ).reply
         guard let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
             let raw = object["project_id"]
         else { return invalid }
-        var confirmed: Set<String> = []
+        var confirmed = Confirmed()
         if let given = object["confirm"], !(given is NSNull) {
             guard let codes = given as? [String] else { return invalid }
-            confirmed = Set(codes)
+            confirmed.codes = Set(codes)
         }
-        if raw is NSNull { return await put(chat, into: nil, confirmed: confirmed, remembers: false) }
+        if let given = object["digest"], !(given is NSNull) {
+            guard let digest = given as? String else { return invalid }
+            confirmed.digest = digest
+        }
+        if raw is NSNull { return await put(chat.id, into: nil, confirmed: confirmed, memory: .off) }
         guard let project = (raw as? String).flatMap(UUID.init(uuidString:)) else { return invalid }
-        return await put(chat, into: project, confirmed: confirmed, remembers: hasMemory(project))
+        return await put(chat.id, into: project, confirmed: confirmed, memory: memory(of: project))
+    }
+
+    /// What the person agreed to.
+    private struct Confirmed {
+        var codes: Set<String> = []
+        var digest: String?
     }
 
     /// The checks and the move are one step on the main thread, so what was
     /// confirmed is what happens.
     @MainActor
     private static func put(
-        _ asked: ChatSessionData,
+        _ id: UUID,
         into projectId: UUID?,
-        confirmed: Set<String>,
-        remembers: Bool
+        confirmed: Confirmed,
+        memory: Memory
     ) -> ChatsAPI.Reply {
         let manager = ChatSessionsManager.shared
-        var chat = manager.session(for: asked.id) ?? asked
+        // Looked up again: it may have been deleted since the request came.
+        guard var chat = manager.session(for: id) ?? ChatSessionStore.loadMetadata(ids: [id]).first else {
+            return ChatMessagesAPI.Refusal.chatNotFound.reply
+        }
         if let projectId {
             guard let project = ProjectManager.shared.project(for: projectId) else {
                 return ChatMessagesAPI.Refusal(
@@ -163,14 +216,18 @@ enum ChatProjectsFeature {
                     return ChatMessagesAPI.Refusal(
                         status: .conflict,
                         code: "chat_open_to_others",
-                        message: "Others can write in this chat, and its answers could show them the project."
+                        message:
+                            "Others can write in this chat or read it, and its answers could show them the project."
                     ).reply
                 }
-                let changes = changes(by: project, in: chat, remembers: remembers).map(\.rawValue)
-                if !confirmed.isSuperset(of: changes) {
+                let changes = changes(by: project, in: chat, memory: memory)
+                let digest = digest(of: changes, by: project, in: chat.id)
+                let agreed = confirmed.digest == digest && confirmed.codes.isSuperset(of: changes.map(\.rawValue))
+                if !changes.isEmpty, !agreed {
                     return .confirmationRequired(
-                        "Moving the chat into this project changes what its agent reads or where later chats work.",
-                        ["confirm": changes]
+                        "Moving the chat into this project changes what its agent reads, who recalls what is said "
+                            + "in it, or where later chats work.",
+                        ["confirm": changes.map(\.rawValue), "digest": digest]
                     )
                 }
             }
