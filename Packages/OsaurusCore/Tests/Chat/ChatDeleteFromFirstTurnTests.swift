@@ -338,6 +338,42 @@ struct ChatDeleteFromFirstTurnTests {
         }
     }
 
+    /// Claude Code keeps its own copy of the conversation, by session id.
+    @Test func anEmptiedClaudeCodeChatStartsANewSession() async throws {
+        try await withOpenChat { live, data, _ in
+            let config = try HarnessFixtures.temporaryDirectory("claude-sessions")
+            defer { try? FileManager.default.removeItem(at: config) }
+            let project = config.appendingPathComponent("projects/p")
+            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            let old = data.id.uuidString.lowercased()
+            try Data().write(to: project.appendingPathComponent("\(old).jsonl"))
+            var runtime = HarnessRuntime.builtInClaudeCode
+            runtime.environment["CLAUDE_CONFIG_DIR"] = config.path
+            runtime.executable = config.appendingPathComponent("no-claude").path
+            func launch() async throws -> (session: [String], print: HarnessLaunchContext.Fingerprint) {
+                let context = try await HarnessTurnDriver.launchContext(
+                    runtime: runtime, chatId: data.id, agentId: Agent.defaultId, folderRoot: nil)
+                let plan = try ClaudeCodeHarnessAdapter(runtime: runtime).launchPlan(context: context, token: nil)
+                for url in plan.temporaryFiles { try? FileManager.default.removeItem(at: url) }
+                let args = plan.spec.arguments
+                let flag = try #require(args.firstIndex { $0 == "--resume" || $0 == "--session-id" })
+                return (Array(args[flag ... flag + 1]), context.fingerprint)
+            }
+            live.deleteTurn(id: data.turns[2].id)
+            let before = try await launch()
+            #expect(before.session == ["--resume", old], "a partial delete resumes")
+
+            live.deleteByOwner(data.turns[0].id, ChatSession.deleteTurn)
+            let after = try await launch()
+            #expect(after.session[0] == "--session-id" && after.session[1] != old)
+            #expect(after.print != before.print, "a process still running is replaced")
+            #expect(try await launch().session == after.session, "the same new session from then on")
+
+            ChatSessionsManager.shared.delete(id: data.id)
+            #expect(ClaudeCodeSessionIdStore.shared.sessionId(chatId: data.id) == nil)
+        }
+    }
+
     // MARK: - A first message called off
 
     private func sendAndCallOff(_ live: ChatSession) async throws {

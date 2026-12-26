@@ -401,7 +401,10 @@ enum ChatSessionStore {
         let removal = try store.removeTurns(ids, fromSession: id)
         let left = removal.left
         if deletesFiles, !removal.files.isEmpty { deleteUnusedFiles(among: removal.files) }
-        guard var pending = pendingSaves[id] else { return left }
+        guard var pending = pendingSaves[id] else {
+            if left == 0 { startOver(id) }
+            return left
+        }
         // A save handed over before, written or failed by now. Its outcome is
         // no longer waited for: tried again, it would bring the turns back.
         pending.turns.removeAll { ids.contains($0.id) }
@@ -409,11 +412,18 @@ enum ChatSessionStore {
         pendingSaves.removeValue(forKey: id)
         ChatPersistenceStatus.shared.unsaved.remove(id)
         if pending.turns.isEmpty {
+            if left == 0 { startOver(id) }
             save(pending)
         } else {
             saveAsync(pending, retrying: true)
         }
         return max(left, pending.turns.count)
+    }
+
+    /// Nothing is left of the chat: Claude Code must not go on remembering it.
+    private static func startOver(_ id: UUID) {
+        ClaudeCodeSessionIdStore.shared.startOver(chatId: id)
+        HarnessContextUsageStore.shared.remove(chatIds: [id])
     }
 
     private static func deleteUnusedFiles(among hashes: Set<String>) {

@@ -55,6 +55,9 @@ enum HarnessTurnDriver {
         )
         context.claudeCodeFeatures = features
         context.fastMode = runtime.kind == .claudeCode && ClaudeCodeFastModeStore.shared.isEnabled(chatId: chatId)
+        if runtime.kind == .claudeCode {
+            context.claudeSessionId = ClaudeCodeSessionIdStore.shared.sessionId(chatId: chatId)
+        }
         if runtime.kind == .claudeCode, agentId != Agent.architectId, claudeCode.mode == .agent,
             claudeCode.osaurusTools
         {

@@ -78,7 +78,7 @@ struct ClaudeCodeHarnessAdapter: HarnessAdapter {
             arguments += ["--system-prompt-snapshot", "off"]
         }
 
-        let sessionId = context.chatId.uuidString.lowercased()
+        let sessionId = (context.claudeSessionId ?? context.chatId).uuidString.lowercased()
         let environmentForLookup = runtime.environment
         let resume: Bool
         switch context.sessionMode {
