@@ -124,7 +124,9 @@ struct ChatDeleteFromFirstTurnTests {
             try store.saveSession(other)
             #expect(try store.removeTurns([], fromSession: data.id, shown: []).left == 4)
             #expect(try store.removeTurns([UUID(), other.turns[0].id], fromSession: data.id, shown: []).left == 4)
-            #expect(try store.removeTurns([data.turns[0].id, data.turns[2].id], fromSession: data.id, shown: []).left == 2)
+            #expect(
+                try store.removeTurns([data.turns[0].id, data.turns[2].id], fromSession: data.id, shown: []).left == 2
+            )
             #expect(Self.stored(data.id) == ["zebra1", "zebra3"])
             #expect(Self.stored(other.id) == ["other"])
         }
@@ -242,19 +244,31 @@ struct ChatDeleteFromFirstTurnTests {
             let photo = Attachment.image(Data(repeating: 7, count: 20_000))
             let hash = AttachmentBlobStore.contentHash(Data(repeating: 7, count: 20_000))
             var turns = [ChatTurnData(role: .user, content: "photo", attachments: [photo])]
-            if holder == .otherTurn { turns.insert(ChatTurnData(role: .user, content: "same", attachments: [photo]), at: 0) }
+            if holder == .otherTurn {
+                turns.insert(ChatTurnData(role: .user, content: "same", attachments: [photo]), at: 0)
+            }
             let chat = ChatSessionData(title: "Photos", turns: turns)
             try store.saveSession(chat)
             if holder == .otherChat {
-                try store.saveSession(ChatSessionData(title: "Other", turns: [
-                    ChatTurnData(role: .user, content: "same", attachments: [photo])
-                ]))
+                try store.saveSession(
+                    ChatSessionData(
+                        title: "Other",
+                        turns: [
+                            ChatTurnData(role: .user, content: "same", attachments: [photo])
+                        ]
+                    )
+                )
             }
             if holder == .toolResult {
                 let long = String(repeating: "x", count: 300_000) + hash
-                try store.saveSession(ChatSessionData(title: "Tool", turns: [
-                    ChatTurnData(role: .assistant, content: "", toolResults: ["call": long])
-                ]))
+                try store.saveSession(
+                    ChatSessionData(
+                        title: "Tool",
+                        turns: [
+                            ChatTurnData(role: .assistant, content: "", toolResults: ["call": long])
+                        ]
+                    )
+                )
             }
             _ = AttachmentBlobStore.spillIfNeeded([photo])
             if holder == .composer {
@@ -366,7 +380,11 @@ struct ChatDeleteFromFirstTurnTests {
             runtime.executable = config.appendingPathComponent("no-claude").path
             func launch() async throws -> (session: [String], print: HarnessLaunchContext.Fingerprint) {
                 let context = try await HarnessTurnDriver.launchContext(
-                    runtime: runtime, chatId: data.id, agentId: Agent.defaultId, folderRoot: nil)
+                    runtime: runtime,
+                    chatId: data.id,
+                    agentId: Agent.defaultId,
+                    folderRoot: nil
+                )
                 let plan = try ClaudeCodeHarnessAdapter(runtime: runtime).launchPlan(context: context, token: nil)
                 for url in plan.temporaryFiles { try? FileManager.default.removeItem(at: url) }
                 let args = plan.spec.arguments

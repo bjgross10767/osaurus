@@ -396,7 +396,10 @@ enum ChatSessionStore {
     /// With `deletesFiles`, cached files only those turns named go after them.
     /// `shown`: the turns the caller keeps, see `ConversationStore`.
     static func removeTurns(
-        _ ids: Set<UUID>, from id: UUID, shown: Set<UUID> = [], deletesFiles: Bool = true
+        _ ids: Set<UUID>,
+        from id: UUID,
+        shown: Set<UUID> = [],
+        deletesFiles: Bool = true
     ) throws -> Int {
         guard !pendingDeletes.contains(id) else { return 0 }
         ensureOpen()
@@ -453,10 +456,12 @@ enum ChatSessionStore {
         let tasks = BackgroundTaskManager.sharedIfInitialized?.backgroundTasks.values.compactMap(\.chatSession) ?? []
         let sessions = windows + registered + tasks
         let turns = sessions.flatMap(\.turns).map { ChatTurnData(from: $0) } + pendingSaves.values.flatMap(\.turns)
-        let attachments = turns.flatMap(\.attachments) + sessions.flatMap(\.unsentAttachments)
+        let attachments =
+            turns.flatMap(\.attachments) + sessions.flatMap(\.unsentAttachments)
             + ChatDraftStore.shared.heldAttachments
         let holder = ChatTurnData(role: .user, content: "", attachments: attachments)
-        return AttachmentBlobStore.referencedHashes(in: [holder]) + turns.flatMap { [$0.content] + $0.toolResults.values }
+        return AttachmentBlobStore.referencedHashes(in: [holder])
+            + turns.flatMap { [$0.content] + $0.toolResults.values }
     }
 
     /// Delete a session by ID. Also removes the session's artifacts dir

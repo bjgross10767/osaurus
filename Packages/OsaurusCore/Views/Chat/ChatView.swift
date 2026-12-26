@@ -5090,7 +5090,10 @@ final class ChatSession: ObservableObject {
         if let sessionId {
             do {
                 left = try ChatSessionStore.removeTurns(
-                    Set(offsets.map { turns[$0].id }), from: sessionId, shown: Set(kept.map(\.id)))
+                    Set(offsets.map { turns[$0].id }),
+                    from: sessionId,
+                    shown: Set(kept.map(\.id))
+                )
             } catch {
                 return .failed
             }
@@ -11462,7 +11465,10 @@ final class ChatSession: ObservableObject {
         let kept = Set(turns.map(\.id))
         let calledOff = before.filter { !kept.contains($0.id) && !$0.isRemotePreview }
         let left = try? ChatSessionStore.removeTurns(
-            Set(calledOff.map(\.id)), from: id, deletesFiles: false)
+            Set(calledOff.map(\.id)),
+            from: id,
+            deletesFiles: false
+        )
 
         // Only a chat this send itself made goes with its message.
         if left == 0, turns.isEmpty, transientId == id, !Self.isAwaited(id) {
@@ -11483,7 +11489,8 @@ final class ChatSession: ObservableObject {
         }
 
         // It doesn't keep the name of a message that was never sent.
-        if title == ChatSessionData.generateTitle(from: calledOff.map { ChatTurnData(from: $0) }, source: runtimeSource) {
+        let calledOffData = calledOff.map { ChatTurnData(from: $0) }
+        if title == ChatSessionData.generateTitle(from: calledOffData, source: runtimeSource) {
             title = "New Chat"
         }
         if let left { showEmptied(left: left) }
@@ -14788,9 +14795,8 @@ extension ChatView {
     private func performDeleteAssistantMessage() {
         guard let turnId = pendingDeleteAssistantTurnId else { return }
         pendingDeleteAssistantTurnId = nil
-        session.deleteByOwner(
-            turnId,
-            deleteMessageOptions.alsoDeleteUserMessage ? ChatSession.removeExchange : ChatSession.removeTurn)
+        let deletesExchange = deleteMessageOptions.alsoDeleteUserMessage
+        session.deleteByOwner(turnId, deletesExchange ? ChatSession.removeExchange : ChatSession.removeTurn)
     }
 
     // MARK: - Inline Editing

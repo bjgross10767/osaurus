@@ -617,7 +617,10 @@ enum ChatsAPI {
             let left: Int
             do {
                 left = try ChatSessionStore.removeTurns(
-                    Set(cut.map(\.id)), from: id, shown: Set(session.turns.map(\.id)))
+                    Set(cut.map(\.id)),
+                    from: id,
+                    shown: Set(session.turns.map(\.id))
+                )
             } catch {
                 return turnsNotDeleted
             }

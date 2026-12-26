@@ -66,8 +66,11 @@ enum SyncLocalSessionStore {
         let url = url(for: sessionId)
         guard EncryptedFileStore.existingTwin(forPlaintextURL: url) != nil else { return hashes }
         let state = try JSONDecoder().decode(
-            SyncLocalSessionState.self, from: EncryptedFileStore.readPolicyAware(plaintextURL: url))
-        let texts = try [JSONEncoder().encode(state.toolCallLogs)] + state.overflow.values
+            SyncLocalSessionState.self,
+            from: EncryptedFileStore.readPolicyAware(plaintextURL: url)
+        )
+        let texts =
+            try [JSONEncoder().encode(state.toolCallLogs)] + state.overflow.values
             + (state.hostPaths ?? [:]).values
         return hashes.filter { hash in !texts.contains { $0.range(of: Data(hash.utf8)) != nil } }
     }
