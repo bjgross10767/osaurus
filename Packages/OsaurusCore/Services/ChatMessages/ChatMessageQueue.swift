@@ -58,6 +58,9 @@ final class ChatMessageQueue: ObservableObject {
     /// Chats whose saved messages can't be read. Their files are left alone
     /// and tried again; nothing is taken in.
     private var unreadable: [UUID: ChatMessageStore.Unreadable] = [:] { didSet { objectWillChange.send() } }
+    /// When a chat's messages were last set aside: those before are not
+    /// known here any more, which is not the same as deleted.
+    private(set) var setAsideAt: [UUID: Date] = [:]
     /// macOS doesn't let the app read the key of the queue's files: no chat
     /// takes messages from the phone.
     private(set) var isKeyBlocked = false { didSet { objectWillChange.send() } }
@@ -118,7 +121,9 @@ final class ChatMessageQueue: ObservableObject {
     func start() {
         guard loading == nil, ChatMessagesAPI.isAvailable else { return }
         loading = Task { @MainActor in
-            take(in: await store.load())
+            let saved = await store.load()
+            setAsideAt = saved.setAside.filter { !erased.contains($0.key) }
+            take(in: saved)
             isLoaded = true
             retry()
         }
@@ -561,6 +566,8 @@ final class ChatMessageQueue: ObservableObject {
         if !isLoaded { erased.insert(chat) }
         unchecked.remove(chat)
         unreadable[chat] = nil
+        setAsideAt[chat] = nil
+        store.forgetSetAside(chat: chat)
         offers.removeValue(forKey: chat)?.ticket.withdraw()
         for record in chats.removeValue(forKey: chat) ?? [] { dropFile(of: record) }
         store.saveSoon([], chat: chat)
@@ -588,8 +595,12 @@ final class ChatMessageQueue: ObservableObject {
     /// By the person's choice: moves the chat's unreadable messages out of
     /// the way, so that the phone can send to it again. The file is kept.
     func setUnreadableAside(in chat: UUID) async {
-        guard unreadable[chat] != nil, await store.setAside(chat: chat) else { return }
+        guard unreadable[chat] != nil, let time = await store.setAside(chat: chat) else { return }
+        // Deleted meanwhile.
+        guard unreadable[chat] != nil else { return store.forgetSetAside(chat: chat) }
+        setAsideAt[chat] = time
         unreadable[chat] = nil
+        ChatEventWatcher.shared.queueSetAside(chat)
         Self.log.notice("unreadable messages of \(chat, privacy: .public) set aside")
     }
 
@@ -1135,6 +1146,7 @@ final class ChatMessageQueue: ObservableObject {
             for offer in offers.values { offer.ticket.withdraw() }
             (chats, offers, attachments, handing) = ([:], [:], [:], [:])
             (unchecked, checking, unsaved, reading, confirming, askedAgain) = ([], [], [], [], [], [])
+            setAsideAt = [:]
             (unreadable, attachmentTries, erased, isQuitting, isKeyBlocked) = ([:], [:], [], false, false)
             isLoaded = false
             loading = nil
