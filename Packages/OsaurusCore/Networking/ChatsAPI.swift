@@ -15,7 +15,8 @@
 //  - The routes of the phone's features: see `ParityFeatures`.
 //
 //  Turns carry their text, tool calls as labels (name and status) and image
-//  references. `detail=full` adds thinking, tool arguments and output and
+//  references. `detail=full` adds thinking, tool arguments and output (more:
+//  `ChatToolDetailsFeature`) and
 //  attached documents' text, each capped, with the agent's secrets masked
 //  (`SecretScrubber`). Never encrypted reasoning, folder or attachment
 //  paths. A page stops at `maxResponseBytes`. `HTTPHandler` authenticates
@@ -219,20 +220,15 @@ enum ChatsAPI {
         agents: ChatMetadataListing.Agents,
         replies: ChatReplies.Listing? = nil,
         extras: ChatRowExtras = .init(),
+        traced: [UUID: [ChatToolCallRecord]] = [:],
         secrets: [String: String] = [:],
         byteBudget: Int = maxResponseBytes
     ) -> Result<[String: Any], Reply> {
-        var results: [String: String] = [:]
-        for turn in session.turns where turn.role == .tool {
-            if let callId = turn.toolCallId { results[callId] = turn.content }
-        }
+        let results = toolResults(in: session.turns)
+        let mask = ToolDetailMask(secrets: secrets)
         let newestFirst = Array(session.turns.filter(isListed).reversed())
-        var start = 0
-        if let before = page.before {
-            guard let index = newestFirst.firstIndex(where: { $0.id == before }) else {
-                return .failure(.notFound("before is not a turn of this chat."))
-            }
-            start = index + 1
+        guard let start = start(of: page, in: newestFirst) else {
+            return .failure(.notFound("before is not a turn of this chat."))
         }
         let chat = ChatMetadataListing.row(for: session, agents: agents, replies: replies, extras: extras)
         var used = serializedSize(chat)
@@ -243,8 +239,9 @@ enum ChatsAPI {
                 newestFirst[end],
                 chatId: session.id,
                 toolResults: results,
+                traced: traced[newestFirst[end].id] ?? [],
                 full: page.full,
-                secrets: secrets
+                mask: mask
             )
             let size = serializedSize(turn) + 1
             if !turns.isEmpty, used + size > byteBudget { break }
@@ -261,13 +258,42 @@ enum ChatsAPI {
         ])
     }
 
+    private static func start(of page: Page, in newestFirst: [ChatTurnData]) -> Int? {
+        guard let before = page.before else { return 0 }
+        return newestFirst.firstIndex { $0.id == before }.map { $0 + 1 }
+    }
+
+    /// The results of native calls by call id, from the turns that hold them.
+    static func toolResults(in turns: [ChatTurnData]) -> [String: String] {
+        turns.reduce(into: [:]) { results, turn in
+            if turn.role == .tool, let callId = turn.toolCallId { results[callId] = turn.content }
+        }
+    }
+
+    /// The calls other runtimes made in the turns `page` can show.
+    private static func tracedCalls(
+        in session: ChatSessionData,
+        page: Page,
+        secrets: [String: String]
+    ) async -> [UUID: [ChatToolCallRecord]] {
+        let newestFirst = Array(session.turns.filter(isListed).reversed())
+        guard let start = start(of: page, in: newestFirst) else { return [:] }
+        return await ChatToolTraces.shared.calls(
+            in: session.id,
+            turns: newestFirst[start...].prefix(page.limit).filter { $0.role == .assistant }.map(\.id),
+            detailed: 0 ..< (page.full ? maxFullToolCalls : 0),
+            secrets: secrets
+        )
+    }
+
     /// One turn. Adding a field here is an API change: keep content to what
     /// the chat shows. Text goes out as Sync sends it
     /// (`SyncHostPaths.syncedContent`): a reply's paths into the data folder
     /// are relative, so no Mac path leaves. Tool arguments and output,
     /// thinking and document text only with `full`, cleaned the same way
     /// and capped (`cappedText`); tool arguments and output and thinking
-    /// with `secrets` masked (`SecretScrubber`). A full turn carries at most
+    /// masked. `traced` are the calls another runtime made, masked already.
+    /// `tool_calls_total` counts them all. A full turn carries at most
     /// `maxFullToolCalls` calls and `maxFullDocuments` documents, and its
     /// `truncated` says when either was cut. A document whose blob hash is
     /// malformed is left out.
@@ -275,27 +301,11 @@ enum ChatsAPI {
         _ turn: ChatTurnData,
         chatId: UUID,
         toolResults: [String: String] = [:],
+        traced: [ChatToolCallRecord] = [],
         full: Bool = false,
-        secrets: [String: String] = [:]
+        mask: ToolDetailMask = .none
     ) -> [String: Any] {
-        let allCalls = turn.toolCalls ?? []
-        let shownCalls = full ? Array(allCalls.prefix(maxFullToolCalls)) : allCalls
-        let calls: [[String: Any]] = shownCalls.map { call in
-            let result = turn.toolResults[call.id] ?? toolResults[call.id]
-            let status = result.map { ToolEnvelope.isError($0) ? "error" : "ok" } ?? "pending"
-            var object: [String: Any] = ["id": call.id, "name": call.function.name, "status": status]
-            guard full else { return object }
-            let arguments = cappedText(
-                SyncHostPaths.relativeToDataFolder(SecretScrubber.scrub(call.function.arguments, secrets: secrets))
-            )
-            let output = result.map {
-                cappedText(SyncHostPaths.toolResult(SecretScrubber.scrub($0, secrets: secrets)))
-            }
-            object["arguments"] = arguments.text
-            object["output"] = output.map { $0.text as Any } ?? NSNull()
-            object["truncated"] = arguments.truncated || output?.truncated == true
-            return object
-        }
+        let calls = ChatToolDetailsFeature.Calls(native: turn.toolCalls ?? [], results: toolResults, traced: traced)
         let images: [[String: Any]] = SessionTurnImages.entries(for: turn).enumerated().map { index, image in
             let mime =
                 image.mimeType ?? image.load().map(SessionTurnImages.mimeType(forData:)) ?? "application/octet-stream"
@@ -311,15 +321,22 @@ enum ChatsAPI {
             "role": turn.role.rawValue,
             "created_at": turn.createdAt.map { ChatMetadataListing.formatDate($0) as Any } ?? NSNull(),
             "text": SyncHostPaths.syncedContent(turn.content, role: turn.role),
-            "tool_calls": calls,
+            "tool_calls": ChatToolDetailsFeature.objects(
+                calls,
+                in: 0 ..< (full ? maxFullToolCalls : calls.count),
+                of: turn,
+                full: full,
+                mask: mask
+            ),
+            "tool_calls_total": calls.count,
             "images": images,
         ]
         guard full else { return object }
-        let thinking = cappedText(SyncHostPaths.replyText(SecretScrubber.scrub(turn.thinking, secrets: secrets)))
+        let thinking = cappedText(SyncHostPaths.replyText(mask.mask(turn.thinking)))
         object["thinking"] = thinking.text.isEmpty ? NSNull() as Any : thinking.text
         object["thinking_truncated"] = thinking.truncated
         let allDocuments = turn.attachments.filter { $0.isDocument && hasValidBlobHash($0) }
-        object["truncated"] = allCalls.count > maxFullToolCalls || allDocuments.count > maxFullDocuments
+        object["truncated"] = calls.count > maxFullToolCalls || allDocuments.count > maxFullDocuments
         object["documents"] = allDocuments.prefix(maxFullDocuments).map { attachment -> [String: Any] in
             let text = cappedText(SyncHostPaths.relativeToDataFolder(attachment.loadDocumentContent() ?? ""))
             let name = attachment.filename.map { ($0 as NSString).lastPathComponent } ?? ""
@@ -446,6 +463,7 @@ enum ChatsAPI {
                 agents: .current(),
                 replies: ChatReplies.Listing.shown(),
                 extras: .current(),
+                traced: await tracedCalls(in: session, page: page, secrets: secrets),
                 secrets: secrets
             )
             {
@@ -533,13 +551,15 @@ enum ChatsAPI {
     /// texts in case a tool printed one. Read off the main actor (Keychain).
     static func secretValues(agentId: UUID) async -> [String: String] {
         let store = CredentialStore.current
-        return await Task.detached(priority: .userInitiated) {
-            CredentialResolver.scrubValues(
-                from: CredentialResolver.sandboxEnvironment(agentId: agentId, store: store),
-                agentId: agentId,
-                store: store
-            )
-        }.value
+        return await Task.detached(priority: .userInitiated) { secretValues(of: agentId, in: store) }.value
+    }
+
+    static func secretValues(of agentId: UUID, in store: CredentialStore) -> [String: String] {
+        CredentialResolver.scrubValues(
+            from: CredentialResolver.sandboxEnvironment(agentId: agentId, store: store),
+            agentId: agentId,
+            store: store
+        )
     }
 
     @MainActor

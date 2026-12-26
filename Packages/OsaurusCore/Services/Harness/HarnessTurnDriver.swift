@@ -89,6 +89,20 @@ enum HarnessTurnDriver {
         )
     }
 
+    /// The secret values a harness's tools can print: the agent's, and those
+    /// in the runtime's environment. Reads the Keychain.
+    nonisolated static func secretsToMask(
+        agentId: UUID,
+        environment: [String: String],
+        store: CredentialStore
+    ) -> [String: String] {
+        let isSecret = { (name: String) in
+            ["KEY", "TOKEN", "SECRET", "PASSW", "CREDENTIAL", "AUTH"].contains { name.uppercased().contains($0) }
+        }
+        let own = ChatsAPI.secretValues(of: agentId, in: store)
+        return environment.filter { isSecret($0.key) }.merging(own) { _, own in own }
+    }
+
     /// The newest user message: its text with documents inlined, and its
     /// images.
     static func userMessage(text: String, attachments: [Attachment]) -> HarnessUserMessage {

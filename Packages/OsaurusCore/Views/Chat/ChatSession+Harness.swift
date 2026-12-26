@@ -109,6 +109,15 @@ extension ChatSession {
             processor.receiveDelta("\(lead)\(quoted)\n\n")
         }
 
+        let trace = ChatToolTraces.Key(chat: chatId, turn: turn.id)
+        let environment = runtime?.environment ?? [:]
+        let store = CredentialStore.current
+        ChatToolTraces.shared.begin(
+            trace,
+            folder: folderRoot ?? HarnessScratch.root().appendingPathComponent(chatId.uuidString),
+            secrets: { HarnessTurnDriver.secretsToMask(agentId: agentId, environment: environment, store: store) }
+        )
+
         var messageTaken = false
         var resends = 0
         while true {
@@ -173,8 +182,15 @@ extension ChatSession {
                         harnessReplyHasOutput = true
                         await processor.finalize()
                         turn.noteRemoteToolStarted(callId: callId ?? name, name: name)
+                        ChatToolTraces.shared.started(callId ?? name, name: name, in: trace)
                         rebuildVisibleBlocks()
+                    // The card shows neither.
+                    case .toolArguments(let callId, let name, let json):
+                        ChatToolTraces.shared.arguments(json, of: callId, name: name, in: trace)
+                    case .toolResult(let result):
+                        ChatToolTraces.shared.result(result, in: trace)
                     case .toolFinished(let callId, let name, let isError, let message):
+                        ChatToolTraces.shared.finished(callId ?? name, name: name, isError: isError, in: trace)
                         turn.noteRemoteToolFinished(
                             callId: callId ?? name,
                             name: name,
@@ -251,6 +267,8 @@ extension ChatSession {
         }
         await processor.finalize()
         turn.finalizeRemoteToolActivity()
+        // Before anyone hears that the reply is over.
+        await ChatToolTraces.shared.save(chatId)
 
         // Same card as the built-in loop's; only its Save writes.
         if let proposal = WorkflowDraftStore.shared.takeSaveProposal(sessionID: chatId.uuidString),

@@ -40,6 +40,7 @@ enum ParityFeatures {
         ChatProjectsFeature.feature,
         ChatTodoFeature.feature,
         ChatExportFeature.feature,
+        ChatToolDetailsFeature.feature,
     ]
 
     /// Every feature there is, available or not.

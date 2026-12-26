@@ -171,8 +171,16 @@ final class ChatEventWatcher {
                 let output = turn.toolResults[call.id] ?? results[call.id]
                 frame.tools.append(tool(call, output: output, turn: turn))
             }
+            // The turn itself says no more than the Mac shows.
+            let traced = ChatToolTraces.shared.current(.init(chat: chat, turn: turn.id))
             for call in turn.remoteToolActivity {
-                frame.tools.append(tool(call, output: turn.remoteToolResults[call.id], turn: turn))
+                var tool = tool(call, output: turn.remoteToolResults[call.id], turn: turn)
+                if let traced, call.function.name != ToolDisplayName.ownerApprovalRowName {
+                    // Not known there (yet): a subagent's own call.
+                    guard let record = traced.call(call.id) else { continue }
+                    tool.take(record)
+                }
+                frame.tools.append(tool)
             }
         }
         return frame
@@ -191,7 +199,25 @@ final class ChatEventWatcher {
             name: call.function.name,
             status: status,
             arguments: call.function.arguments,
-            output: output
+            output: output,
+            durationMs: output == nil ? nil : turn.toolCallDurations[call.id].map { Int(($0 * 1000).rounded()) }
         )
+    }
+}
+
+extension ChatEventFrame.Tool {
+    /// The arguments and results of a call another runtime made.
+    fileprivate mutating func take(_ record: ChatToolCallRecord) {
+        switch record.status {
+        case .ok: status = .ok
+        case .error: status = .error
+        // `unknown` once the reply is over.
+        case .pending: if status != .unknown { status = .running }
+        }
+        arguments = record.details.arguments ?? ""
+        output = record.details.output
+        durationMs = record.durationMs
+        changes = record.details.changes
+        isCut = record.details.truncated
     }
 }

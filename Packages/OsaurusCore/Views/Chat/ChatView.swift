@@ -5664,7 +5664,10 @@ final class ChatSession: ObservableObject {
         // Before anyone hears that the run ended.
         returnUntakenHostTurn()
         // The reply's last words, before the cleanup below merges its turns.
-        if hadLiveRun, let sessionId { ChatEventWatcher.shared.sample(sessionId) }
+        if hadLiveRun, let sessionId {
+            ChatEventWatcher.shared.sample(sessionId)
+            ChatToolTraces.shared.end(sessionId)
+        }
         currentTask = nil
         if waitingForFolder { waitingForFolder = false }
         isStreaming = false
@@ -6814,6 +6817,9 @@ final class ChatSession: ObservableObject {
                 if case .agentTool(let trace) = event {
                     let callKey =
                         (trace.callId?.isEmpty == false) ? trace.callId! : trace.name
+                    if let sessionId {
+                        ChatToolTraces.shared.note(trace, as: callKey, in: .init(chat: sessionId, turn: currentTurn.id))
+                    }
                     switch trace.phase {
                     case "started":
                         currentTurn.noteRemoteToolStarted(callId: callKey, name: trace.name)
