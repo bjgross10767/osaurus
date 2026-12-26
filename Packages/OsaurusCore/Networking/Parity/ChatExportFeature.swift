@@ -30,15 +30,16 @@ enum ChatExportFeature {
         ).reply
         // Before the masking, which takes long on a huge chat.
         guard roughSize(of: stored) <= maxBytes else { return tooLarge }
-        let (secrets, isComplete) = await ChatsAPI.storedSecrets(agentId: stored.agentId ?? Agent.defaultId)
-        guard isComplete else { return ChatMessagesAPI.Refusal.secretsUnreadable.reply }
-        let mask = ToolDetailMask(secrets: secrets)
-        let chat = shown(stored, mask: mask)
+        guard let mask = await ToolDetailMask.load(agentId: stored.agentId ?? Agent.defaultId) else {
+            return ChatMessagesAPI.Refusal.secretsUnreadable.reply
+        }
+        // Off the main thread, whoever asks.
+        let chat = await Task.detached(priority: .userInitiated) { shown(stored, mask: mask) }.value
         // Before it is put together, which keeps the main thread busy.
         guard size(of: chat) <= maxBytes else { return tooLarge }
         // Once more, for what only the Markdown has: the agent's name.
         let markdown = await ChatSessionExporter.markdown(for: chat)
-        let body = Data(mask.mask(markdown).utf8)
+        let body = await Task.detached(priority: .userInitiated) { Data(mask.mask(markdown).utf8) }.value
         guard body.count <= maxBytes else { return tooLarge }
         return ChatsAPI.Reply(
             status: .ok,

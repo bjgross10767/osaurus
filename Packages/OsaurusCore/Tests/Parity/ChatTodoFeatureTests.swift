@@ -109,14 +109,56 @@ struct ChatTodoFeatureTests {
         }
     }
 
-    @Test func aMaskIsMadeOnceForTheSameSecrets() {
-        let lists = ChatTodoLists()
-        for _ in 0 ..< 3 { #expect(lists.mask(for: ["K": "secret-one"]).mask("secret-one") == "[REDACTED:K]") }
-        #expect(lists.masks.count == 1)
-        let changed = lists.mask(for: ["K": "secret-two"])
-        #expect(changed.mask("secret-one secret-two") == "secret-one [REDACTED:K]" && lists.masks.count == 2)
-        for index in 0 ..< 20 { _ = lists.mask(for: ["K": "secret-\(index)"]) }
-        #expect(lists.masks.count <= 8)
+    /// A followed list is looked at ten times a second, on the main thread.
+    @Test func isMaskedOnceAndOffTheMainThread() async throws {
+        try await ChatHistoryTestStorage.run {
+            let chat = ChatSessionData(title: "List", turns: try Self.turns("- [ ] use secret-one and secret-two"))
+            let lists = ChatTodoLists()
+            @MainActor func shown(_ secrets: ToolSecrets) -> String {
+                ChatEventHub.json(lists.fields(chat, secrets: secrets))
+            }
+            let one = ToolSecrets(values: ["K": "secret-one"])
+            let masks = await Masks.during {
+                await lists.prepare(chat, secrets: one)
+                for _ in 0 ..< 3 { #expect(shown(one).contains("use [REDACTED:K] and secret-two")) }
+                await lists.prepare(chat, secrets: one)
+            }
+            #expect(masks == [false])
+            // Other secrets: nothing until it is masked with them.
+            let two = ToolSecrets(values: ["K": "secret-two"])
+            #expect(shown(two) == "{}")
+            try await waitUntil { shown(two).contains("use secret-one and [REDACTED:K]") }
+            #expect(shown(ToolSecrets(isComplete: false)) == "{}")
+        }
+    }
+
+    /// The Mac is locked when the phone opens the stream.
+    @Test func aStreamLeavesTheListOutWhileASecretCannotBeRead() async throws {
+        try await PhoneChat.run {
+            try await CredentialStore.$taskLocalStore.withValue(CredentialStore.makeIsolated()) {
+                let store = CredentialStore.current
+                store.save("PW", scope: .global, value: "stored-password", origin: .user)
+                store.failsSecretReadsForTesting = true
+                let chat = ChatSessionData(title: "Closed", turns: try Self.turns("- [ ] log in with stored-password"))
+                ChatSessionsManager.shared.save(chat)
+                let (hub, receiver) = (ChatEventHub.shared, EventRecorder())
+                let listed = try #require(await ChatMessagesAPI.chat(chat.id))
+                let token = try #require(hub.reserve(chat.id))
+                await ChatEventWatcher.shared.follow(listed, token: token, receiver: receiver, lastEventId: nil)
+                ChatEventWatcher.shared.sample(chat.id)
+                await hub.drain()
+                let state = try #require(receiver.events.first)
+                #expect(state.name == "state" && state.data["todo"] == nil)
+                #expect(!receiver.raw.joined().contains("stored-password"))
+                // Unlocked: sent without anyone asking.
+                store.failsSecretReadsForTesting = false
+                try await waitUntil(timeout: .seconds(60)) { receiver.events.contains { $0.name == "todo" } }
+                #expect(receiver.raw.last?.contains("log in with [REDACTED:PW]") == true)
+                #expect(!receiver.raw.joined().contains("stored-password"))
+                hub.leave(chat.id, token: token)
+                ChatEventWatcher.shared.chatDeleted(chat.id)
+            }
+        }
     }
 
     @Test func aSecretStoredWhileSomeoneFollowsIsMasked() async throws {

@@ -17,6 +17,11 @@ public enum HarnessEvent: Sendable, Equatable {
     /// `message` replaces the generic failure text on the tool card. It is a
     /// fixed Osaurus string, never the tool's raw result.
     case toolFinished(callId: String?, name: String, isError: Bool, message: String? = nil)
+    /// What the call was given, as JSON, and what came of it, sent before
+    /// `toolFinished`. Unmasked, and never shown on the tool card: they are
+    /// for `ChatToolTraces`, which masks them.
+    case toolArguments(callId: String, name: String, json: Data)
+    case toolResult(HarnessToolResult)
     /// A status line worth showing inline (retry, compaction, rate limit,
     /// extension notification).
     case notice(String, isError: Bool)
@@ -37,6 +42,24 @@ public enum HarnessEvent: Sendable, Equatable {
     /// The harness has the sent message in its conversation: it said so, or,
     /// for one that never says, it answered.
     case messageTaken
+}
+
+/// What came of a tool call, as the harness reports it.
+public struct HarnessToolResult: Sendable, Equatable {
+    public struct FileChange: Sendable, Equatable {
+        public var path: String
+        public var isNew: Bool
+        /// Nil when the harness doesn't say.
+        public var added: Int?
+        public var removed: Int?
+        public var diff: String?
+    }
+
+    public var callId: String
+    public var isError: Bool
+    /// The text the model got.
+    public var output: String?
+    public var changes: [FileChange] = []
 }
 
 public struct HarnessDialogRequest: Sendable, Equatable, Identifiable {

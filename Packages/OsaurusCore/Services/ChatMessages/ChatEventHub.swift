@@ -30,6 +30,10 @@ struct ChatEventFrame: Sendable {
         var status: Status
         var arguments: String
         var output: String?
+        var durationMs: Int?
+        var changes: [ChatToolCallRecord.Change]?
+        /// Arguments or output were cut before.
+        var isCut = false
     }
 
     /// Nil when the chat isn't replying.
@@ -55,8 +59,11 @@ final class ChatEventHub: @unchecked Sendable {
     static let maxStreams = 16
     /// How long events are still collected after the last stream closed.
     static let linger: TimeInterval = 120
-    /// The most UTF-8 bytes of a tool's arguments, and of its output.
+    /// The most UTF-8 bytes of a tool's arguments, of its output and of a diff.
     static let maxToolBytes = 8 * 1024
+    /// `state` has the details of a reply's last tools only: a reply can use
+    /// thousands.
+    static let maxDetailedTools = 50
 
     enum ResyncReason: String {
         case unknownEventId = "unknown_event_id"
@@ -80,13 +87,21 @@ final class ChatEventHub: @unchecked Sendable {
         var events: [Event] = []
         var bytes = 0
         var receivers: [UUID: any ChatEventReceiver] = [:]
-        var secrets: [String: String] = [:]
+        var secrets: [String: String] = [:] {
+            didSet { if secrets != oldValue { mask = ToolDetailMask(secrets: secrets) } }
+        }
         var reply: ChatEventFrame.Reply?
         /// The reply whose `turn_finished` was sent.
         var finished: UUID?
         var textOrder: [UUID] = []
         var texts: [UUID: SentText] = [:]
-        var tools: [(raw: ChatEventFrame.Tool, data: String)] = []
+        /// What each showed last: nil when it must be sent again.
+        var tools: [(raw: ChatEventFrame.Tool?, data: String)] = []
+        /// A secret can't be read: tools go out without their texts.
+        var hidesDetails = false
+        /// Where in `tools` a turn's call is.
+        var toolIndexes: [UUID: [String: Int]] = [:]
+        var mask = ToolDetailMask.none
         /// The `messages` array, as JSON.
         var messages = "[]"
         /// The features' fields of `state` (`members`), or empty.
@@ -156,13 +171,14 @@ final class ChatEventHub: @unchecked Sendable {
         messages: String,
         fields: String = "",
         setAsideAt: String? = nil,
-        secrets: [String: String]
+        secrets: [String: String],
+        hidesDetails: Bool = false
     ) {
         queue.async { [self] in
             guard streams.withLock({ $0[chat]?.open.contains(token) == true }) else { return }
             let log = logs[chat] ?? Log()
             logs[chat] = log
-            log.secrets = secrets
+            setSecrets(secrets, hidesDetails: hidesDetails, log: log)
             log.messages = messages
             log.fields = fields
             log.setAsideAt = setAsideAt
@@ -204,8 +220,17 @@ final class ChatEventHub: @unchecked Sendable {
         }
     }
 
-    func setSecrets(_ secrets: [String: String], for chat: UUID) {
-        queue.async { [self] in logs[chat]?.secrets = secrets }
+    func setSecrets(_ secrets: [String: String], hidesDetails: Bool = false, for chat: UUID) {
+        queue.async { [self] in
+            if let log = logs[chat] { setSecrets(secrets, hidesDetails: hidesDetails, log: log) }
+        }
+    }
+
+    private func setSecrets(_ secrets: [String: String], hidesDetails: Bool, log: Log) {
+        log.secrets = secrets
+        guard log.hidesDetails != hidesDetails else { return }
+        log.hidesDetails = hidesDetails
+        for index in log.tools.indices { log.tools[index].raw = nil }
     }
 
     /// The reply is over and its transcript saved.
@@ -292,6 +317,7 @@ final class ChatEventHub: @unchecked Sendable {
         log.textOrder = []
         log.texts = [:]
         log.tools = []
+        log.toolIndexes = [:]
     }
 
     private func finish(_ log: Log, _ end: ChatReplyEnd) {
@@ -341,15 +367,19 @@ final class ChatEventHub: @unchecked Sendable {
     }
 
     private func show(_ tool: ChatEventFrame.Tool, log: Log) {
-        let index = log.tools.firstIndex { $0.raw.id == tool.id && $0.raw.turnId == tool.turnId }
+        let index = log.toolIndexes[tool.turnId]?[tool.id]
         if let index, log.tools[index].raw == tool { return }
         func cleaned(_ text: String, _ clean: (String) -> String) -> (text: String, truncated: Bool) {
             // Masked before it is cut, so no secret is left cut in half.
-            ChatsAPI.cappedText(clean(SecretScrubber.scrub(text, secrets: log.secrets)), to: Self.maxToolBytes)
+            let masked = log.mask.cut(text, to: Self.maxToolBytes)
+            return (clean(masked.text), masked.truncated)
         }
-        let arguments = cleaned(tool.arguments, SyncHostPaths.relativeToDataFolder)
-        let output = tool.output.map { cleaned($0, SyncHostPaths.toolResult) }
-        let data = Self.json([
+        let isHidden =
+            log.hidesDetails && !(tool.arguments.isEmpty && tool.output == nil && tool.changes == nil)
+        let arguments =
+            isHidden ? (text: "", truncated: true) : cleaned(tool.arguments, SyncHostPaths.relativeToDataFolder)
+        let output = isHidden ? nil : tool.output.map { cleaned($0, SyncHostPaths.toolResult) }
+        var object: [String: Any] = [
             "reply_id": ChatMessagesAPI.orNull(log.reply?.id?.uuidString),
             "turn_id": tool.turnId.uuidString,
             "id": tool.id,
@@ -362,10 +392,38 @@ final class ChatEventHub: @unchecked Sendable {
             "status": tool.status.rawValue,
             "arguments": arguments.text.isEmpty ? NSNull() as Any : arguments.text,
             "output": ChatMessagesAPI.orNull(output?.text),
-            "truncated": arguments.truncated || output?.truncated == true,
-        ])
-        if let index { log.tools[index] = (tool, data) } else { log.tools.append((tool, data)) }
+            "truncated": tool.isCut || arguments.truncated || output?.truncated == true,
+        ]
+        if ChatToolDetailsFeature.isOn { object["duration_ms"] = ChatMessagesAPI.orNull(tool.durationMs) }
+        if let changes = tool.changes, !isHidden {
+            object["changes"] = changes.map { change in
+                var change = change
+                change.path = log.mask.mask(change.path)
+                let diff = change.diff.map { log.mask.cut($0, to: Self.maxToolBytes) }
+                change.diff = diff?.text
+                change.truncated = change.truncated || diff?.truncated == true
+                return ChatToolDetailsFeature.object(change, maxDiffBytes: Self.maxToolBytes)
+            }
+        }
+        let data = Self.json(object)
+        if let index {
+            log.tools[index] = (tool, data)
+        } else {
+            log.toolIndexes[tool.turnId, default: [:]][tool.id] = log.tools.count
+            log.tools.append((tool, data))
+        }
         send("tool", json: data, log: log)
+    }
+
+    /// The tool's data in `state` when newer ones have the details.
+    private static func brief(_ tool: ChatEventFrame.Tool?, data: String) -> String {
+        guard var object = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any] else {
+            return data
+        }
+        if let tool, tool.arguments.isEmpty, tool.output == nil, tool.changes == nil { return data }
+        (object["arguments"], object["output"], object["truncated"]) = (NSNull(), NSNull(), true)
+        object["changes"] = nil
+        return json(object)
     }
 
     // MARK: - Events
@@ -398,7 +456,9 @@ final class ChatEventHub: @unchecked Sendable {
             live
             ? log.textOrder.map { ["turn_id": $0.uuidString, "text": log.texts[$0]?.text ?? ""] }
             : [[String: String]]()
-        let tools = live ? log.tools.map(\.data).joined(separator: ",") : ""
+        let detailed = ChatToolDetailsFeature.isOn ? Self.maxDetailedTools : log.tools.count
+        let older = log.tools.dropLast(detailed).map { Self.brief($0.raw, data: $0.data) }
+        let tools = live ? (older + log.tools.suffix(detailed).map(\.data)).joined(separator: ",") : ""
         let fields = log.fields.isEmpty ? "" : "," + log.fields
         let json = "\(Self.json(data).dropLast()),\"tools\":[\(tools)],\"messages\":\(log.messages)\(fields)}"
         return own("state", json: json, log: log)

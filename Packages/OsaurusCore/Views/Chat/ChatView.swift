@@ -5693,6 +5693,8 @@ final class ChatSession: ObservableObject {
             speculativeDecoding: settledInference?.speculativeDecoding)
         rebuildVisibleBlocks()
         save()
+        // The messages first.
+        if hadLiveRun, let sessionId { ChatToolTraces.shared.end(sessionId) }
         if hadLiveRun || (stopRequested && currentReplyId != nil) { reportReplyEnd() }
         // Chat messages this turn received and left unanswered are
         // acknowledged to their senders; notes waiting for it are written.
@@ -6814,6 +6816,9 @@ final class ChatSession: ObservableObject {
                 if case .agentTool(let trace) = event {
                     let callKey =
                         (trace.callId?.isEmpty == false) ? trace.callId! : trace.name
+                    if let sessionId {
+                        ChatToolTraces.shared.note(trace, as: callKey, in: .init(chat: sessionId, turn: currentTurn.id))
+                    }
                     switch trace.phase {
                     case "started":
                         currentTurn.noteRemoteToolStarted(callId: callKey, name: trace.name)

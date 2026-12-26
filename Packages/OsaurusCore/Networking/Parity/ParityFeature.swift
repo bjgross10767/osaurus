@@ -41,6 +41,7 @@ enum ParityFeatures {
         ChatProjectsFeature.feature,
         ChatTodoFeature.feature,
         ChatExportFeature.feature,
+        ChatToolDetailsFeature.feature,
     ]
 
     /// Every feature there is, available or not.
@@ -236,11 +237,12 @@ struct ChatEventSource: Sendable {
         var data: [String: Any]
     }
 
-    /// Reads what `state` can't: awaited before a chat is first shown.
-    var prepare: (@MainActor @Sendable (_ chat: ChatSessionData) async -> Void)?
-    /// Text that can hold a secret is masked with `secrets` here
-    /// (`SecretScrubber`): it goes out as returned.
-    var state: @MainActor @Sendable (_ chat: ChatSessionData, _ secrets: [String: String]) -> Fields
+    /// Reads and masks what `state` can't: awaited before a chat is first
+    /// shown, and when its secrets were read again.
+    var prepare: (@MainActor @Sendable (_ chat: ChatSessionData, _ secrets: ToolSecrets) async -> Void)?
+    /// Text that can hold a secret is masked here (`ToolDetailMask`), or left
+    /// out while a secret can't be read: it goes out as returned.
+    var state: @MainActor @Sendable (_ chat: ChatSessionData, _ secrets: ToolSecrets) -> Fields
     /// The events to send when `state` changed.
     var events: @MainActor @Sendable (_ chat: UUID, _ old: Fields, _ new: Fields) -> [Event]
 }

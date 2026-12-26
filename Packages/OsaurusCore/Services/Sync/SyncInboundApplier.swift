@@ -387,6 +387,11 @@ final class SyncInboundApplier {
         }.value
 
         for id in found.changedIds where watchers[id] != nil { staleSessions.insert(id) }
+        // Another device may have removed turns with tool calls made here.
+        for id in found.changedIds where await ChatToolTraces.shared.hasAny(in: id) {
+            guard let chat = await ChatSessionStore.loadAsync(id: id) else { continue }
+            ChatToolTraces.shared.transcriptChanged(id, turns: chat.turns)
+        }
         if !found.metadata.isEmpty {
             for session in found.metadata {
                 for live in Self.liveSessions(for: session.id) { live.applyRemoteMetadata(from: session) }

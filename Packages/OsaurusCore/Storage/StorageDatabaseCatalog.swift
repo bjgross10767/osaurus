@@ -140,6 +140,7 @@ public enum StorageDatabaseCatalog {
                 rawFileNames: ["legacy-import.json"]
             ),
             PolicyAwareDirectory(label: "phone messages", url: ChatMessageStore.folder, rawFileNames: []),
+            PolicyAwareDirectory(label: "tool details", url: ChatToolTraces.folder, rawFileNames: []),
         ]
     }
 

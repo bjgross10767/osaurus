@@ -168,6 +168,7 @@ enum ChatSessionStore {
             pendingSaves[session.id] = session
             return
         }
+        ChatToolTraces.shared.transcriptChanged(session.id, turns: session.turns)
         do {
             try store.saveSession(session)
         } catch {
@@ -194,6 +195,7 @@ enum ChatSessionStore {
             scheduleSaveRetry()
             return
         }
+        ChatToolTraces.shared.transcriptChanged(session.id, turns: session.turns)
         let onSaved: @Sendable () -> Void = {
             Task { @MainActor in
                 guard saveVersions[session.id] == version else { return }

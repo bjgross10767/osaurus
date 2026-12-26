@@ -88,9 +88,10 @@ struct ClaudeCodeStreamDecoderTests {
             #"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_01","name":"Bash","input":{}}}}"#,
             #"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","is_error":true,"tool_use_id":"toolu_01","content":"denied"}]}}"#,
         ])
-        #expect(events.count == 2)
-        guard case .toolTrace(let trace) = events[1] else {
-            Issue.record("expected a tool trace, got \(events[1])")
+        #expect(events.count == 3)
+        #expect(events[1] == .toolResult(.init(callId: "toolu_01", isError: true, output: "denied")))
+        guard case .toolTrace(let trace)? = events.last else {
+            Issue.record("expected a tool trace, got \(events)")
             return
         }
         #expect(trace.phase == "completed")
@@ -107,7 +108,7 @@ struct ClaudeCodeStreamDecoderTests {
             #"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_02","name":"Write","input":{}}}}"#,
             #"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","is_error":true,"tool_use_id":"toolu_02","content":"\#(denial)"}]}}"#,
         ])
-        #expect(events.count == 2)
+        #expect(events.count == 3)
         #expect(events.last == .toolDenied(callId: "toolu_02", name: "Write"))
     }
 
@@ -115,7 +116,7 @@ struct ClaudeCodeStreamDecoderTests {
         let events = decode([
             #"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","is_error":true,"tool_use_id":"toolu_03","content":[{"type":"text","text":"Claude requested permissions to use Bash, but you haven't granted it yet."}]}]}}"#
         ])
-        #expect(events == [.toolDenied(callId: "toolu_03", name: "")])
+        #expect(events.count == 2 && events.last == .toolDenied(callId: "toolu_03", name: ""))
     }
 
     /// Only a failed result is a denial; a successful one quoting the same
@@ -124,7 +125,7 @@ struct ClaudeCodeStreamDecoderTests {
         let events = decode([
             #"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","is_error":false,"tool_use_id":"toolu_04","content":"Permission to use Write has been denied"}]}}"#
         ])
-        guard case .toolTrace(let trace)? = events.first else {
+        guard case .toolTrace(let trace)? = events.last else {
             Issue.record("expected a tool trace, got \(events)")
             return
         }

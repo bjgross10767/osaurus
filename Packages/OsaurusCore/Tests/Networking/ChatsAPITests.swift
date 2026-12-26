@@ -161,7 +161,8 @@ struct ChatsAPIParsingTests {
         #expect(chat["id"] as? String == session.id.uuidString)
 
         let assistant = turns[1]
-        #expect(Set(assistant.keys) == ["id", "role", "created_at", "text", "tool_calls", "images"])
+        let keys: Set = ["id", "role", "created_at", "text", "tool_calls", "tool_calls_total", "images"]
+        #expect(Set(assistant.keys) == keys)
         #expect(turns.allSatisfy { $0["thinking"] == nil && $0["documents"] == nil })
         let calls = try #require(assistant["tool_calls"] as? [[String: Any]])
         #expect(calls.compactMap { $0["name"] as? String } == ["web_search", "read_file", "shell"])
@@ -441,7 +442,7 @@ struct ChatsAPIParsingTests {
             session: session,
             page: ChatsAPI.Page(full: true),
             agents: .init(),
-            secrets: ["API_KEY": secret]
+            mask: ToolDetailMask(secrets: ["API_KEY": secret])
         ).get()
         let body = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
         #expect(!body.contains(secret), "\(body)")
