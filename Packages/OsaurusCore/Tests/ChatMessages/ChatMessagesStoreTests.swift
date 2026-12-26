@@ -144,10 +144,14 @@ struct ChatMessagesStoreTests {
                 try await chat.settled()
                 #expect(chat.sent == ["typed on the Mac", "keep me"])
 
-                // Gone for good, and set aside by the person: a new key.
+                // Gone for good, and set aside by the person: a new key. The
+                // last save first: it would go through with a new key, and
+                // leave nothing unreadable.
+                ChatMessageStore.shared.flushSync(timeout: 5)
                 backend.replaceAll([:])
                 ChatMessageSeal._forgetKeyForTesting()
                 try await relaunch(chat)
+                #expect(ChatMessageQueue.shared.unreadable(in: chat.id) == .forGood)
                 await ChatMessageQueue.shared.setUnreadableAside(in: chat.id)
                 #expect(try await chat.post(UUID(), "anew").status == 202)
                 #expect(!backend.all().isEmpty && setAside().count == 1)
