@@ -17,7 +17,7 @@ enum FakeKeys {
 
 @Suite("Parity tool mask")
 struct ParityToolMaskTests {
-    private let plain = ToolDetailMask.none
+    private let plain = ToolDetailMask.formatsOnly
     private let own = ToolDetailMask(secrets: ["DB": "correct-horse/battery\"9"])
 
     @Test func findsWhatTheAppsOwnPresetsFind() {
@@ -47,10 +47,22 @@ struct ParityToolMaskTests {
         "DB_PASSWORD=hunter2hunter", "export API_TOKEN='two words here'", #"{"password":"hunter2hunter"}"#,
         #"\"client_secret\": \"hunter2hunter\""#, "password: hunter2hunter", "tool --password hunter2hunter",
         "postgres://me:hunter2hunter@db/x", "aws_secret_access_key = hunter2hunter/hunter2hunter",
+        // Up to the real end of the value.
+        #"PASSWORD="abcd\"hunter2-rest-of-secret""#, "PASSWORD=p@ss,hunter2-longtail", "DB_PASSWORD=abcd&hunter2-rest",
+        "DB_PASSWORD=abcd&amp;hunter2-rest;hunter2", #"{"password":"abc\"def-hunter2"}"#,
+        #"{\"password\":\"abc\\\"def-hunter2\",\"user\":\"bob\"}"#, "password: 'it''s hunter2'",
+        "password: \"abcd\nhunter2\"\nnext", #"PASSWORD=ab\"cd-hunter2"#, "PASSWORD=[REDACTED:DB]hunter2",
+        "Server=db;Password=ab,hunter2;Uid=bob", "postgres://me:hunter2",
+        // Small letters, dots, YAML and `.properties`.
+        "password=hunter2hunter", "db_password=hunter2hunter", "db_password: hunter2hunter",
+        "spring.datasource.password=hunter2;hunter2", "token: hunter2hunter1234", "secret_key_base: some hunter2",
+        "+  password: some hunter2", "12:db_password = some hunter2", #"{"password":12345678,"a":"b"}"#,
+        "ACCESS_TOKEN: hunter2", #"password: str = "hunter2hunter""#, #"os.environ["TOKEN"] = "hunter2""#,
     ])
     func findsWhatANameGivesAway(_ text: String) {
         let masked = plain.mask(text)
-        #expect(!masked.contains("hunter2") && !masked.contains("words"), "\(masked)")
+        #expect(!masked.contains("hunter2") && !masked.contains("words") && !masked.contains("1234"), "\(masked)")
+        #expect(masked.contains("[REDACTED:"))
         #expect(plain.mask(masked) == masked)
     }
 
@@ -59,6 +71,10 @@ struct ParityToolMaskTests {
             "let token = makeToken()", "API_KEY=$(cat key)", "TOKEN=$OTHER_TOKEN",
             "task-list-with-a-very-long-kebab-name",
             "http://127.0.0.1:1337/chats/a@b", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            #""max_tokens": "4096""#, #"let tokenizer = "cl100k_base""#, "const TOKEN_LIMIT = 100000", "tokens: 4096",
+            "PRIMARY KEY = users_pk", "sk-learn-is-a-long-package-name", "pip install sk-learn", "monkey: banana",
+            "func login(password: String, user: User)", "password: str = None", "password = self.password",
+            "KEYBOARD=qwerty", "PWD=/Users/bob/dev", "secretary: bob smith", "http://localhost:8080",
             "commit 2f21663bdeadbeef2f21663bdeadbeef2f21663b", "the bearer of good news", "\u{1F9A5} text\r\n\ttabs",
         ] {
             #expect(plain.mask(text) == text)
@@ -119,13 +135,69 @@ struct ParityToolMaskTests {
         #expect(two.contains("between!") && !two.contains("MIIEvQ"))
     }
 
-    /// Long runs without a break are where patterns get slow.
-    @Test func isQuickOnLongText() {
-        let clock = ContinuousClock()
-        for unit in ["a", "a-", "eyJ", "://", "KEY_", "password", "sk-", "0", "=", "\\n", "M9"] {
-            let text = String(repeating: unit, count: 256 * 1024 / unit.count)
-            let time = clock.measure { _ = own.mask(text) }
-            #expect(time < .seconds(5), "\(unit): \(time)")
+    /// What follows a value stays readable.
+    @Test func aMaskedValueEndsWhereTheNextThingBegins() {
+        for (text, expected) in [
+            ("https://x/?token=abcdef123456&user=bob", "https://x/?token=$&user=bob"),
+            ("Server=db;Password=abcdef;Uid=bob", "Server=db;Password=$;Uid=bob"),
+            ("f(password=abcdefgh, user=bob)", "f(password=$, user=bob)"),
+            ("export API_TOKEN=abc123 && ./run --fast", "export API_TOKEN=$ && ./run --fast"),
+            (#"{"a":"DB_PASSWORD=hunt\nUSER=bob"}"#, #"{"a":"DB_PASSWORD=$\nUSER=bob"}"#),
+            (#"{"password":12345678,"user":"bob"}"#, #"{"password":$,"user":"bob"}"#),
+        ] {
+            #expect(plain.mask(text) == expected.replacingOccurrences(of: "$", with: "[REDACTED:secret]"))
         }
     }
+
+    /// A pattern that gave up on a run would miss what follows.
+    @Test func aLongRunHidesNothingBehindIt() {
+        for unit in ["sk-", "-eyJ", "password=\"\\\"", "KEY_", "osk-a", "a"] {
+            let run = String(repeating: unit, count: 512 * 1024 / unit.utf8.count)
+            #expect(
+                plain.mask("\(run)\n\(FakeKeys.github) DB_PASSWORD=hunter2").contains("hunter2") == false,
+                "\(unit)"
+            )
+            #expect(!plain.mask("\(run)\n\(FakeKeys.github)").contains(FakeKeys.github.suffix(9)), "\(unit)")
+        }
+    }
+
+    /// Masking shortens a text: what was cut behind the cap can then be seen.
+    @Test func aSecretCutBehindTheCapStaysOut() {
+        let long = Array(repeating: FakeKeys.pem, count: 200).joined(separator: "\n")
+        for before in [0, 1, 7, 19, 40] {
+            let end = 1024 + ToolDetailMask.margin
+            var text = long.prefix(end - 60 - before) + "\n-----END " + "PRIVATE KEY-----\n"
+            text += String(repeating: "x", count: max(0, end - text.utf8.count - 14)) + " postgres://me:hunter2@db"
+            #expect(!own.cut(String(text), to: 1024).text.contains("hunt"), "\(before)")
+        }
+    }
+
+    /// Text from anywhere must not hold up a reply: each pattern gets long
+    /// runs of its own beginning, with and without an end that fits nothing.
+    @Test func isQuickOnHostileText() {
+        let clock = ContinuousClock()
+        for unit in Self.hostile {
+            for end in [" !", ""] {
+                let text = String(repeating: unit, count: 256 * 1024 / unit.utf8.count) + end
+                var time = clock.measure { _ = own.mask(text) }
+                // Another process had the Mac: once more.
+                if time > Self.quick { time = min(time, clock.measure { _ = own.mask(text) }) }
+                #expect(time < Self.quick, "\(unit)\(end): \(time)")
+            }
+        }
+    }
+
+    /// Unoptimized and on a busy Mac; the JWT pattern took minutes.
+    private static let quick = Duration.seconds(10)
+    private static let hostile = [
+        "a", "a-", "A", "0", "=", "+", " ", "\\", "\\n", "\\\"", "\"", "'", "x\n", "%41", "[0;1m", "eyJ", "-eyJ",
+        "_eyJ",
+        "-eyJaaaa.", "://", "://a:", "://a:b", "KEY_", "TOKEN=\\\"", "token.", "token=a,", "token: ", "secret-secret_",
+        "password", "password=", "password='x\n", "password=\"a\\\"", "password=a;b ", "password: string = ", "api_key",
+        "--password ", "--token", "sk-", "-sk-", "sk-proj-", "-osk-", "-osh_", "-sk-ant-", "-ghp_", "github_pat_",
+        "-glpat-", "-xoxb-", "xapp-", "hooks.slack.com/services/", "-AKIA", "-AIza", "ya29.", "-GOCSPX-",
+        "private_key_id\"   ", "sk_live_", "whsec_", "AccountKey=", "-AC0", "SG.", "npm_", "-hf_", "\\nM9",
+        "12345678:AA", "Bearer ", "bearer", "authorization: ", "api-key:", "-----BEGIN ",
+        "-----BEGIN PRIVATE KEY-----!", "-----END PRIVATE KEY-----!", "correct-horse/battery",
+    ]
 }

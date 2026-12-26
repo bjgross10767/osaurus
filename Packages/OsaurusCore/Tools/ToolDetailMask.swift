@@ -9,6 +9,14 @@
 //  only whole keys; here one that was cut, or stands in escaped JSON, counts
 //  as well.
 //
+//  `ToolDetailMask.load(agentId:)` gives the mask for an agent's texts, or nil
+//  while one of its secrets can't be read: then show no text at all. `cut`
+//  masks and shortens, `mask` only masks. Neither belongs on the main thread.
+//
+//  Texts come from anywhere, so the time grows with their length only: the
+//  regular expressions find where a secret begins and match a bounded number
+//  of characters; how far a secret goes is read by hand, once.
+//
 //  A net with holes: a secret with no known format, name or value goes
 //  through, and so does one that was encoded, split up or colored.
 //
@@ -22,7 +30,8 @@ struct ToolDetailMask: Sendable {
     /// Values worth looking for when only their beginning or end is there.
     private let cuttable: [(key: String, value: [UInt8])]
 
-    static let none = ToolDetailMask(secrets: [:])
+    /// Knows no secret by its value.
+    static let formatsOnly = ToolDetailMask(secrets: [:])
 
     /// The shortest piece of a value that is recognized.
     static let minimumPiece = SecretScrubber.minimumValueLength
@@ -47,22 +56,40 @@ struct ToolDetailMask: Sendable {
             .sorted { $0.1.count > $1.1.count }
     }
 
+    /// How far behind a cut the text is still masked.
+    static let margin = 16 * 1024
+
     /// `text` masked, then cut to `limit` UTF-8 bytes; never the other way
     /// round, which could leave part of a secret that nothing recognizes.
     func cut(_ text: String, to limit: Int) -> (text: String, truncated: Bool) {
-        // What is far behind the cut needs no masking.
-        let head = ChatsAPI.cappedText(text, to: limit * 4)
-        let cut = ChatsAPI.cappedText(mask(head.text), to: limit)
-        return (cut.text, cut.truncated || head.truncated)
+        let head = ChatsAPI.cappedText(text, to: limit + Self.margin)
+        guard head.truncated else {
+            let cut = ChatsAPI.cappedText(mask(text), to: limit)
+            return (cut.text, cut.truncated)
+        }
+        // Masking can shorten the text so much that its end stays: without
+        // the word that was cut there.
+        var end = head.text.utf8.endIndex
+        let earliest = head.text.utf8.index(end, offsetBy: -Self.margin / 2)
+        var index = end
+        while index > earliest {
+            index = head.text.utf8.index(before: index)
+            if [0x20, 0x09, 0x0A, 0x0D].contains(head.text.utf8[index]) {
+                end = index
+                break
+            }
+        }
+        return (ChatsAPI.cappedText(mask(String(head.text[..<end])), to: limit).text, true)
     }
 
     func mask(_ text: String) -> String {
         guard !text.isEmpty else { return text }
-        var result = Self.maskPrivateKeys(maskValues(text))
+        let known = maskValues(text)
         // Masking adds none of the hints.
-        let bytes = Array(result.utf8)
-        for rule in Self.rules where rule.isPossible(in: bytes) { result = rule.apply(to: result) }
-        return result
+        let bytes = Array(known.utf8)
+        var units = Array(known.utf16)
+        for rule in Self.rules where rule.isPossible(in: bytes) { rule.apply(to: &units) }
+        return String(decoding: units, as: UTF16.self)
     }
 
     /// Only the secrets, for a text whose formats were masked before.
@@ -101,65 +128,36 @@ struct ToolDetailMask: Sendable {
         return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
     }
 
-    // MARK: - Private keys
+    // MARK: - Rules
 
-    private static let keyBegin = regex(#"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"#)
-    private static let keyEnd = regex(#"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"#)
-    /// A line that is nothing but Base64, as long as in a key file: what an
-    /// edit shows of the middle of a key.
-    private static let keyLine = regex(#"(?m)^[+\-]? {0,6}(?:\d{1,6}\t)?([A-Za-z0-9+/]{60,76}={0,2})$"#)
-    /// Without one of its two ends, a key is what looks like its body.
-    private static let keyBody = Set(
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-:,. \t\r\n\\".utf16
-    )
+    private typealias Units = [UInt16]
 
-    private static func maskPrivateKeys(_ text: String) -> String {
-        var result = text
-        if text.contains("PRIVATE KEY") {
-            let source = text as NSString
-            let ends = keyEnd.matches(in: text, range: NSRange(location: 0, length: source.length)).map(\.range)
-            var ranges: [NSRange] = []
-            var covered = 0
-            for begin in keyBegin.matches(in: text, range: NSRange(location: 0, length: source.length)).map(\.range)
-            where begin.location >= covered {
-                var stop: Int
-                if let end = ends.first(where: { $0.location >= begin.upperBound }) {
-                    stop = end.upperBound
-                } else {
-                    stop = begin.upperBound
-                    while stop < source.length, keyBody.contains(source.character(at: stop)) { stop += 1 }
-                }
-                ranges.append(NSRange(location: begin.location, length: stop - begin.location))
-                covered = stop
-            }
-            for end in ends where !ranges.contains(where: { $0.contains(end.location) }) {
-                var start = end.location
-                // Not into what is masked already.
-                let before = ranges.map(\.upperBound).filter { $0 <= start }.max() ?? 0
-                while start > before, keyBody.contains(source.character(at: start - 1)) { start -= 1 }
-                ranges.append(NSRange(location: start, length: end.upperBound - start))
-            }
-            let masked = NSMutableString(string: text)
-            for range in ranges.sorted(by: { $0.location > $1.location }) {
-                masked.replaceCharacters(in: range, with: "[REDACTED:private_key]")
-            }
-            result = masked as String
+    /// Some ASCII characters.
+    private struct Characters: Sendable {
+        private var has = [Bool](repeating: false, count: 128)
+
+        init(_ text: String) { for unit in text.utf16 { has[Int(unit)] = true } }
+
+        static let digits = "0123456789"
+        static let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        static let word = Characters(letters + digits + "_-")
+
+        func contains(_ unit: UInt16) -> Bool { unit < 128 && has[Int(unit)] }
+
+        /// The first index from `index` on that has another character.
+        func end(in text: Units, from index: Int) -> Int {
+            var index = index
+            while index < text.count, contains(text[index]) { index += 1 }
+            return index
         }
-        return Rule(kind: "private_key", regex: keyLine, hints: []) { line in
-            // Checksums are hex: one case only.
-            line.contains(where: \.isUppercase) && line.contains(where: \.isLowercase)
-        }.apply(to: result)
     }
 
-    // MARK: - Formats
-
-    private struct Rule: @unchecked Sendable {
+    private struct Rule: Sendable {
         let kind: String
-        /// Its groups are the secret, or all of it when it has none.
-        let regex: NSRegularExpression
         /// One of these is in every text it matches. Empty: always tried.
-        let hints: [String]
-        var accepts: (@Sendable (String) -> Bool)?
+        var hints: [String] = []
+        /// The secrets in a text, in order and apart.
+        let find: @Sendable (Units) -> [Range<Int>]
 
         func isPossible(in bytes: [UInt8]) -> Bool {
             hints.isEmpty
@@ -169,24 +167,39 @@ struct ToolDetailMask: Sendable {
                 }
         }
 
-        func apply(to text: String) -> String {
-            let source = text as NSString
-            let matches = regex.matches(in: text, range: NSRange(location: 0, length: source.length))
-            guard !matches.isEmpty else { return text }
-            let result = NSMutableString(string: text)
-            for match in matches.reversed() {
-                let groups = (1 ..< max(match.numberOfRanges, 1)).map(match.range(at:))
-                let range = groups.first { $0.location != NSNotFound } ?? match.range
-                if let accepts, !accepts(source.substring(with: range)) { continue }
-                result.replaceCharacters(in: range, with: "[REDACTED:\(kind)]")
+        func apply(to text: inout Units) {
+            let found = find(text)
+            guard !found.isEmpty else { return }
+            let marker = Array("[REDACTED:\(kind)]".utf16)
+            var (result, done) = (Units(), 0)
+            result.reserveCapacity(text.count)
+            for range in found {
+                result += text[done ..< range.lowerBound]
+                result += marker
+                done = range.upperBound
             }
-            return result as String
+            text = result + text[done...]
         }
     }
 
-    private static func regex(_ pattern: String) -> NSRegularExpression {
-        // swift-format-ignore: NeverUseForceTry
-        try! NSRegularExpression(pattern: pattern)
+    /// A regular expression. Nothing in it repeats without a bound.
+    private struct Pattern: @unchecked Sendable {
+        private let regex: NSRegularExpression
+
+        init(_ pattern: String) {
+            // swift-format-ignore: NeverUseForceTry
+            regex = try! NSRegularExpression(pattern: pattern)
+        }
+
+        /// The ranges of each match: all of it, then its groups.
+        func matches(in text: Units) -> [[Range<Int>?]] {
+            let source = text.withUnsafeBufferPointer { all in
+                all.baseAddress.map { NSString(characters: $0, length: all.count) } ?? ""
+            }
+            return regex.matches(in: source as String, range: NSRange(location: 0, length: text.count)).map { match in
+                (0 ..< match.numberOfRanges).map { Range(match.range(at: $0)) }
+            }
+        }
     }
 
     /// A key begins a word, also right after an escaped line break, a
@@ -194,89 +207,447 @@ struct ToolDetailMask: Sendable {
     private static let start =
         #"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=%[0-9A-Fa-f]{2})|(?<=\[[0-9;]{0,8}m))"#
 
-    /// The value after `=` or `:`, in quotes (escaped ones too) or not. Not a
-    /// variable, a call or something masked already.
-    private static let quoted = #"\\?"(?!\$|\[REDACTED)([^"\\\r\n]{4,})|\\?'(?!\$|\[REDACTED)([^'\\\r\n]{4,})"#
-    private static let bare = #"([^\s"'\\$(<\[{][^\s"'\\;&|,)]{3,})"#
+    /// Every key begins with `prefix` and goes on with `body`. At the end of
+    /// the text any length counts: the rest may have been cut off.
+    private static func key(
+        _ kind: String,
+        _ hints: [String],
+        _ prefix: String,
+        _ body: String,
+        atLeast length: Int,
+        accepts: @escaping @Sendable (ArraySlice<UInt16>) -> Bool = { _ in true }
+    ) -> Rule {
+        let (pattern, body) = (Pattern(start + prefix), Characters(Characters.letters + Characters.digits + body))
+        return Rule(kind: kind, hints: hints) { text in
+            var (found, done) = ([Range<Int>](), 0)
+            for match in pattern.matches(in: text) {
+                guard let head = match[0], head.lowerBound >= done else { continue }
+                // At most `length` characters are read again.
+                let end = body.end(in: text, from: head.upperBound)
+                guard end - head.upperBound >= length || end == text.count else { continue }
+                // Also when it isn't accepted: then no later part of it is.
+                done = end
+                if accepts(text[head.upperBound ..< end]) { found.append(head.lowerBound ..< end) }
+            }
+            return found
+        }
+    }
 
-    private static let rules: [Rule] = {
-        /// Every key begins with one of `prefixes`, plain text. At the end
-        /// of the text any length counts: the rest may have been cut off.
-        func key(_ kind: String, _ prefixes: [String], _ prefix: String, _ body: String, atLeast length: Int) -> Rule {
-            let pattern = "\(start)\(prefix)(?:\(body){\(length),}|\(body)*\\z)"
-            return Rule(kind: kind, regex: regex(pattern), hints: prefixes)
+    /// The first group of `pattern`, or all it matches.
+    private static func whole(_ kind: String, _ hints: [String], _ pattern: String) -> Rule {
+        let pattern = Pattern(pattern)
+        return Rule(kind: kind, hints: hints) { text in
+            pattern.matches(in: text).compactMap { match in match.dropFirst().compactMap { $0 }.first ?? match[0] }
         }
-        func rule(_ kind: String, _ hints: [String], _ pattern: String) -> Rule {
-            Rule(kind: kind, regex: regex(pattern), hints: hints)
+    }
+
+    /// What follows `head`, as long as it is one of `body`.
+    private static func after(
+        _ kind: String,
+        _ hints: [String],
+        _ head: String,
+        _ body: Characters,
+        atLeast length: Int
+    ) -> Rule {
+        let pattern = Pattern(head)
+        return Rule(kind: kind, hints: hints) { text in
+            var done = 0
+            return pattern.matches(in: text).compactMap { match in
+                guard let start = match[0]?.upperBound, start >= done else { return nil }
+                done = body.end(in: text, from: start)
+                return done - start >= length ? start ..< done : nil
+            }
         }
-        let word = "[A-Za-z0-9_-]"
-        return [
-            key("osaurus", ["osk-"], "osk-", "[A-Za-z0-9._-]", atLeast: 8),
-            key("osaurus", ["osh_"], "osh_", "[A-Za-z0-9_=-]", atLeast: 8),
-            key("anthropic", ["sk-ant-"], "sk-ant-", word, atLeast: 8),
-            key("openai", ["sk-"], "sk-(?!ant-)(?:proj-|svcacct-|admin-|or-v1-)?", word, atLeast: 20),
-            key("github", ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], "gh[pousr]_", "[A-Za-z0-9]", atLeast: 8),
-            key("github", ["github_pat_"], "github_pat_", "[A-Za-z0-9_]", atLeast: 8),
-            key("gitlab", ["glpat-"], "glpat-", word, atLeast: 8),
-            key("slack", ["xox"], "xox[abeprs]-", "[A-Za-z0-9-]", atLeast: 8),
-            key("slack", ["xapp-"], "xapp-", "[A-Za-z0-9-]", atLeast: 8),
-            rule("slack", ["hooks.slack.com"], #"hooks\.slack\.com/services/([A-Za-z0-9/]+)"#),
-            key("aws", ["AKIA", "ASIA"], "A[KS]IA", "[0-9A-Z]", atLeast: 8),
-            key("google", ["AIza"], "AIza", word, atLeast: 20),
-            key("google", ["ya29."], #"ya29\."#, "[A-Za-z0-9._-]", atLeast: 8),
-            key("google", ["GOCSPX-"], "GOCSPX-", word, atLeast: 8),
-            rule("google", ["private_key_id"], #"private_key_id\\?"\s*:\s*\\?"([0-9a-f]{8,})"#),
-            key(
-                "stripe",
-                ["k_live_", "k_test_", "whsec_"],
-                "(?:(?:sk|rk|pk)_(?:live|test)_|whsec_)",
-                "[A-Za-z0-9]",
-                atLeast: 8
-            ),
-            rule("jwt", ["eyJ"], #"\#(start)eyJ[A-Za-z0-9_-]{4,}(?:(?:\.[A-Za-z0-9_-]+){1,4}\.?|\.?\z)"#),
-            rule("azure", ["ccount"], #"(?i)AccountKey=([A-Za-z0-9+/]{8,}={0,2})"#),
-            rule("twilio", ["AC", "SK"], #"\#(start)(?:AC|SK)[0-9a-fA-F]{32}"#),
-            key("sendgrid", ["SG."], #"SG\."#, "[A-Za-z0-9._-]", atLeast: 20),
-            key("npm", ["npm_"], "npm_", "[A-Za-z0-9]", atLeast: 20),
-            key("huggingface", ["hf_"], "hf_", "[A-Za-z0-9]", atLeast: 20),
-            rule("discord", ["."], #"\#(start)[MN][A-Za-z\d]{23,}\.[\w\-]{6}\.[\w\-]{8,}"#),
-            rule("telegram", [":AA"], #"\#(start)\d{8,10}:AA[A-Za-z0-9_\-]{8,}"#),
-            // The password in `https://name:password@host`.
-            rule("password", ["://"], #"://[^/\s:@"'\\]{0,256}:(?!\[REDACTED)([^/\s@"'\\]{1,512})@"#),
-            rule("token", ["earer"], #"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})"#),
-            rule(
-                "token",
-                [],
-                #"(?i)\b(?:x-api-key|x-goog-api-key|api-key|authorization)\\?["']?\s*[:=]\s*\\?["']?"#
-                    + #"(?:(?:bearer|basic|token)\s+)?(?!(?:bearer|basic|token)\b)([^\s"'\\,;}\[$(<{][^\s"'\\,;}]{5,})"#
-            ),
-            // `API_KEY=...`, as in an `.env` file.
-            rule(
-                "secret",
-                ["="],
-                #"(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|CREDENTIALS?|\bKEY|_KEY|APIKEY|_PASS|_PWD)"#
-                    + #"[A-Z0-9_]{0,40}\s?=\s?(?:\#(quoted)|\#(bare))"#
-            ),
-            // `"client_secret": "..."`, `password = '...'`.
-            rule(
-                "secret",
-                [],
-                #"(?i)(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|access[_-]?key)"#
-                    + #"[A-Za-z0-9_-]{0,40}\\?["']?\s{0,8}[:=]\s{0,8}(?:\#(quoted))"#
-            ),
-            rule(
-                "secret",
-                [],
-                #"(?i)(?<![A-Za-z0-9])(?:api[_\- ]?key|api[_\- ]?secret|secret[_\- ]?key|secret[_\- ]?access[_\- ]?key|"#
-                    + #"(?:access|auth|refresh|id)[_\- ]?token|client[_\- ]?secret)\s{0,8}[:=]\s{0,8}"#
-                    + #"([A-Za-z0-9_\-.+/=]{16,})"#
-            ),
-            rule(
-                "secret",
-                [],
-                #"(?i)(?:--(?:password|passwd|passphrase|token|secret|api-key)(?:=|\s{1,4})|\bpassw(?:or)?d:\s{0,4})"#
-                    + #"(?!string\b|str\b|null\b|none\b|nil\b|true\b|false\b|--)(?:\#(quoted)|\#(bare))"#
-            ),
-        ]
+    }
+
+    // MARK: - Private keys
+
+    private static let keyBegin = Pattern(#"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"#)
+    private static let keyEnd = Pattern(#"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"#)
+    /// Without one of its two ends, a key is what looks like its body.
+    private static let keyBody = Characters(Characters.letters + Characters.digits + "+/=-:,. \t\r\n\\")
+    /// A line that is nothing but Base64, as long as in a key file: what an
+    /// edit shows of the middle of a key.
+    private static let keyLine = Pattern(#"(?m)^[+\-]? {0,6}(?:\d{1,6}\t)?([A-Za-z0-9+/]{60,76}={0,2})$"#)
+
+    private static let privateKey = Rule(kind: "private_key", hints: ["PRIVATE KEY"]) { text in
+        let begins = keyBegin.matches(in: text).compactMap { $0[0] }
+        let ends = keyEnd.matches(in: text).compactMap { $0[0] }
+        var (found, done, nextBegin, nextEnd) = ([Range<Int>](), 0, 0, 0)
+        while true {
+            while nextBegin < begins.count, begins[nextBegin].lowerBound < done { nextBegin += 1 }
+            while nextEnd < ends.count, ends[nextEnd].lowerBound < done { nextEnd += 1 }
+            let end = nextEnd < ends.count ? ends[nextEnd] : nil
+            if nextBegin < begins.count, begins[nextBegin].lowerBound < end?.lowerBound ?? .max {
+                let begin = begins[nextBegin]
+                done = end?.upperBound ?? keyBody.end(in: text, from: begin.upperBound)
+                found.append(begin.lowerBound ..< done)
+            } else if let end {
+                var start = end.lowerBound
+                while start > done, keyBody.contains(text[start - 1]) { start -= 1 }
+                found.append(start ..< end.upperBound)
+                done = end.upperBound
+            } else {
+                return found
+            }
+        }
+    }
+
+    private static let privateKeyLine = Rule(kind: "private_key") { text in
+        keyLine.matches(in: text).compactMap { $0[1] }.filter { line in
+            // Checksums are hex: one case only.
+            text[line].contains { (0x41 ... 0x5A).contains($0) } && text[line].contains { (0x61 ... 0x7A).contains($0) }
+        }
+    }
+
+    // MARK: - Formats
+
+    /// `eyJ...` and one to four more parts, dots between them; the first part
+    /// alone when the text ends there.
+    private static let jwtStart = Pattern("\(start)eyJ")
+    private static let jwt = Rule(kind: "jwt", hints: ["eyJ"]) { text in
+        let dot = UInt16(ascii: ".")
+        var (found, done, partEnd) = ([Range<Int>](), 0, 0)
+        for match in jwtStart.matches(in: text) {
+            guard let head = match[0], head.lowerBound >= done else { continue }
+            // One long run can hold many beginnings, all with the same end.
+            if head.upperBound > partEnd { partEnd = Characters.word.end(in: text, from: head.upperBound) }
+            guard partEnd - head.upperBound >= 4 else { continue }
+            var (end, parts) = (partEnd, 0)
+            while parts < 4, end < text.count, text[end] == dot {
+                let next = Characters.word.end(in: text, from: end + 1)
+                guard next > end + 1 else { break }
+                (end, parts) = (next, parts + 1)
+            }
+            if end < text.count, text[end] == dot, parts > 0 || end + 1 == text.count { end += 1 }
+            guard parts > 0 || end == text.count else { continue }
+            found.append(head.lowerBound ..< end)
+            done = end
+        }
+        return found
+    }
+
+    private static let authorization: Rule = {
+        let head = Pattern(
+            #"(?i)\b(?:x-api-key|x-goog-api-key|api-key|authorization)\\{0,3}["']?\s{0,8}[:=]\s{0,8}\\{0,3}["']?"#
+                + #"(?:(?:bearer|basic|token)\s{1,8})?"#
+        )
+        return Rule(kind: "token") { text in
+            var done = 0
+            return head.matches(in: text).compactMap { match in
+                guard let start = match[0]?.upperBound, start >= done else { return nil }
+                var end = start
+                while end < text.count, !isSpace(text[end]), !#""'\,;}"#.utf16.contains(text[end]) { end += 1 }
+                done = end
+                guard end - start >= 6, !"$[(<{".utf16.contains(text[start]) else { return nil }
+                let value = String(decoding: text[start ..< end], as: UTF16.self)
+                return ["bearer", "basic"].contains(value.lowercased()) ? nil : start ..< end
+            }
+        }
     }()
+
+    private static let rules: [Rule] = [
+        privateKey, privateKeyLine,
+        key("osaurus", ["osk-"], "osk-", "._-", atLeast: 8),
+        key("osaurus", ["osh_"], "osh_", "_=-", atLeast: 8),
+        key("anthropic", ["sk-ant-"], "sk-ant-", "_-", atLeast: 8),
+        // Package names begin like this too; a key has more than small letters.
+        key("openai", ["sk-"], "sk-(?!ant-)(?:proj-|svcacct-|admin-|or-v1-)?", "_-", atLeast: 20) { body in
+            body.contains { (0x30 ... 0x39).contains($0) || (0x41 ... 0x5A).contains($0) }
+        },
+        key("github", ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], "gh[pousr]_", "", atLeast: 8),
+        key("github", ["github_pat_"], "github_pat_", "_", atLeast: 8),
+        key("gitlab", ["glpat-"], "glpat-", "_-", atLeast: 8),
+        key("slack", ["xox"], "xox[abeprs]-", "-", atLeast: 8),
+        key("slack", ["xapp-"], "xapp-", "-", atLeast: 8),
+        after(
+            "slack",
+            ["hooks.slack.com"],
+            #"hooks\.slack\.com/services/"#,
+            Characters(Characters.letters + Characters.digits + "/"),
+            atLeast: 1
+        ),
+        key("aws", ["AKIA", "ASIA"], "A[KS]IA", "", atLeast: 8),
+        key("google", ["AIza"], "AIza", "_-", atLeast: 20),
+        key("google", ["ya29."], #"ya29\."#, "._-", atLeast: 8),
+        key("google", ["GOCSPX-"], "GOCSPX-", "_-", atLeast: 8),
+        after(
+            "google",
+            ["private_key_id"],
+            #"private_key_id\\{0,3}"\s{0,8}:\s{0,8}\\{0,3}""#,
+            Characters("0123456789abcdef"),
+            atLeast: 8
+        ),
+        key(
+            "stripe",
+            ["k_live_", "k_test_", "whsec_"],
+            "(?:(?:sk|rk|pk)_(?:live|test)_|whsec_)",
+            "",
+            atLeast: 8
+        ),
+        jwt,
+        after(
+            "azure",
+            ["ccount"],
+            "(?i)AccountKey=",
+            Characters(Characters.letters + Characters.digits + "+/="),
+            atLeast: 8
+        ),
+        whole("twilio", ["AC", "SK"], "\(start)(?:AC|SK)[0-9a-fA-F]{32}"),
+        key("sendgrid", ["SG."], #"SG\."#, "._-", atLeast: 20),
+        key("npm", ["npm_"], "npm_", "", atLeast: 20),
+        key("huggingface", ["hf_"], "hf_", "", atLeast: 20),
+        whole("discord", ["."], #"\#(start)[MN][A-Za-z\d]{23,40}\.[\w\-]{6}\.[\w\-]{8,80}"#),
+        key("telegram", [":AA"], #"\d{8,10}:AA"#, "_-", atLeast: 8),
+        // The password in `https://name:password@host`, or cut before the `@`.
+        whole(
+            "password",
+            ["://"],
+            #"://[^/\s:@"'\\]{0,256}:(?!\[REDACTED)(?:([^/\s@"'\\]{1,512})@|(?!\d{1,5}\z)([^/\s@"'\\]{1,512})\z)"#
+        ),
+        after(
+            "token",
+            ["earer", "EARER"],
+            #"(?i)\bbearer\s{1,8}(?=[A-Za-z0-9._~+/=-]{16})"#,
+            Characters(Characters.letters + Characters.digits + "._~+/=-"),
+            atLeast: 16
+        ),
+        authorization,
+        assignment,
+        flag,
+    ]
+}
+
+// MARK: - Values with a name
+
+/// `API_KEY=...`, `"client_secret": "..."`, `spring.datasource.password=...`,
+/// `password: ...`, `--token ...`: a name says that its value is a secret.
+/// Where a value ends is a guess outside quotes, and rather too late than too
+/// early.
+extension ToolDetailMask {
+    /// A name with one of these always means a secret; one of `weak` only
+    /// when the value looks like one: code is full of tokens and keys.
+    private static let strong =
+        #"passw(?:or)?ds?|passphrase|secret(?!ar)|credentials?|(?<=[_.\-])pass(?![a-z])|(?:(?<![a-z])(?!(?-i:PWD))|(?<=_))pwd(?![a-z])"#
+    private static let weak =
+        #"token(?!i[sz])|(?:api|private|access|auth|signing|encryption|account|master)[_\- ]?key"#
+    /// As in an `.env` file.
+    private static let upper =
+        #"(?-i:TOKEN|APIKEY|(?<!PRIMARY)(?<!FOREIGN)(?<!UNIQUE)_KEY(?![A-Z]{2})|"#
+        + #"(?<![A-Za-z0-9_])(?<!PRIMARY )(?<!FOREIGN )(?<!UNIQUE )KEY(?![A-Z]{2})(?=[A-Z0-9_]{0,40}\s?=))"#
+    private static let types =
+        #"(?:&?(?:'static )?str|(?:ns)?string|secretstr|optional\[str\]|char ?\*|any)[?!]?"#
+
+    /// Its groups: a strong name, an upper case one, a weak one, the quote
+    /// behind the name, what stands between name and value.
+    private static let name = Pattern(
+        #"(?i)(?:(\#(strong))|(\#(upper))|(\#(weak)))[A-Za-z0-9_.\-]{0,40}(\\{0,3}["'`]\]?)?"#
+            + #"([ \t]{0,8}(?::[ \t]{0,4}\#(types)[ \t]{0,4}=|=>|:=|:(?!:)|={1,3})[ \t]{0,8})"#
+    )
+
+    private static let assignment = Rule(kind: "secret") { text in
+        var (found, done) = ([Range<Int>](), 0)
+        for match in name.matches(in: text) {
+            guard let head = match[0], head.lowerBound >= done, let separator = match[5] else { continue }
+            var begin = head.lowerBound
+            while begin > max(done, head.lowerBound - 64), isNamePart(text[begin - 1]) { begin -= 1 }
+            let name = String(decoding: text[begin ..< (match[4] ?? separator).lowerBound], as: UTF16.self)
+            let isUpper = !name.contains(where: \.isLowercase)
+            var value = Value(isStrong: match[1] != nil || (isUpper && match[2] != nil))
+            value.isQuotedName = match[4] != nil
+            value.isEnvironment = isUpper && separator.count == 1
+            value.beginsLine = !value.isQuotedName && beginsLine(begin, in: text)
+            value.isCount = isCount(name)
+            value.isKey = match[3].map { text[$0].count > 5 } ?? false
+            guard let range = value.range(in: text, from: head.upperBound) else { continue }
+            found.append(range)
+            done = range.upperBound
+        }
+        return found
+    }
+
+    private static let flagName = Pattern(
+        #"(?i)--[a-z\-]{0,20}(?:password|passwd|passphrase|token|secret|api-key)(?:=|[ \t]{1,4})(?!--)"#
+    )
+    private static let flag = Rule(kind: "secret", hints: ["--"]) { text in
+        var done = 0
+        return flagName.matches(in: text).compactMap { match in
+            guard let start = match[0]?.upperBound, start >= done else { return nil }
+            guard let range = Value(isStrong: true).range(in: text, from: start) else { return nil }
+            done = range.upperBound
+            return range
+        }
+    }
+
+    private static func isSpace(_ unit: UInt16) -> Bool { unit == 0x20 || (0x09 ... 0x0D).contains(unit) }
+    private static func isLineEnd(_ unit: UInt16) -> Bool { unit == 0x0A || unit == 0x0D }
+    private static func isQuote(_ unit: UInt16) -> Bool { unit == 0x22 || unit == 0x27 || unit == 0x60 }
+    private static func isNamePart(_ unit: UInt16) -> Bool {
+        Characters.word.contains(unit) || unit == UInt16(ascii: ".")
+    }
+
+    /// Whether the name at `index` is the first word of its line, or of a
+    /// text in quotes. A diff's sign, line numbers and `export` don't count.
+    private static func beginsLine(_ index: Int, in text: Units) -> Bool {
+        let from = max(0, index - 64)
+        var before = text[from ..< index]
+        if let line = before.lastIndex(where: { isLineEnd($0) || isQuote($0) }) {
+            before = before[(line + 1)...]
+        } else if from > 0 {
+            return false
+        }
+        return linePrefix.matches(in: Units(before)).first?[0]?.count == before.count
+    }
+    private static let linePrefix = Pattern(
+        #"\A(?:[^\n]{0,60}\\[nr])?(?:[\w./\-]{0,60}:)?(?:\d{1,6}[:\-\t])?[+\-]?\s{0,40}(?:\d{1,6}\t)?(?:- )?(?:(?:export|set|ENV|ARG|let|var|const) )?\z"#
+    )
+
+    /// `max_tokens`, `TOKEN_LIMIT`, `maxTokens`: a number behind it is just that.
+    private static func isCount(_ name: String) -> Bool { !countWord.matches(in: Units(name.utf16)).isEmpty }
+    private static let countWord = Pattern(
+        "(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?i:tokens|limit|count|max|min|size|length|len|ttl|expiry|expires|"
+            + "expiration|timeout|budget|usage|total|age|seconds|days|rounds|attempts)(?![a-z])"
+    )
+
+    /// The value behind a name.
+    private struct Value {
+        var isStrong: Bool
+        /// `"name": value`, as in JSON.
+        var isQuotedName = false
+        /// `NAME=value`.
+        var isEnvironment = false
+        var beginsLine = false
+        var isCount = false
+        /// `api_key`, not only `token`.
+        var isKey = false
+
+        func range(in text: Units, from start: Int) -> Range<Int>? {
+            guard start < text.count else { return nil }
+            var first = start
+            while first < text.count, first - start < 3, text[first] == 0x5C { first += 1 }
+            if first < text.count, isQuote(text[first]) {
+                let end = quotedEnd(in: text, from: first + 1, slashes: first - start)
+                return check(first + 1 ..< end, in: text, isQuoted: true)
+            }
+            guard !"([{<".utf16.contains(text[start]) || Self.isMarker(at: start, in: text) else { return nil }
+            var end = bareEnd(in: text, from: start)
+            while end > start, isSpace(text[end - 1]) { end -= 1 }
+            return check(start ..< end, in: text, isQuoted: false)
+        }
+
+        /// The end of a text in quotes that began with `slashes` backslashes
+        /// before its quote: with one, the text around it is itself in quotes.
+        private func quotedEnd(in text: Units, from start: Int, slashes: Int) -> Int {
+            let quote = text[start - 1]
+            var (index, run, line) = (start, 0, Int?.none)
+            while index < text.count {
+                let unit = text[index]
+                if unit == 0x5C {
+                    run += 1
+                } else {
+                    if unit == quote, run % (2 * slashes + 2) != 2 * slashes + 1 {
+                        let next = index + 1
+                        // `''` in the text is one quote in YAML and SQL.
+                        let isDoubled = slashes == 0 && index > start && next < text.count && text[next] == quote
+                        if isDoubled {
+                            index += 1
+                        } else if line == nil || next == text.count || isSpace(text[next])
+                            || ",;)}]".utf16.contains(text[next])
+                        {
+                            return index - min(run, slashes)
+                        } else {
+                            return line ?? index
+                        }
+                    } else if isLineEnd(unit) {
+                        line = line ?? index
+                    }
+                    run = 0
+                }
+                if let line, index - line > 2048 { return line }
+                index += 1
+            }
+            return line ?? text.count
+        }
+
+        /// The end of a value without quotes: a space, or the end of the line
+        /// where the line is `name: value` or `name = value`.
+        private func bareEnd(in text: Units, from start: Int) -> Int {
+            let isLine = beginsLine && isStrong && !isEnvironment
+            var (index, run) = (start, 0)
+            while index < text.count {
+                let unit = text[index]
+                let next = index + 1 < text.count ? text[index + 1] : 0x20
+                let nextIsWord = Characters.word.contains(next) || next >= 128
+                if isLineEnd(unit) || (isSpace(unit) && !isLine) { return index }
+                if isQuote(unit), !nextIsWord { return index - (run % 2) }
+                if unit == 0x5C {
+                    // An escaped line break or tab ends it as a real one does.
+                    if run % 2 == 0, "nrt".utf16.contains(next) { return index }
+                    run += 1
+                } else {
+                    run = 0
+                    if isQuotedName, ",}]".utf16.contains(unit) { return index }
+                    if !beginsLine, endsHere(unit, next: next, at: index, in: text) { return index }
+                }
+                index += 1
+            }
+            return index
+        }
+
+        /// In the middle of a line `,`, `;`, `&`, `|` and `)` belong to the
+        /// value unless what follows looks like the next thing.
+        private func endsHere(_ unit: UInt16, next: UInt16, at index: Int, in text: Units) -> Bool {
+            switch unit {
+            case UInt16(ascii: ")"): return !Characters.word.contains(next)
+            case UInt16(ascii: ","), UInt16(ascii: ";"), UInt16(ascii: "&"), UInt16(ascii: "|"):
+                if isSpace(next) || next == unit || isQuote(next) || next == 0x5C { return true }
+                // `&user=`, `;Server=`.
+                var end = index + 1
+                while end < min(text.count, index + 40), isNamePart(text[end]) || text[end] == 0x20 { end += 1 }
+                return end > index + 1 && end < text.count && text[end] == UInt16(ascii: "=")
+            default: return false
+            }
+        }
+
+        private static let marker = Array("[REDACTED:".utf16)
+
+        private static func isMarker(at index: Int, in text: Units) -> Bool {
+            text[index...].starts(with: marker)
+        }
+
+        private func check(_ range: Range<Int>, in text: Units, isQuoted: Bool) -> Range<Int>? {
+            guard range.count >= 4 else { return nil }
+            if Self.isMarker(at: range.lowerBound, in: text) {
+                // Masked already, unless more is stuck to it.
+                guard let close = text[range].firstIndex(of: UInt16(ascii: "]")) else { return nil }
+                let next = close + 1
+                return next == range.upperBound || !Characters.word.contains(text[next]) ? nil : range
+            }
+            let value = text[range]
+            if isCount, value.allSatisfy({ (0x30 ... 0x39).contains($0) || "_.,;kKmM".utf16.contains($0) }) {
+                return nil
+            }
+            // What matters is at the beginning; a value can be very long.
+            let head = Units(value.prefix(200))
+            if head[0] == UInt16(ascii: "$"), value.count <= 200, !variable.matches(in: head).isEmpty { return nil }
+            if isQuoted { return range }
+            if !isEnvironment, !code.matches(in: head).isEmpty { return nil }
+            if isStrong { return range }
+            let hasDigit = value.contains { (0x30 ... 0x39).contains($0) }
+            return value.count >= 8 && hasDigit || value.count >= 16 && isKey ? range : nil
+        }
+    }
+
+    /// A variable or a command, nothing else.
+    private static let variable = Pattern(#"\A\$(?:[A-Za-z_][A-Za-z0-9_]{0,199}|\{[^}]{0,197}\}|\(.{0,198})\z"#)
+    /// A type, nothing, a call, an index or a member.
+    private static let code = Pattern(
+        #"(?i)\A(?:(?:string|str|nsstring|secretstr|char|varchar|text|null|none|nil|undefined|true|false|bool|boolean|int|"#
+            + #"integer|number|float|any|object)[?!]?[ \t]{0,8}(?:[,;)=|}/#&\]>\[]|\z)|"#
+            + #"(?:(?:await|try|new) )?[a-z_][a-z0-9_.?!]{0,80}[(\[]|(?:self|this)\.)"#
+    )
+}
+
+extension UInt16 {
+    fileprivate init(ascii scalar: Unicode.Scalar) { self = UInt16(scalar.value) }
 }
