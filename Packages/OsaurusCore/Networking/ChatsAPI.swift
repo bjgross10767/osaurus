@@ -67,6 +67,8 @@ enum ChatsAPI {
         let status: HTTPResponseStatus
         let contentType: String
         let body: Data
+        /// What a client that saves the body calls the file.
+        var filename: String?
 
         static let jsonType = "application/json; charset=utf-8"
 
@@ -420,7 +422,13 @@ enum ChatsAPI {
 
     /// Does the work for an authenticated owner's request.
     @MainActor
-    static func respond(to route: Route, query: [String: String], body: Data, external: Bool = false) async -> Reply {
+    static func respond(
+        to route: Route,
+        query: [String: String],
+        body: Data,
+        external: Bool = false,
+        key: ChatMessageKey? = nil
+    ) async -> Reply {
         switch route {
         case .detail(let id):
             let page: Page
@@ -441,7 +449,9 @@ enum ChatsAPI {
                 secrets: secrets
             )
             {
-            case .success(let object): return .json(object)
+            case .success(let object):
+                let extras = await ParityFeatures.detailFields(for: session)
+                return .json(object.merging(extras) { own, _ in own })
             case .failure(let reply): return reply
             }
 
@@ -504,7 +514,9 @@ enum ChatsAPI {
         case .feature(let route, let ids):
             let request = ParityRequest(ids: ids, query: query, body: body, external: external)
             // Detached: what the phone asked for is done even when it hangs up.
-            return await Task.detached(priority: .userInitiated) { await route.handle(request) }.value
+            return await Task.detached(priority: .userInitiated) {
+                await ParityFeatures.answer(request, by: route, key: key)
+            }.value
         // `HTTPHandler` numbers the one and streams the other.
         case .postMessage, .events: return .notFound("Unknown chats route.")
         }

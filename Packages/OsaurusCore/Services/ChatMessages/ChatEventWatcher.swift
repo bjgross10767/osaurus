@@ -43,6 +43,7 @@ final class ChatEventWatcher {
     func follow(_ chat: ChatSessionData, token: UUID, receiver: any ChatEventReceiver, lastEventId: String?) async {
         let secrets = await ChatsAPI.secretValues(agentId: chat.agentId ?? Agent.defaultId)
         _ = await ChatMessageQueue.shared.messages(in: chat.id)
+        for source in sources { await source.prepare?(chat) }
         let frame = frame(of: chat.id)
         if watched[chat.id] == nil {
             watched[chat.id] = Watched(chat: chat, secrets: secrets)

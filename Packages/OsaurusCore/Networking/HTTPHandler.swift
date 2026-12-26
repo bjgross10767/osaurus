@@ -5361,12 +5361,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// `chat_activity_counts`: chat rows carry `waiting_messages` and `running_subagents`.
     /// `chat_messages`: `/chats/{id}/messages`, `/events` and `/stop`, and `replying` on chat rows
     /// (`ChatMessagesAPI`), once those are released.
+    /// The phone's features add their own (`ParityFeatures`).
     static var connectFeatures: [String] {
         [
             "session_create", "host_history", "conversation_events", "caller_v2", "context_usage",
             "voice_call_context", HostedWorkflowHost.feature, "dispatch_continue", "run_attachments",
             "dispatch_attachments", "chat_activity_counts",
-        ] + (ChatMessagesAPI.isAvailable ? ["chat_messages"] : [])
+        ] + (ChatMessagesAPI.isAvailable ? ["chat_messages"] : []) + ParityFeatures.available.map(\.flag)
     }
 
     /// The Action Bar a client shows for `agent`: its own, else for the
@@ -6853,13 +6854,13 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let ctx = NIOLoopBound(context, eventLoop: loop)
         let hop = Self.makeHop(channel: context.channel, loop: loop)
         let external = !isLoopbackConnection(context)
+        let key = ChatMessageKey(ofKey: Self.bearerKey(of: head))
         var posting: Task<ChatsAPI.Reply, Never>?
         if case .postMessage(let chat) = route {
             // Its place in line is taken here, in the order requests arrive.
             // Detached: once taken in, the message is kept even when the
             // phone hangs up, and its run inherits nothing of the request.
             let number = ChatMessageArrivals.shared.take(chat: chat)
-            let key = ChatMessageKey(ofKey: Self.bearerKey(of: head))
             posting = Task.detached(priority: .userInitiated) { [body] in
                 await ChatMessagesAPI.post(body, to: chat, number: number, external: external, key: key)
             }
@@ -6869,7 +6870,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             if let posting {
                 reply = await posting.value
             } else {
-                reply = await ChatsAPI.respond(to: route, query: query, body: body, external: external)
+                reply = await ChatsAPI.respond(to: route, query: query, body: body, external: external, key: key)
             }
             hop {
                 self.sendChatsReply(
@@ -6987,6 +6988,15 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         }
     }
 
+    /// RFC 6266. Only ASCII letters, digits and `-._` go out unescaped, so a
+    /// chat's title can't add to the header.
+    static func attachmentDisposition(_ filename: String) -> String {
+        let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._")
+        let ascii = filename.unicodeScalars.map { plain.contains($0) ? String($0) : "_" }.joined()
+        let encoded = filename.addingPercentEncoding(withAllowedCharacters: plain) ?? ascii
+        return "attachment; filename=\"\(ascii)\"; filename*=UTF-8''\(encoded)"
+    }
+
     private func sendChatsReply(
         _ reply: ChatsAPI.Reply,
         head: HTTPRequestHead,
@@ -7003,6 +7013,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         }
         responseHead.headers.add(name: "Cache-Control", value: "no-store")
         responseHead.headers.add(name: "X-Content-Type-Options", value: "nosniff")
+        if let filename = reply.filename {
+            responseHead.headers.add(name: "Content-Disposition", value: Self.attachmentDisposition(filename))
+        }
         for (name, value) in cors { responseHead.headers.add(name: name, value: value) }
         var buffer = context.channel.allocator.buffer(capacity: reply.body.count)
         buffer.writeBytes(reply.body)
@@ -7620,11 +7633,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// stay plaintext for third-party SDKs, and so does `/mcp/*`: MCP hosts
     /// (Claude Desktop and the like) can't speak the Secure Channel, and their
     /// tools are confined by the external deny list and key scope instead.
-    static let ownerChannelRoutes =
-        [
-            "/agents", "/approvals", "/runs", "/tasks", "/memory/ingest", "/memory/context", "/credits/balance",
-            "/chats",
-        ] + ParityFeatures.roots.map { "/" + $0 }
+    static let ownerChannelRoutes = [
+        "/agents", "/approvals", "/runs", "/tasks", "/memory/ingest", "/memory/context", "/credits/balance",
+        "/chats",
+    ]
 
     static func isSecureChannelPath(_ path: String) -> Bool {
         path == "/secure" || path.hasPrefix("/secure/")
@@ -7641,7 +7653,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     }
 
     static func isOwnerChannelRoute(_ path: String) -> Bool {
-        ownerChannelRoutes.contains { path == $0 || path.hasPrefix($0 + "/") }
+        let routes = ownerChannelRoutes + ParityFeatures.roots.map { "/" + $0 }
+        return routes.contains { path == $0 || path.hasPrefix($0 + "/") }
     }
 
     /// Hard-require gate for `/agents/{id}/run` and `/agents/{id}/dispatch`:

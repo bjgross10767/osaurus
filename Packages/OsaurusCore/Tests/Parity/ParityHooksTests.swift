@@ -6,6 +6,14 @@ import Testing
 
 @testable import OsaurusCore
 
+/// The features there are while `body` runs.
+@MainActor
+func withParityTable(_ features: [ParityFeature], _ body: @MainActor () async throws -> Void) async rethrows {
+    ParityFeatures.tableForTesting.withLock { $0 = features }
+    defer { ParityFeatures.tableForTesting.withLock { $0 = nil } }
+    try await body()
+}
+
 /// What one event stream got.
 final class EventRecorder: ChatEventReceiver, @unchecked Sendable {
     private let lock = NSLock()
@@ -20,25 +28,93 @@ final class EventRecorder: ChatEventReceiver, @unchecked Sendable {
 struct ParityHooksTests {
     // MARK: - Routes
 
-    @Test func findsAFeaturesRoutesAndLeavesOtherPathsAlone() throws {
+    @MainActor
+    @Test func findsAFeaturesRoutesAndLeavesOtherPathsAlone() async throws {
         let answer: ParityRoute.Handler = { .json(["ids": $0.ids]) }
         let one = ParityRoute(.GET, "/chats/{chat}/things/{thing}", handle: answer)
         let start = ParityRoute(.POST, "/chats", handle: answer)
-        let features = [ParityFeature(routes: [one]), ParityFeature(routes: [start])]
-        func route(_ method: HTTPMethod, _ path: String) -> Result<ChatsAPI.Route, ChatsAPI.Reply>? {
-            ParityFeatures.route(method: method, path: path, in: features)
+        try await withParityTable([.init(flag: "one", routes: [one]), .init(flag: "start", routes: [start])]) {
+            func route(_ method: HTTPMethod, _ path: String) -> Result<ChatsAPI.Route, ChatsAPI.Reply>? {
+                ParityFeatures.route(method: method, path: path)
+            }
+            #expect(try route(.GET, "/chats/a/things/b")?.get() == .feature(one, ids: ["a", "b"]))
+            #expect(try route(.POST, "/chats")?.get() == .feature(start, ids: []))
+            guard case .failure(let refusal) = route(.PUT, "/chats/a/things/b") else {
+                Issue.record("a wrong method was routed")
+                return
+            }
+            #expect(refusal.status == .methodNotAllowed && PhoneChat.Answer(refusal).code == "method_not_allowed")
+            for path in ["/chats/a", "/chats/a/things", "/chats/a/things/", "/chats/a/things/b/c", "/chats/", "/chatsx"] {
+                #expect(route(.GET, path) == nil, "\(path)")
+            }
         }
-        #expect(try route(.GET, "/chats/a/things/b")?.get() == .feature(one, ids: ["a", "b"]))
-        #expect(try route(.POST, "/chats")?.get() == .feature(start, ids: []))
-        guard case .failure(let refusal) = route(.PUT, "/chats/a/things/b") else {
-            Issue.record("a wrong method was routed")
-            return
+        await withParityTable([]) { #expect(ParityFeatures.route(method: .POST, path: "/chats") == nil) }
+    }
+
+    /// Two features alike, but for one needing the unreleased queue.
+    @MainActor
+    @Test func whatNeedsTheMessageQueueWaitsForIt() async throws {
+        #expect(!ChatMessagesAPI.phoneMessageQueueIsReleased)
+        func feature(_ name: String, needsMessageQueue: Bool) -> ParityFeature {
+            ParityFeature(
+                flag: name,
+                needsMessageQueue: needsMessageQueue,
+                routes: [.init(.GET, "/\(name)") { _ in .json([:]) }, .chat(.GET, name) { _, _ in .json([:]) }],
+                rowFields: { { _ in ["row_\(name)": 1] } },
+                detailFields: { _ in ["detail_\(name)": 1] }
+            )
         }
-        #expect(refusal.status == .methodNotAllowed && PhoneChat.Answer(refusal).code == "method_not_allowed")
-        for path in ["/chats/a", "/chats/a/things", "/chats/a/things/", "/chats/a/things/b/c", "/chats/", "/chatsx"] {
-            #expect(route(.GET, path) == nil, "\(path)")
+        try await ChatHistoryTestStorage.run {
+            try ConversationStores.current.open()
+            let chat = ChatSessionData(title: "Trip", turns: [ChatTurnData(role: .user, content: "hi")])
+            try ConversationStores.current.saveSession(chat)
+            let owner = try ChatsAPIRouteTests.ownerKey()
+            let store = makeChatsRouteCLIAccessStore()
+            let cli = [CLIAccessStore.headerName: store.mint(label: "parity")]
+            let server = try await startChatsRouteTestServer(
+                validator: .forAlice(),
+                trustLoopback: true,
+                cliAccessStore: store
+            )
+            func get(_ path: String, _ headers: [String: String]? = nil) async throws -> ChatsAPIRouteTests.Response {
+                try await ChatsAPIRouteTests.send(server, "GET", path, headers: headers ?? owner)
+            }
+            let result: Result<Void, any Error>
+            do {
+                let base = "/chats/\(chat.id.uuidString)"
+                try await withParityTable([
+                    feature("free", needsMessageQueue: false), feature("bound", needsMessageQueue: true),
+                ]) {
+                    for released in [false, true] {
+                        try await ChatMessagesAPI.withAvailability(released) {
+                            let flags = HTTPHandler.connectFeatures
+                            #expect(flags.contains("free") && flags.contains("bound") == released)
+                            #expect(try await get("/free").status == 200)
+                            #expect(try await get("\(base)/free").status == 200)
+                            let (top, inChat) = (try await get("/bound"), try await get("\(base)/bound"))
+                            if released {
+                                #expect(top.status == 200 && inChat.status == 200)
+                            } else {
+                                #expect(top.status == 404 && top.text == "Not Found")
+                                #expect(try await inChat.body == get("\(base)/unknown").body && inChat.status == 404)
+                            }
+                            let detail = try await get(base).text
+                            #expect(detail.contains("detail_free") && detail.contains("row_free"))
+                            #expect(detail.contains("detail_bound") == released && detail.contains("row_bound") == released)
+                            let rows = try await get("/chats").text
+                            #expect(rows.contains("row_free") && rows.contains("row_bound") == released)
+                            // Titles only for whoever may not read the chats.
+                            let titles = try await get("/chats", cli)
+                            #expect(titles.status == 200 && titles.text.contains("Trip"))
+                            #expect(!titles.text.contains("row_"))
+                        }
+                    }
+                }
+                result = .success(())
+            } catch { result = .failure(error) }
+            await server.shutdown()
+            try result.get()
         }
-        #expect(ParityFeatures.route(method: .POST, path: "/chats", in: []) == nil)
     }
 
     @MainActor
@@ -159,6 +235,11 @@ struct ParityHooksTests {
     }
 
     // MARK: - Shared answers
+
+    @Test func aTitleCannotAddToTheHeader() {
+        let value = HTTPHandler.attachmentDisposition("a\"\r\nX: 1; \u{e9}.md")
+        #expect(value == "attachment; filename=\"a___X__1____.md\"; filename*=UTF-8''a%22%0D%0AX%3A%201%3B%20%C3%A9.md")
+    }
 
     @Test func confirmationNamesWhatToConfirm() throws {
         let reply = ChatsAPI.Reply.confirmationRequired("Sure?", ["confirm": ["sandbox_off"], "code": "other"])

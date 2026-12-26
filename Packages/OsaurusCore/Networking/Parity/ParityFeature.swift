@@ -5,39 +5,62 @@
 //  Where the features of the phone API (what the owner's phone can do that
 //  the Mac's chat window can) meet the shared chat routes, chat rows and
 //  event stream. A feature is one file in this folder with its
-//  `ParityFeature`, one line in `ParityFeatures.all`, and, once complete, its
-//  flag in `HTTPHandler.connectFeatures`.
+//  `ParityFeature`, and one line in `ParityFeatures.table`, added when it is
+//  complete: that line turns on its routes, fields, events and flag.
 //
 //  Every route here passes the gate of `/chats/{id}`
 //  (`HTTPHandler.handleChatEndpoint`): the owner's all-agents key on this Mac
-//  or through the Secure Channel, never from a browser.
+//  or through the Secure Channel, never from a browser. The key must also be
+//  on this Mac's own list (`ParityFeatures.answer`).
 //
 
 import Foundation
 import NIOHTTP1
+import os
 
 struct ParityFeature: Sendable {
+    /// Its name in `features` of `GET /agents/{id}`.
+    let flag: String
+    /// It can't work without `chat_messages`. While that isn't released its
+    /// routes answer as unknown ones do and nothing else of it shows.
+    var needsMessageQueue = false
     var routes: [ParityRoute] = []
     /// Called once per answer; what it returns adds fields to each chat row.
     var rowFields: (@MainActor @Sendable () -> ChatRowExtras.Fields)?
+    /// Fields beside `chat` in `GET /chats/{id}`, given the stored chat with
+    /// its turns. Secrets are masked here: they go out as returned.
+    var detailFields: (@MainActor @Sendable (ChatSessionData) async -> [String: Any])?
     var events: ChatEventSource?
+
+    var isAvailable: Bool { !needsMessageQueue || ChatMessagesAPI.isAvailable }
 }
 
 enum ParityFeatures {
-    static let all: [ParityFeature] = []
+    private static let table: [ParityFeature] = []
+
+    /// Every feature there is, available or not.
+    static var all: [ParityFeature] {
+        #if DEBUG
+            if let forced = tableForTesting.withLock({ $0 }) { return forced }
+        #endif
+        return table
+    }
+
+    #if DEBUG
+        static let tableForTesting = OSAllocatedUnfairLock<[ParityFeature]?>(initialState: nil)
+    #endif
+
+    static var available: [ParityFeature] { all.filter(\.isAvailable) }
 
     /// The first path segments the routes use: owner only, and for a remote
     /// caller only through the Secure Channel, whatever comes after them.
-    static let roots = Set(all.flatMap(\.routes).compactMap { $0.segments.first })
+    /// Those of unavailable features too.
+    static var roots: Set<String> { Set(all.flatMap(\.routes).compactMap { $0.segments.first }) }
 
-    /// The route for a normalized path. Nil when no feature has the path, so
-    /// it is answered as if there were no features.
-    static func route(
-        method: HTTPMethod,
-        path: String,
-        in features: [ParityFeature] = all
-    ) -> Result<ChatsAPI.Route, ChatsAPI.Reply>? {
-        let known = features.flatMap(\.routes).compactMap { route in route.ids(in: path).map { (route, $0) } }
+    /// The route for a normalized path. Nil when no available feature has the
+    /// path, so it is answered as if there were no features.
+    static func route(method: HTTPMethod, path: String) -> Result<ChatsAPI.Route, ChatsAPI.Reply>? {
+        let known = available.flatMap(\.routes).compactMap { route in route.ids(in: path).map { (route, $0) } }
         guard !known.isEmpty else { return nil }
         guard let (route, ids) = known.first(where: { $0.0.method == method }) else {
             let refusal = ChatMessagesAPI.Refusal(
@@ -51,7 +74,28 @@ enum ParityFeatures {
     }
 
     static func hasPath(_ path: String) -> Bool {
-        all.contains { $0.routes.contains { $0.ids(in: path) != nil } }
+        available.contains { $0.routes.contains { $0.ids(in: path) != nil } }
+    }
+
+    /// Does what an authenticated owner asks. The gate goes by the key's
+    /// signature, which one made on another Mac of the owner's has too, and
+    /// one the list alone knows was revoked; as with a message, neither gets
+    /// further.
+    static func answer(_ request: ParityRequest, by route: ParityRoute, key: ChatMessageKey?) async -> ChatsAPI.Reply {
+        switch key?.state {
+        case .active, .unknown: return await route.handle(request)
+        case .revoked, .expired, nil: return ChatMessagesAPI.Refusal.keyNotAccepted.reply
+        }
+    }
+
+    @MainActor
+    static func detailFields(for chat: ChatSessionData) async -> [String: Any] {
+        var all: [String: Any] = [:]
+        for feature in available {
+            guard let fields = await feature.detailFields?(chat) else { continue }
+            all.merge(fields) { first, _ in first }
+        }
+        return all
     }
 }
 
@@ -128,7 +172,7 @@ struct ChatRowExtras: Sendable {
 
     @MainActor
     static func current() -> ChatRowExtras {
-        ChatRowExtras(all: ParityFeatures.all.compactMap { $0.rowFields?() })
+        ChatRowExtras(all: ParityFeatures.available.compactMap { $0.rowFields?() })
     }
 
     func fields(for chat: ChatSessionData) -> [String: Any] {
@@ -151,6 +195,8 @@ struct ChatEventSource: Sendable {
         var data: [String: Any]
     }
 
+    /// Reads what `state` can't: awaited before a chat is first shown.
+    var prepare: (@MainActor @Sendable (_ chat: ChatSessionData) async -> Void)?
     /// Text that can hold a secret is masked with `secrets` here
     /// (`SecretScrubber`): it goes out as returned.
     var state: @MainActor @Sendable (_ chat: ChatSessionData, _ secrets: [String: String]) -> Fields
