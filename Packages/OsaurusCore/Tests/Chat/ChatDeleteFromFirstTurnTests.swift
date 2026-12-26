@@ -299,4 +299,83 @@ struct ChatDeleteFromFirstTurnTests {
             #expect(live.queuedSends.map(\.text) == ["next"])
         }
     }
+
+    // MARK: - A first message called off
+
+    private func sendAndCallOff(_ live: ChatSession) async throws {
+        live.chatEngineFactory = { _ in CalledOffChatEngine() }
+        live.send("never mind")
+        try await waitUntil { !live.isStreaming && live.input == "never mind" }
+    }
+
+    @Test(arguments: [false, true])
+    func callingOffTheFirstMessageKeepsAnEmptiedChat(isStillNamed: Bool) async throws {
+        try await withOpenChat(pinned: true) { live, data, core in
+            live.deleteByOwner(data.turns[0].id, ChatSession.deleteTurn)
+            if !isStillNamed { live.title = "New Chat" }
+            try await sendAndCallOff(live)
+            #expect(live.sessionId == data.id)
+            #expect(live.turns.isEmpty)
+            #expect(Self.stored(data.id) == [], "the message is back in the composer only")
+            let chat = try #require(SyncConversationStore.shared.loadMetadata(ids: [data.id]).first)
+            #expect(chat.title == (isStillNamed ? "Trip plan" : "New Chat") && chat.pinned)
+        }
+    }
+
+    /// Made elsewhere (`chat_create`, the phone) and never written to: its
+    /// address must keep working.
+    @Test func callingOffTheFirstMessageKeepsAChatMadeEmpty() async throws {
+        try await withOpenChat { live, _, _ in
+            let id = ChatSessionsManager.shared.createNew(title: "Helper")
+            live.load(from: try #require(ChatSessionStore.load(id: id)))
+            try await sendAndCallOff(live)
+            #expect(live.sessionId == id)
+            #expect(ChatSessionsManager.shared.session(for: id)?.title == "Helper")
+        }
+    }
+
+    /// The chat is only this send's, but something came for it meanwhile.
+    @Test func callingOffTheFirstMessageKeepsAChatAPhoneRunWritesTo() async throws {
+        try await withOpenChat { live, _, _ in
+            live.reset()
+            let id = try #require(live.ensurePrivacyScopeId().flatMap(UUID.init(uuidString:)))
+            live.chatEngineFactory = { _ in CalledOffChatEngine(delayMs: 200) }
+            live.send("never mind")
+            try await waitUntil { live.isStreaming }
+            RemoteSessionContinuation.beginPhoneRun(id)
+            defer { RemoteSessionContinuation.endPhoneRun(id) }
+            try await waitUntil { !live.isStreaming && live.input == "never mind" }
+            #expect(live.sessionId == id)
+            #expect(Self.stored(id) == [])
+        }
+    }
+
+    /// An ordinary called-off first message leaves no empty chat behind.
+    @Test func callingOffTheFirstMessageOfANewChatLeavesNoChat() async throws {
+        try await withOpenChat { live, data, _ in
+            live.reset()
+            try await sendAndCallOff(live)
+            #expect(live.sessionId == nil)
+            #expect(ChatSessionStore.loadAll().map(\.id) == [data.id])
+        }
+    }
+}
+
+/// Ends as a dismissed privacy review does, before any output.
+private struct CalledOffChatEngine: ChatEngineProtocol {
+    var delayMs = 0
+
+    func streamChat(request: ChatCompletionRequest) async throws -> AsyncThrowingStream<String, Error> {
+        let delayMs = delayMs
+        return AsyncThrowingStream { continuation in
+            Task {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                continuation.finish(throwing: CancellationError())
+            }
+        }
+    }
+
+    func completeChat(request: ChatCompletionRequest) async throws -> ChatCompletionResponse {
+        throw CancellationError()
+    }
 }

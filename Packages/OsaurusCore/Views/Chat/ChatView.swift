@@ -5093,22 +5093,27 @@ final class ChatSession: ObservableObject {
             }
         }
         turns = kept
+        showEmptied(left: left)
+        return .done
+    }
+
+    /// The window's turns are gone from the store too, which has `left`.
+    private func showEmptied(left: Int) {
         validateConversationSummary()
         updatedAt = Date()
         isDirty = false
         rebuildVisibleBlocks()
-        guard let sessionId else { return .done }
+        guard let sessionId else { return }
         if left > 0 {
             // Another device added turns this window didn't have. Read only
             // when they can be shown: the store takes read turns for seen.
             if canApplyRemoteChanges, let data = ChatSessionStore.load(id: sessionId) {
                 applyRemoteChanges(from: data)
             }
-            return .done
+            return
         }
         ChatSessionsManager.shared.saveAsync(toSessionData())
         onSessionChanged?()
-        return .done
     }
 
     /// Remove a single assistant turn (and the tool turns that belong to it)
@@ -8129,7 +8134,7 @@ final class ChatSession: ObservableObject {
         var preAppendedUserTurn: ChatTurn?
         var preAppendIntroducedFirstTurn = false
         if hasContent {
-            preAppendIntroducedFirstTurn = turns.isEmpty
+            preAppendIntroducedFirstTurn = turns.isEmpty && !isChatStored
             let turn = ChatTurn(role: .user, content: trimmed, attachments: attachments, id: hostTurnId ?? UUID())
             turn.author = author
             turn.generationControls = controls
@@ -8579,7 +8584,7 @@ final class ChatSession: ObservableObject {
                 turns.contains { $0.id == pre.id }
             }
             let sendIntroducesFirstTurn =
-                preAppendedTurnPresent == true ? preAppendIntroducedFirstTurn : turns.isEmpty
+                preAppendedTurnPresent == true ? preAppendIntroducedFirstTurn : turns.isEmpty && !isChatStored
             // One-shot activation signal — the install's first ever chat-UI
             // message. Inside the `hasContent` branch so a contentless
             // regeneration doesn't count as "used".
@@ -11297,6 +11302,7 @@ final class ChatSession: ObservableObject {
     /// privacy review cancel ⇒ text reappears in the composer, no
     /// error bubble.
     private func handleCancelledBeforeFirstDelta() {
+        let before = turns
         // Remove the trailing empty assistant turn (we always append
         // one before entering the stream — see `send(_:attachments:)`).
         if let last = turns.last, last.role == .assistant, last.contentIsEmpty {
@@ -11312,7 +11318,7 @@ final class ChatSession: ObservableObject {
             appendedUserTurnForCurrentRun = false
             rebuildVisibleBlocks()
             savedDraftOnCancel = nil
-            persistAfterCancelledBeforeFirstDelta()
+            persistAfterCancelledBeforeFirstDelta(before: before)
             return
         }
         // Messages that joined this run go back to where they waited.
@@ -11343,7 +11349,23 @@ final class ChatSession: ObservableObject {
         }
         savedTurnOverridesOnCancel = nil
         savedDraftOnCancel = nil
-        persistAfterCancelledBeforeFirstDelta()
+        persistAfterCancelledBeforeFirstDelta(before: before)
+    }
+
+    /// Whether the chat existed before this send. A turnless window alone
+    /// doesn't say: the owner may have deleted its messages.
+    private var isChatStored: Bool {
+        guard let sessionId else { return false }
+        return ChatSessionsManager.shared.session(for: sessionId) != nil
+            || !ChatSessionStore.loadMetadata(ids: [sessionId]).isEmpty
+    }
+
+    /// Whether something is on its way into the chat from elsewhere.
+    private static func isAwaited(_ id: UUID) -> Bool {
+        RemoteSessionContinuation.isPhoneReplying(id)
+            || ChatMessageQueue.shared.mayHoldMessages(for: id)
+            || ChatRelayService.shared.waitingCount(for: id) > 0
+            || HostContinuationInbox.shared.hasEntries(for: id)
     }
 
     private func snapshotTurnsForCancelRollback() -> [ChatTurn] {
@@ -11408,11 +11430,23 @@ final class ChatSession: ObservableObject {
         save()
     }
 
-    private func persistAfterCancelledBeforeFirstDelta() {
+    /// `before`: the turns the window had when the send was called off.
+    private func persistAfterCancelledBeforeFirstDelta(before: [ChatTurn]) {
         let transientId = transientSessionIdForCurrentRun
         transientSessionIdForCurrentRun = nil
 
-        if turns.isEmpty, let id = transientId, sessionId == id {
+        guard turns.allSatisfy(\.isRemotePreview) else {
+            save()
+            return
+        }
+        guard let id = sessionId else { return }
+        // The message was saved before its reply could start.
+        let kept = Set(turns.map(\.id))
+        let calledOff = before.filter { !kept.contains($0.id) && !$0.isRemotePreview }
+        let left = try? ChatSessionStore.removeTurns(Set(calledOff.map(\.id)), from: id)
+
+        // Only a chat this send itself made goes with its message.
+        if left == 0, turns.isEmpty, transientId == id, !Self.isAwaited(id) {
             sessionId = nil
             title = "New Chat"
             autoTitleGenerationStarted = false
@@ -11429,8 +11463,11 @@ final class ChatSession: ObservableObject {
             return
         }
 
-        guard !turns.isEmpty else { return }
-        save()
+        // It doesn't keep the name of a message that was never sent.
+        if title == ChatSessionData.generateTitle(from: calledOff.map { ChatTurnData(from: $0) }, source: runtimeSource) {
+            title = "New Chat"
+        }
+        if let left { showEmptied(left: left) }
     }
 }
 
