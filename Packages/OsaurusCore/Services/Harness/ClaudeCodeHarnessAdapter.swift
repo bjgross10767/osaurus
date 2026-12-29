@@ -524,16 +524,20 @@ enum ClaudeCodeSessionLocator {
     }
 
     static func sessionExists(id: String, environment: [String: String]) -> Bool {
+        !sessionFiles(id: id, environment: environment).isEmpty
+    }
+
+    /// One per folder the session ran in.
+    static func sessionFiles(id: String, environment: [String: String]) -> [URL] {
         let projects = configDirectory(environment: environment).appendingPathComponent("projects", isDirectory: true)
         guard
             let entries = try? FileManager.default.contentsOfDirectory(
                 at: projects,
                 includingPropertiesForKeys: nil
             )
-        else { return false }
-        return entries.contains { project in
-            FileManager.default.fileExists(atPath: project.appendingPathComponent("\(id).jsonl").path)
-        }
+        else { return [] }
+        return entries.map { $0.appendingPathComponent("\(id).jsonl") }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 }
 

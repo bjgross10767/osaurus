@@ -262,10 +262,10 @@ struct ScriptedClaude {
     }
 
     /// The file Claude Code keeps a session in.
-    func writeSessionFile(_ id: UUID) throws {
+    func writeSessionFile(_ id: UUID, _ contents: String = "") throws {
         let project = directory.appendingPathComponent("projects/p", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
-        try Data().write(to: project.appendingPathComponent("\(id.uuidString.lowercased()).jsonl"))
+        try Data(contents.utf8).write(to: project.appendingPathComponent("\(id.uuidString.lowercased()).jsonl"))
     }
 
     func removeSessionFiles() throws {

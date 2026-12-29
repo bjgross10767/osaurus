@@ -361,6 +361,38 @@ struct HistoryHandoffTests {
         }
     }
 
+    /// Turns a minute apart, on Personal, then Work, then the built-in model;
+    /// both sessions' files say when they ran.
+    @Test("a chat that moved between accounts before the records", arguments: [true, false])
+    func legacyMove(toWork: Bool) async throws {
+        try await withBench { bench in
+            let start = Date(timeIntervalSinceNow: -86_400)
+            bench.chat.turns = ["P1", "P2", "W1", "W2", "B1"].enumerated().flatMap { index, name in
+                let at = start.addingTimeInterval(Double(index) * 60)
+                return [
+                    ChatTurn(role: .user, content: "\(name)-ASK", createdAt: at),
+                    ChatTurn(role: .assistant, content: "\(name)-REPLY", createdAt: at.addingTimeInterval(1)),
+                ]
+            }
+            // Each process was up 8 seconds after its first message.
+            let line = SessionLines(start: start)
+            try bench.personal.writeSessionFile(bench.chatId, line.message(8) + line.message(90))
+            try bench.work.writeSessionFile(bench.chatId, line.message(128) + line.message(200))
+            let claude = toWork ? bench.work : bench.personal
+            bench.move(to: claude)
+            let carried = toWork ? ["P1", "P2", "B1"] : ["W1", "W2", "B1"]
+            #expect(await bench.chat.historyHandoffPreview()?.count == 6)
+            let block = try await bench.exchange("NEXT", "FINE", on: claude).first ?? ""
+            for name in ["P1", "P2", "W1", "W2", "B1"] {
+                #expect(block.contains("\(name)-ASK") == carried.contains(name), "\(name)")
+                #expect(block.contains("\(name)-REPLY") == carried.contains(name), "\(name)")
+            }
+            // Recorded now: the file's dates no longer matter.
+            #expect(await bench.chat.historyHandoffPreview() == nil)
+            #expect(try await bench.exchange("MORE", "YES", on: claude, message: 2) == ["MORE"])
+        }
+    }
+
     @Test("a session Claude Code can't resume starts again with the whole chat")
     func resumeFails() async throws {
         try await withBench { bench in

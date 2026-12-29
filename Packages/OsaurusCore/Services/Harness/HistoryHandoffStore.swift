@@ -134,13 +134,15 @@ final class HistoryHandoffStore: ObservableObject {
         return record
     }
 
-    /// The turns the owner's session has not seen.
+    /// The turns the owner's session has not seen. `window`: when it ran,
+    /// needed only while nothing is recorded for it.
     func unseen(
         _ turns: [HistoryTurn],
         chatId: UUID,
         owner: HistoryOwner,
         sessionId: String,
-        state: HistorySessionState
+        state: HistorySessionState,
+        window: ClaudeCodeSessionWindow? = nil
     ) -> [HistoryTurn] {
         let untaken = record(chatId).untaken[owner.key] ?? []
         let turns = turns.filter { !untaken.contains($0.id) }
@@ -150,9 +152,11 @@ final class HistoryHandoffStore: ObservableObject {
         }
         if state == .absent || owner.endsWithProcess { return turns }
         // The session is there, or may be, and nothing says what is in it.
-        // Any turn from before records were kept counts as seen: carrying it
-        // could repeat the whole chat to a session that has it.
-        return turns.filter { !predatesTracking($0, chatId: chatId) }
+        // Any turn from before records were kept, and from when the session
+        // ran, counts as seen: carrying it could repeat the whole chat to a
+        // session that has it.
+        let held = Set((window?.held(turns) ?? turns[...]).map(\.id))
+        return turns.filter { !held.contains($0.id) || !predatesTracking($0, chatId: chatId) }
     }
 
     func predatesTracking(_ turn: HistoryTurn, chatId: UUID) -> Bool {

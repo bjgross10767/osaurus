@@ -110,7 +110,10 @@ extension ChatSession {
         let state = await Self.historySessionState(runtime, chatId: chatId, sessionId: id) {
             await HarnessSessionManager.shared.existingSession(for: chatId)?.hasLiveProcess ?? false
         }
-        let count = store.unseen(historyTurns(), chatId: chatId, owner: owner, sessionId: id, state: state).count
+        let window = await Self.legacyWindow(runtime, chatId: chatId, sessionId: id, state: state)
+        let count = store.unseen(
+            historyTurns(), chatId: chatId, owner: owner, sessionId: id, state: state, window: window
+        ).count
         guard count > 0 else { return nil }
         return HistoryHandoffPreview(owner: owner, runtimeName: runtime.displayName, count: count)
     }
@@ -137,8 +140,10 @@ extension ChatSession {
         let state = await Self.historySessionState(runtime, chatId: chatId, sessionId: id) { !startsProcess }
         if state == .present { store.noteFile(chatId, owner: owner) }
 
+        let window = await Self.legacyWindow(runtime, chatId: chatId, sessionId: id, state: state)
         let earlier = historyTurns(before: outbound.id)
-        let unseen = store.unseen(earlier, chatId: chatId, owner: owner, sessionId: id, state: state)
+        let unseen = store.unseen(
+            earlier, chatId: chatId, owner: owner, sessionId: id, state: state, window: window)
         let waits = HistoryHandoff.isCommand(prompt) && !unseen.isEmpty
         let missing = Set(waits ? unseen.map(\.id) : [])
         var seen = Dictionary(
@@ -211,6 +216,22 @@ extension ChatSession {
     private static func harnessSessionId(_ runtime: HarnessRuntime, chatId: UUID) -> String {
         let own = runtime.kind == .claudeCode ? ClaudeCodeSessionIdStore.shared.sessionId(chatId: chatId) : nil
         return (own ?? chatId).uuidString.lowercased()
+    }
+
+    /// When a session nothing is recorded for ran.
+    private static func legacyWindow(
+        _ runtime: HarnessRuntime,
+        chatId: UUID,
+        sessionId: String,
+        state: HistorySessionState
+    ) async -> ClaudeCodeSessionWindow? {
+        guard runtime.kind == .claudeCode, state == .present,
+            !HistoryHandoffStore.shared.hasSeen(chatId, owner: HistoryOwner(runtime), sessionId: sessionId)
+        else { return nil }
+        let environment = runtime.environment
+        return await Task.detached {
+            ClaudeCodeSessionWindow.read(id: sessionId, environment: environment)
+        }.value
     }
 
     private static func historySessionState(
