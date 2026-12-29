@@ -39,6 +39,8 @@ struct ChatSettingsView: View {
     /// Master switch for AI-generated follow-up questions after a completed
     /// turn. Default on (see `ChatConfiguration.generateFollowUpSuggestions`).
     @State private var tempGenerateFollowUpSuggestions: Bool = true
+    /// See `ChatConfiguration.historyHandoff`.
+    @State private var tempHistoryHandoff: HistoryHandoffMode = .summary
 
     // `UserDefaults`-backed switches (applied immediately, excluded from the
     // debounced save baseline).
@@ -230,6 +232,15 @@ struct ChatSettingsView: View {
 
     private var modelsSection: some View {
         SettingsSection(title: "Models") {
+            SettingsPickerRow(
+                title: "When Switching Models",
+                description:
+                    "What Claude Code or Pi gets of a chat it hasn't seen, such as after a change of model or account. You can choose differently for one chat above its message box.",
+                anchorId: "settings.chat.historyHandoff",
+                selection: $tempHistoryHandoff,
+                options: HistoryHandoffMode.allCases.map { .init($0, $0.title) }
+            )
+
             SettingsLinkRow(
                 title: "Core Model",
                 description: "Writes chat titles and follow-up questions. Set in Model Defaults.",
@@ -316,6 +327,7 @@ struct ChatSettingsView: View {
         tempEnableClipboardMonitoring = chat.enableClipboardMonitoring
         tempAutoGenerateChatTitles = chat.autoGenerateChatTitles
         tempGenerateFollowUpSuggestions = chat.generateFollowUpSuggestions
+        tempHistoryHandoff = chat.historyHandoff
 
         // Capture the pristine baseline so the auto-save stays idle until the
         // user actually edits something.
@@ -331,6 +343,7 @@ struct ChatSettingsView: View {
         var enableClipboardMonitoring: Bool
         var autoGenerateChatTitles: Bool
         var generateFollowUpSuggestions: Bool
+        var historyHandoff: HistoryHandoffMode
     }
 
     private var currentFormState: SaveableFormState {
@@ -339,7 +352,8 @@ struct ChatSettingsView: View {
             maxToolAttempts: tempChatMaxToolAttempts,
             enableClipboardMonitoring: tempEnableClipboardMonitoring,
             autoGenerateChatTitles: tempAutoGenerateChatTitles,
-            generateFollowUpSuggestions: tempGenerateFollowUpSuggestions
+            generateFollowUpSuggestions: tempGenerateFollowUpSuggestions,
+            historyHandoff: tempHistoryHandoff
         )
     }
 
@@ -396,6 +410,7 @@ struct ChatSettingsView: View {
         chatCfg.enableClipboardMonitoring = tempEnableClipboardMonitoring
         chatCfg.autoGenerateChatTitles = tempAutoGenerateChatTitles
         chatCfg.generateFollowUpSuggestions = tempGenerateFollowUpSuggestions
+        chatCfg.historyHandoff = tempHistoryHandoff
         ChatConfigurationStore.save(chatCfg)
 
         // Re-baseline so the dirty check clears now that the live form matches

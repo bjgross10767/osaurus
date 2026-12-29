@@ -387,6 +387,7 @@ struct SettingsSearchSelfFindProbe {
             ("Collapse Long Pastes", "settings.chat.collapseLongPastes"),
             ("Expand Thinking While Streaming", "settings.chat.thinkingDisplay"),
             ("Compaction Model", "settings.chat.compactionModel"),
+            ("When Switching Models", "settings.chat.historyHandoff"),
             ("Top P Override", "settings.chat.topP"),
             ("Max Tool Attempts", "settings.chat.toolAttempts"),
             // Voice: Setup / Chat Voice / Transcription / Text To Speech / Wake Word.

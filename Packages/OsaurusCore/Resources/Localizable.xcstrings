@@ -1,6 +1,346 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "When Switching Models" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Modellwechsel"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모델을 바꿀 때"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "При смене модели"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换模型时"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切換模型時"
+          }
+        }
+      }
+    },
+    "Full History" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gesamter Verlauf"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전체 기록"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вся история"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完整历史记录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完整歷史記錄"
+          }
+        }
+      }
+    },
+    "Earlier messages" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frühere Nachrichten"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 메시지"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Предыдущие сообщения"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "较早的消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "較早的訊息"
+          }
+        }
+      }
+    },
+    "What Claude Code or Pi gets of a chat it hasn't seen, such as after a change of model or account. You can choose differently for one chat above its message box." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Was Claude Code oder Pi von einem Chat erhält, den es noch nicht kennt, etwa nach einem Modell- oder Kontowechsel. Über dem Nachrichtenfeld kannst du es für einen einzelnen Chat ändern."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모델이나 계정을 바꾼 뒤처럼 Claude Code 또는 Pi가 아직 보지 못한 채팅에서 무엇을 받을지 정합니다. 메시지 입력란 위에서 채팅별로 다르게 선택할 수 있습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Что Claude Code или Pi получает из чата, которого ещё не видел, например после смены модели или аккаунта. Для отдельного чата это можно изменить над полем сообщения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code 或 Pi 会收到其尚未看过的聊天中的哪些内容，例如在切换模型或账户之后。你可以在消息框上方为单个聊天另行选择。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code 或 Pi 會收到其尚未看過的聊天中的哪些內容，例如在切換模型或帳號之後。你可以在訊息框上方為單一聊天另行選擇。"
+          }
+        }
+      }
+    },
+    "Sending a summary of %1$lld earlier messages to %2$@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine Zusammenfassung von %1$lld früheren Nachrichten geht an %2$@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 메시지 %1$lld개의 요약을 %2$@에 보냅니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сводка предыдущих сообщений (%1$lld) будет отправлена в %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将向 %2$@ 发送 %1$lld 条较早消息的摘要"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將向 %2$@ 傳送 %1$lld 則較早訊息的摘要"
+          }
+        }
+      }
+    },
+    "Sending all %1$lld earlier messages to %2$@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle %1$lld früheren Nachrichten gehen an %2$@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 메시지 %1$lld개를 모두 %2$@에 보냅니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все предыдущие сообщения (%1$lld) будут отправлены в %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将向 %2$@ 发送全部 %1$lld 条较早的消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將向 %2$@ 傳送全部 %1$lld 則較早的訊息"
+          }
+        }
+      }
+    },
+    "Sending 1 earlier message to %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 frühere Nachricht geht an %@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 메시지 1개를 %@에 보냅니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 предыдущее сообщение будет отправлено в %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将向 %@ 发送 1 条较早的消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將向 %@ 傳送 1 則較早的訊息"
+          }
+        }
+      }
+    },
+    "%1$lld earlier messages won't be sent to %2$@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld frühere Nachrichten werden nicht an %2$@ gesendet"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 메시지 %1$lld개를 %2$@에 보내지 않습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Предыдущие сообщения (%1$lld) не будут отправлены в %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不会向 %2$@ 发送 %1$lld 条较早的消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不會向 %2$@ 傳送 %1$lld 則較早的訊息"
+          }
+        }
+      }
+    },
+    "1 earlier message won't be sent to %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 frühere Nachricht wird nicht an %@ gesendet"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 메시지 1개를 %@에 보내지 않습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 предыдущее сообщение не будет отправлено в %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不会向 %@ 发送 1 条较早的消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不會向 %@ 傳送 1 則較早的訊息"
+          }
+        }
+      }
+    },
+    "%@ couldn't continue its earlier session. This chat's earlier messages were sent to a new one." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ konnte die frühere Sitzung nicht fortsetzen. Die früheren Nachrichten dieses Chats wurden an eine neue gesendet."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@이(가) 이전 세션을 이어갈 수 없었습니다. 이 채팅의 이전 메시지를 새 세션에 보냈습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ не удалось продолжить прежний сеанс. Предыдущие сообщения этого чата отправлены в новый."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 无法继续之前的会话。此聊天中较早的消息已发送到新会话。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 無法繼續先前的工作階段。此聊天中較早的訊息已傳送到新的工作階段。"
+          }
+        }
+      }
+    },
     "A chat that is not on this Mac" : {
       "localizations" : {
         "de" : {

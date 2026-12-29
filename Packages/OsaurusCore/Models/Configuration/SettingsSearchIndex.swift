@@ -1314,6 +1314,18 @@ public enum SettingsSearchIndex {
                 "The confirmation (with Archive instead) shown when you delete a chat from the sidebar, a chat tab or a multi-chat selection. Choosing Don't ask me again in that dialog turns this off; turn it back on here. Not the approval cards for tools that delete files."
         ),
         .init(
+            id: "settings.chat.historyHandoff",
+            tab: .chat,
+            section: "Models",
+            title: "When Switching Models",
+            keywords: [
+                "switch model", "change model", "switch account", "move chat", "earlier messages",
+                "history", "handoff", "carry over", "full history", "start fresh", "claude code", "pi", "harness",
+            ],
+            disambiguation:
+                "What Claude Code or Pi gets of a chat it hasn't seen when the chat moves to it from another model or account: a summary, the full history, or nothing. The line above the message box changes it for one switch. Osaurus's own models always read the whole chat. Not Compaction Model, which picks the model that writes summaries."
+        ),
+        .init(
             id: "settings.chat.collapseLongPastes",
             tab: .chat,
             section: "Composer",

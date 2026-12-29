@@ -13105,6 +13105,8 @@ struct ChatView: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .readableColumnRow()
                                 }
+                                HistoryHandoffNotice(session: observedSession)
+                                    .readableColumnRow()
                                 FloatingInputCard(
                                     text: $observedSession.input,
                                     selectedModel: $observedSession.selectedModel,

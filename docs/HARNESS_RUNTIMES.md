@@ -74,6 +74,22 @@ When a Pi runtime's arguments don't place `{system_prompt_file}` and the agent h
 - **Shutdown.** Osaurus closes stdin. If the process hasn't exited 5 seconds later it gets `SIGTERM`, then `SIGKILL` 3 seconds after that. This happens when the chat is closed or deleted, when its tab is torn down, when the agent moves to another runtime (idle processes only), when the runtime is edited or deleted (idle processes only), and when Osaurus quits.
 - **Framing.** stdout is JSON Lines split on LF only. U+2028 and U+2029 inside a record are safe. stderr is kept as a bounded tail and shown when the process exits unexpectedly.
 
+### Moving a chat to another model or account
+
+A harness gets only the newest message and keeps its own history, so one that joins a chat late, or returns to it, has missed turns. The next message then carries them.
+
+- **Owners.** Osaurus records per chat which turns each *history owner* has seen. An owner is where the session lives: for Claude Code the effective config directory (`CLAUDE_CONFIG_DIR` in the runtime's environment, else Osaurus's own, else `~/.claude`), so two runtimes that share one are one owner; for Pi the runtime. A runtime whose executable is a script that sets `CLAUDE_CONFIG_DIR` itself can't be told apart. Records are in `~/.osaurus/config/harness-history/<chat id>.json` and go with the chat. A Pi runtime that can't resume has seen nothing once its process ends, so its record is kept in memory only.
+- **When turns count as seen.** Once the harness took the message (below), never before. After a failed or stopped message the same turns go with the next one. That message itself is not told to the harness that never took it, only to another one. Turns are matched by id, and a person's message by its text too, so an edited one counts as new and a deleted one is never carried. Replies a harness writes in its own turns count as seen by that harness.
+- **What is carried.** *Summary* (default): the last 6 exchanges nearly in full (24,000 characters in all), and for older ones the request and its outcome (8,000 characters). A valid conversation summary of the chat stands in for the turns it covers. *Full History*: the text, up to 200,000 characters, oldest messages left out first, and the text says how many. *Start Fresh*: nothing, now or later. Reasoning, images and messages kept from models are left out; tool calls become a name and an outcome.
+- **Condensing with a model.** Only when a Compaction Model is set, it writes the condensed older part. A local one is used only if it is already loaded. After 30 seconds or on any error the built-in outline goes instead.
+- **How it is sent.** On stdin with the message, inside `<earlier_conversation>`, which says it is background and not new instructions. Claude Code gets it as a text block of its own before the person's; Pi gets it before the text in `message`. The chat's own message doesn't change.
+- **Commands.** Claude Code runs `/name` only at the start of a prompt, so a message that starts with a command goes alone and the turns wait for the next message.
+- **Chats from before this was recorded.** Nothing says which harness saw their turns. If the Claude Code session file for the chat exists in the owner's config directory, every turn older than the first launch with this feature counts as seen; if it doesn't, none does. Pi doesn't tell, so with Pi those turns always count as seen.
+- **Lost sessions.** When a session file Osaurus saw before is gone, that owner has seen nothing. When `--resume` finds no conversation, the retry starts a new session and carries the whole chat, with a notice in the reply. When `--session-id` is already in use, the retry resumes it and leaves out the turns from before records were kept.
+- **The person's say.** The line above the composer names the destination, and its menu sets the mode for this switch; the choice is kept across relaunches. Runs with no window use that choice, else Settings > Chat > **When Switching Models**. Chats on another Mac or a remote agent show nothing: their host sends the message.
+
+Osaurus's own loop sends the whole transcript with each request, so nothing is needed when a chat moves to it.
+
 ### Turns Claude Code starts by itself
 
 When a background task or subagent finishes, Claude Code answers it in a turn nobody sent, with a `result` of its own.
