@@ -178,7 +178,9 @@ enum HistoryHandoffBuilder {
         var size = 0
         for turn in turns.reversed() {
             let text = clip(
-                render([turn], message: limits.fullTotal, document: limits.fullDocument), to: limits.fullTotal)
+                render([turn], message: limits.fullTotal, document: limits.fullDocument),
+                to: limits.fullTotal
+            )
             guard kept.isEmpty || size + text.count <= limits.fullTotal else { break }
             kept.append(text)
             size += text.count

@@ -56,7 +56,11 @@ struct HistoryHandoff {
     static func condense(_ transcript: String, chatId: UUID, agentId: UUID) async -> String? {
         if let condenserForTesting { return try? await condenserForTesting(transcript) }
         return try? await ContextCompactionService.shared.condenseForHandoff(
-            transcript, sessionId: chatId, agentId: agentId, seconds: condenseSeconds)
+            transcript,
+            sessionId: chatId,
+            agentId: agentId,
+            seconds: condenseSeconds
+        )
     }
 }
 
@@ -112,7 +116,12 @@ extension ChatSession {
         }
         let window = await Self.legacyWindow(runtime, chatId: chatId, sessionId: id, state: state)
         let count = store.unseen(
-            historyTurns(), chatId: chatId, owner: owner, sessionId: id, state: state, window: window
+            historyTurns(),
+            chatId: chatId,
+            owner: owner,
+            sessionId: id,
+            state: state,
+            window: window
         ).count
         guard count > 0 else { return nil }
         return HistoryHandoffPreview(owner: owner, runtimeName: runtime.displayName, count: count)
@@ -143,7 +152,13 @@ extension ChatSession {
         let window = await Self.legacyWindow(runtime, chatId: chatId, sessionId: id, state: state)
         let earlier = historyTurns(before: outbound.id)
         let unseen = store.unseen(
-            earlier, chatId: chatId, owner: owner, sessionId: id, state: state, window: window)
+            earlier,
+            chatId: chatId,
+            owner: owner,
+            sessionId: id,
+            state: state,
+            window: window
+        )
         let waits = HistoryHandoff.isCommand(prompt) && !unseen.isEmpty
         let missing = Set(waits ? unseen.map(\.id) : [])
         var seen = Dictionary(

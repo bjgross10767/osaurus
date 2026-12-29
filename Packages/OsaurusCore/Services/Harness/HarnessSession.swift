@@ -533,9 +533,11 @@ actor HarnessSession {
                 message.background = other.text
                 if other.text != nil {
                     let notice = L(
-                        "%@ couldn't continue its earlier session. This chat's earlier messages were sent to a new one.")
+                        "%@ couldn't continue its earlier session. This chat's earlier messages were sent to a new one."
+                    )
                     current.continuation.yield(
-                        .notice(String(format: notice, context.runtime.displayName), isError: false))
+                        .notice(String(format: notice, context.runtime.displayName), isError: false)
+                    )
                 }
             } else if mode == .forceResume, let other = message.ifSessionExists {
                 message.background = other.text

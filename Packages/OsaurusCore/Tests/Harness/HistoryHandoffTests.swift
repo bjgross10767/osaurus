@@ -194,7 +194,11 @@ struct HistoryHandoffTests {
             bench.move(to: bench.work)
             try await bench.exchange("W1", "R1", on: bench.work)
             try bench.work.emit(
-                Frame.taskEnded, Frame.initFrame, Frame.text("TESTS-PASSED"), Frame.result(origin: Frame.taskOrigin))
+                Frame.taskEnded,
+                Frame.initFrame,
+                Frame.text("TESTS-PASSED"),
+                Frame.result(origin: Frame.taskOrigin)
+            )
             try await waitUntil { bench.chat.turns.last?.content == "TESTS-PASSED" }
             try await bench.idle()
             #expect(await bench.chat.historyHandoffPreview() == nil)
@@ -210,7 +214,11 @@ struct HistoryHandoffTests {
         try await withBench { bench in
             var other = bench.work.runtime
             other = HarnessRuntime(
-                name: "Other", kind: .claudeCode, executable: other.executable, environment: other.environment)
+                name: "Other",
+                kind: .claudeCode,
+                executable: other.executable,
+                environment: other.environment
+            )
             HarnessRuntimeStore.shared.upsert(other)
             defer { HarnessRuntimeStore.shared.remove(id: other.id) }
             bench.move(to: bench.work)
@@ -322,7 +330,12 @@ struct HistoryHandoffTests {
             try await bench.idle()
             let process = taken ? 1 : 2
             let texts = try await bench.exchange(
-                "NEXT", "FINE", on: bench.work, message: taken ? 2 : 1, process: process)
+                "NEXT",
+                "FINE",
+                on: bench.work,
+                message: taken ? 2 : 1,
+                process: process
+            )
             if taken {
                 #expect(texts == ["NEXT"])
             } else {
@@ -455,7 +468,8 @@ struct HistoryHandoffTests {
             #expect(texts.first?.contains("W1-EDITED") == true)
 
             let file = OsaurusPaths.config().appendingPathComponent(
-                "harness-history/\(bench.chatId.uuidString.lowercased()).json")
+                "harness-history/\(bench.chatId.uuidString.lowercased()).json"
+            )
             #expect(FileManager.default.fileExists(atPath: file.path))
             store.forget(chatIds: [bench.chatId])
             #expect(!FileManager.default.fileExists(atPath: file.path))
@@ -469,7 +483,8 @@ struct HistoryHandoffTests {
             try bench.work.writeSessionFile(bench.chatId)
             try await bench.exchange("W1", "R1", on: bench.work)
             let file = OsaurusPaths.config().appendingPathComponent(
-                "harness-history/\(bench.chatId.uuidString.lowercased()).json")
+                "harness-history/\(bench.chatId.uuidString.lowercased()).json"
+            )
             try Data("{".utf8).write(to: file)
             HistoryHandoffStore.shared.reloadForTesting()
             #expect(await bench.chat.historyHandoffPreview() == nil)
@@ -501,7 +516,9 @@ struct HistoryHandoffTests {
             let seen = Dictionary(uniqueKeysWithValues: turns.map { ($0.id.uuidString, $0.fingerprint) })
             store.sent(
                 .init(owner: forgets, sessionId: id, message: UUID(), turns: seen, settlesChoice: true),
-                chatId: bench.chatId, session: session)
+                chatId: bench.chatId,
+                session: session
+            )
             #expect(unseen(turns, forgets, .present) == 2)
             store.taken(bench.chatId)
             #expect(unseen(turns, forgets, .present) == 0)
@@ -513,7 +530,10 @@ struct HistoryHandoffTests {
 
     // MARK: - Condensing
 
-    @Test("a compaction model condenses the older part, and its failure changes nothing else", arguments: [true, false])
+    @Test(
+        "a compaction model condenses the older part, and its failure changes nothing else",
+        arguments: [true, false]
+    )
     func condensing(works: Bool) async throws {
         try await withBench { bench in
             bench.chat.turns = (1 ... 30).flatMap { n in
@@ -539,7 +559,11 @@ struct HistoryHandoffTests {
         try await withBench { bench in
             #expect(ContextCompactionService.usesChatModelFallback())
             let text = try await ContextCompactionService.shared.condenseForHandoff(
-                "x", sessionId: nil, agentId: bench.agentId, seconds: 1)
+                "x",
+                sessionId: nil,
+                agentId: bench.agentId,
+                seconds: 1
+            )
             #expect(text == nil)
         }
     }
@@ -592,10 +616,14 @@ struct HistoryHandoffTests {
                     HistoryHandoffNotice(session: bench.chat).readableColumnRow()
                     Color.clear.frame(height: 1)
                 }
-                .frame(width: 640).fixedSize())
+                .frame(width: 640).fixedSize()
+            )
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 640, height: 100), styleMask: [.titled],
-                backing: .buffered, defer: false)
+                contentRect: NSRect(x: 0, y: 0, width: 640, height: 100),
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: false
+            )
             window.isReleasedWhenClosed = false
             defer { window.close() }
             window.contentView = view

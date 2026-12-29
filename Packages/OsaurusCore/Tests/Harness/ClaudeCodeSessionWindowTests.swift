@@ -55,7 +55,8 @@ struct ClaudeCodeSessionWindowTests {
 
     private func held(_ began: Double?, _ ended: Double?, _ turns: [HistoryTurn]) -> [String] {
         ClaudeCodeSessionWindow(
-            began: began.map(line.start.addingTimeInterval), ended: ended.map(line.start.addingTimeInterval)
+            began: began.map(line.start.addingTimeInterval),
+            ended: ended.map(line.start.addingTimeInterval)
         )
         .held(turns).filter(\.isUser).map(\.text)
     }
@@ -64,7 +65,8 @@ struct ClaudeCodeSessionWindowTests {
         let found = try window(
             SessionLines.undated + line.message(1.25) + line.message(50, type: "assistant") + line.message(75)
                 // A later launch that got no message.
-                + line.message(900, type: "system") + SessionLines.undated)
+                + line.message(900, type: "system") + SessionLines.undated
+        )
         #expect(seconds(found?.began) == 1.25)
         #expect(seconds(found?.ended) == 75)
     }
