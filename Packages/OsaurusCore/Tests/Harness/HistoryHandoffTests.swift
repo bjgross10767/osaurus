@@ -582,6 +582,33 @@ struct HistoryHandoffTests {
         #expect(Set(all).count == 5)
     }
 
+    /// Off screen: the window is never shown.
+    @Test("the line comes up by itself above the composer, and goes once the history is sent")
+    func theLineAppears() async throws {
+        try await withBench { bench in
+            bench.move(to: bench.work)
+            let view = NSHostingView(
+                rootView: VStack(spacing: 0) {
+                    HistoryHandoffNotice(session: bench.chat).readableColumnRow()
+                    Color.clear.frame(height: 1)
+                }
+                .frame(width: 640).fixedSize())
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 640, height: 100), styleMask: [.titled],
+                backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = view
+            func height() -> CGFloat {
+                window.layoutIfNeeded()
+                return view.fittingSize.height
+            }
+            try await waitUntil { height() > 10 }
+            try await bench.exchange("NEXT", "FINE", on: bench.work)
+            try await waitUntil { height() < 2 }
+        }
+    }
+
     @Test func theLineRenders() throws {
         let runtime = HarnessRuntime(name: "Claude Code Work", kind: .claudeCode)
         let row = HistoryHandoffRow(

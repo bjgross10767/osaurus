@@ -46,7 +46,9 @@ struct HistoryHandoffNotice: View {
     }
 
     var body: some View {
-        Group {
+        // A stack, not a `Group`: with nothing in it a `Group` is no view at
+        // all, and its `task` would never run.
+        VStack(spacing: 0) {
             // The runtime can change a moment before the new preview is in.
             if let preview, let chatId = session.sessionId,
                 session.historyDestination.map(HistoryOwner.init) == preview.owner
