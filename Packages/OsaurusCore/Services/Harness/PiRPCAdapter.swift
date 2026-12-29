@@ -129,7 +129,8 @@ final class PiRPCCodec: HarnessCodec {
         messageStartedAt = nil
         lastStopReason = nil
 
-        var command: [String: Any] = ["id": id, "type": "prompt", "message": message.text]
+        let text = [message.background, message.text].compactMap { $0 }.joined(separator: "\n\n")
+        var command: [String: Any] = ["id": id, "type": "prompt", "message": text]
         if !message.images.isEmpty {
             command["images"] = message.images.map {
                 ["type": "image", "data": $0.data.base64EncodedString(), "mimeType": $0.mimeType]

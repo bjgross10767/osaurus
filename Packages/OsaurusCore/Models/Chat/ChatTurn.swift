@@ -80,6 +80,8 @@ final class ChatTurn: ObservableObject, Identifiable {
     /// A reply another device is streaming into this chat, shown until its
     /// message arrives. Never saved.
     var isRemotePreview = false
+    /// The store has no date for it, so `createdAt` is when it was loaded.
+    var isUndated = false
     /// Cached `visibleContent` — the display cleaners (leaked action JSON,
     /// Gemini metadata, channel label) are O(n·braces) and the property is
     /// read several times per block build on the main thread. Invalidated

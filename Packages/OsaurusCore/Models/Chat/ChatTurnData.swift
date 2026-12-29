@@ -385,6 +385,7 @@ extension ChatTurn {
             id: data.id,
             createdAt: data.createdAt ?? Date()
         )
+        self.isUndated = data.createdAt == nil
         self.toolCalls = data.toolCalls
         self.toolCallId = data.toolCallId
         self.toolResults = data.toolResults

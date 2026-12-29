@@ -110,6 +110,7 @@ actor HarnessSession {
     var isBusy: Bool { turn != nil || codec?.isTurnRunning == true }
     private var hasSentTurn: Bool { turn.map { !$0.isOwn } ?? false }
     var hasLiveProcess: Bool { process?.isRunning ?? false }
+    var launchedRuntime: HarnessRuntime? { launchedFingerprint?.runtime }
     var runtimeId: UUID? { launchedFingerprint?.runtime.id }
     var agentId: UUID? { launchedFingerprint?.agentId }
     /// The folder the last launched process started in, kept after it exits
@@ -522,12 +523,24 @@ actor HarnessSession {
     private func failTurn(_ error: HarnessError) async {
         guard var current = turn else { return }
         if current.freshProcess, !current.retried, !current.sawOutput,
-            let message = current.message, var context = current.context,
+            var message = current.message, var context = current.context,
             let mode = (adapter ?? HarnessAdapters.adapter(for: context.runtime))
                 .retryMode(after: error, context: context)
         {
             context.sessionMode = mode
             current.retried = true
+            if mode == .forceNew, let other = message.ifSessionIsNew {
+                message.background = other.text
+                if other.text != nil {
+                    let notice = L(
+                        "%@ couldn't continue its earlier session. This chat's earlier messages were sent to a new one.")
+                    current.continuation.yield(
+                        .notice(String(format: notice, context.runtime.displayName), isError: false))
+                }
+            } else if mode == .forceResume, let other = message.ifSessionExists {
+                message.background = other.text
+            }
+            current.message = message
             turn = current
             await shutdownProcess(grace: 1)
             do {

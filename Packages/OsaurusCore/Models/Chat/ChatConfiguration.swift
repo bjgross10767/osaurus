@@ -177,6 +177,11 @@ public struct ChatConfiguration: Codable, Equatable, Sendable {
     /// Default on, like `autoGenerateChatTitles`.
     public var generateFollowUpSuggestions: Bool
 
+    // MARK: - Moving Between Harnesses
+    /// What Claude Code or Pi gets of a chat it hasn't seen. Not declarative:
+    /// it decides whether one account's conversation goes to another.
+    public var historyHandoff: HistoryHandoffMode
+
     // MARK: - File History
     /// How long per-chat file change history (the undo journal) is kept.
     /// Default keeps it until the chat is deleted, with no size cap.
@@ -200,6 +205,7 @@ public struct ChatConfiguration: Codable, Equatable, Sendable {
         warmModelsOnLoad: Bool = true,
         autoGenerateChatTitles: Bool = true,
         generateFollowUpSuggestions: Bool = true,
+        historyHandoff: HistoryHandoffMode = .summary,
         fileHistoryRetention: FileHistoryRetention = .keepUntilChatDeleted
     ) {
         self.hotkey = hotkey
@@ -219,6 +225,7 @@ public struct ChatConfiguration: Codable, Equatable, Sendable {
         self.warmModelsOnLoad = warmModelsOnLoad
         self.autoGenerateChatTitles = autoGenerateChatTitles
         self.generateFollowUpSuggestions = generateFollowUpSuggestions
+        self.historyHandoff = historyHandoff
         self.fileHistoryRetention = fileHistoryRetention
     }
 
@@ -245,6 +252,8 @@ public struct ChatConfiguration: Codable, Equatable, Sendable {
             try container.decodeIfPresent(Bool.self, forKey: .autoGenerateChatTitles) ?? true
         generateFollowUpSuggestions =
             try container.decodeIfPresent(Bool.self, forKey: .generateFollowUpSuggestions) ?? true
+        historyHandoff =
+            (try? container.decodeIfPresent(HistoryHandoffMode.self, forKey: .historyHandoff)) ?? .summary
         fileHistoryRetention =
             try container.decodeIfPresent(FileHistoryRetention.self, forKey: .fileHistoryRetention)
             ?? .keepUntilChatDeleted

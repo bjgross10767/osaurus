@@ -208,6 +208,7 @@ public final class AgentManager: ObservableObject {
         // work that read `AgentManager.shared`, which is still mid-
         // initialization here (a recursive dispatch_once traps).
         Task { @MainActor [weak self] in
+            HistoryHandoffStore.shared.trackingSince()
             self?.migrateClaudeCodeModelsToHarness()
             self?.reassignDuplicateAddressesInBackground()
         }

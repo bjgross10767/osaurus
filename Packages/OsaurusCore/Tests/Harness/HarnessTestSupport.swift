@@ -172,6 +172,7 @@ struct ScriptedClaude {
             n=1
             while [ -f "$FAKE_DIR/in.$n" ]; do n=$((n+1)); done
             touch "$FAKE_DIR/in.$n" "$FAKE_DIR/out.$n"
+            printf '%s\n' "$*" > "$FAKE_DIR/args.$n"
             (
               seen=0
               while kill -0 $$ 2>/dev/null; do
@@ -179,7 +180,10 @@ struct ScriptedClaude {
                 if [ "$total" -gt "$seen" ]; then
                   sed -n "$((seen+1)),${total}p" "$FAKE_DIR/out.$n"
                   seen=$((total))
-                  if grep -q '^__EXIT__$' "$FAKE_DIR/out.$n"; then kill -9 $$; fi
+                  if grep -q '^__EXIT__$' "$FAKE_DIR/out.$n"; then
+                    cat "$FAKE_DIR/err.$n" >&2 2>/dev/null
+                    kill -9 $$
+                  fi
                 fi
                 sleep 0.02
               done
@@ -218,6 +222,12 @@ struct ScriptedClaude {
         try handle.write(contentsOf: Data((lines.joined(separator: "\n") + "\n").utf8))
     }
 
+    /// Ends the process with an error, as the CLI does for a bad session id.
+    func fail(_ message: String, process: Int = 1) throws {
+        try Data(message.utf8).write(to: directory.appendingPathComponent("err.\(process)"))
+        try emit(Self.exit, process: process)
+    }
+
     /// What the process read on stdin so far.
     func received(process: Int = 1) -> [[String: Any]] {
         let url = directory.appendingPathComponent("in.\(process)")
@@ -237,6 +247,29 @@ struct ScriptedClaude {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
         throw HarnessError.launchFailed(runtime: "Fake Claude", detail: "message \(n) never arrived")
+    }
+
+    /// The text blocks of the n-th user message.
+    func texts(_ n: Int = 1, process: Int = 1) async throws -> [String] {
+        _ = try await message(n, process: process)
+        let record = received(process: process).filter { $0["type"] as? String == "user" }[n - 1]
+        let content = (record["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+        return content.compactMap { $0["text"] as? String }
+    }
+
+    func arguments(process: Int = 1) -> String {
+        (try? String(contentsOf: directory.appendingPathComponent("args.\(process)"), encoding: .utf8)) ?? ""
+    }
+
+    /// The file Claude Code keeps a session in.
+    func writeSessionFile(_ id: UUID) throws {
+        let project = directory.appendingPathComponent("projects/p", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try Data().write(to: project.appendingPathComponent("\(id.uuidString.lowercased()).jsonl"))
+    }
+
+    func removeSessionFiles() throws {
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("projects"))
     }
 
     // MARK: Frames, as CLI 2.1.356 writes them

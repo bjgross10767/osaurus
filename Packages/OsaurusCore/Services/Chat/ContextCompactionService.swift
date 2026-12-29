@@ -886,3 +886,60 @@ final class ContextCompactionService {
         )
     }
 }
+
+// MARK: - Condensing a history handoff
+
+extension ContextCompactionService {
+    /// Condenses the older part of a chat that moves to a harness
+    /// (`HistoryHandoff`), on the configured compaction model only. Returns
+    /// nil when none is set, or when it is a local model that isn't loaded:
+    /// a switch never loads one. Throws after `seconds`.
+    func condenseForHandoff(
+        _ transcript: String,
+        sessionId: UUID?,
+        agentId: UUID,
+        seconds: Double
+    ) async throws -> String? {
+        guard let modelId = Self.effectiveModelIdentifier(fallback: nil) else { return nil }
+        let route = ModelServiceRouter.resolve(
+            requestedModel: modelId,
+            services: localServices,
+            remoteServices: RemoteProviderManager.shared.connectedServices()
+        )
+        guard case .service(let service, _) = route else { throw ContextCompactionError.modelUnavailable(modelId) }
+        if service is MLXService {
+            let resident = await ModelRuntime.shared.residentModelNames()
+            guard ChatWarmupController.isSelectedModelResident(modelId, in: resident) else { return nil }
+        }
+
+        let messages = [
+            ChatMessage(role: "system", content: Self.systemPrompt),
+            ChatMessage(role: "user", content: Self.userPrompt(transcript: transcript)),
+        ]
+        let remote = ChatEngine.remoteConnectionInfo(for: service, runAsRemoteAgent: false, model: modelId)
+        let parameters = Self.summaryParameters(
+            sessionId: sessionId, requestSource: .chatUI, remote: remote != nil, modelId: modelId)
+        let probe = remote != nil ? WireTransportProbe() : nil
+        let context = InsightsLogContext(
+            source: .chatUI, sessionId: sessionId, agentId: agentId, connection: remote?.info, probe: probe)
+        let startedAt = Date()
+        func log(_ response: String?, _ error: String?) {
+            Self.logToInsights(
+                model: modelId, messages: messages, response: response, startedAt: startedAt,
+                temperature: parameters.temperature, maxTokens: parameters.maxTokens, error: error, context: context)
+        }
+        do {
+            let text = try await CompactionDeadline.run(waitingSeconds: seconds) { _ in
+                try await WireTransportProbe.$current.withValue(probe) {
+                    try await service.generateOneShot(
+                        messages: messages, parameters: parameters, requestedModel: modelId)
+                }
+            }
+            log(text, nil)
+            return text
+        } catch {
+            if !(error is CancellationError) { log(nil, error.localizedDescription) }
+            throw error
+        }
+    }
+}

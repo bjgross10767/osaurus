@@ -98,10 +98,23 @@ public struct HarnessImage: Sendable, Equatable {
 }
 
 /// The newest user message — the only thing a harness receives per turn; it
-/// keeps its own history.
+/// keeps its own history. One that moved here mid-chat also gets what it
+/// missed, as `background`.
 public struct HarnessUserMessage: Sendable, Equatable {
+    /// A background to use instead after a relaunch; nil text for none.
+    public struct RetryBackground: Sendable, Equatable {
+        public var text: String?
+    }
+
     public var text: String
     public var images: [HarnessImage]
+    /// Earlier turns of the chat (`HistoryHandoff`), kept apart from what the
+    /// person wrote.
+    public var background: String?
+    /// When the session to resume turns out not to exist.
+    public var ifSessionIsNew: RetryBackground?
+    /// When the session to create turns out to exist.
+    public var ifSessionExists: RetryBackground?
 
     public init(text: String, images: [HarnessImage] = []) {
         self.text = text

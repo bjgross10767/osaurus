@@ -118,7 +118,20 @@ extension ChatSession {
             secrets: { HarnessTurnDriver.secretsToMask(agentId: agentId, environment: environment, store: store) }
         )
 
+        // Which turns each harness has seen (`HistoryHandoffStore`).
+        let history = HistoryHandoffStore.shared
+        var handoff: HistoryHandoff?
+        let outbound = ownTurn == nil ? turns.last { $0.role == .user }?.id : nil
         var messageTaken = false
+        let owner = ownTurn == nil ? runtime.map(HistoryOwner.init) : nil
+        if let owner { history.runBegan(runId, chatId: chatId, owner: owner) }
+        func endHistoryRun() {
+            guard let owner else { return }
+            history.runEnded(runId, chatId: chatId, owner: owner, untaken: messageTaken ? nil : outbound)
+        }
+        defer { endHistoryRun() }
+
+        var failed = false
         var resends = 0
         while true {
             do {
@@ -129,6 +142,9 @@ extension ChatSession {
                     guard let claimed = await ownTurn.session.claim(ownTurn.id) else { return }
                     session = ownTurn.session
                     stream = claimed
+                    if let owner = await session.launchedRuntime.map(HistoryOwner.init) {
+                        history.noteOwnReply(turn.id, chatId: chatId, owner: owner)
+                    }
                     ConversationEventLog.shared.record(
                         sessionId: chatId,
                         text: L("Continued after a background task"),
@@ -146,9 +162,26 @@ extension ChatSession {
 
                     session = await HarnessSessionManager.shared.session(for: chatId)
                     let previousFolder = await session.launchedWorkingDirectory
-                    let message = HarnessTurnDriver.userMessage(text: prompt, attachments: attachments)
+                    var message = HarnessTurnDriver.userMessage(text: prompt, attachments: attachments)
                     try checkPhoneKey()
+                    if handoff == nil {
+                        handoff = await prepareHistoryHandoff(
+                            runtime: runtime,
+                            context: context,
+                            session: session,
+                            prompt: prompt,
+                            reply: turn.id,
+                            runId: runId
+                        )
+                        guard isRunActive(runId) else { return }
+                        // It may have ended while a model condensed.
+                        try checkPhoneKey()
+                    }
+                    message.background = handoff?.background
+                    message.ifSessionIsNew = handoff?.ifSessionIsNew
+                    message.ifSessionExists = handoff?.ifSessionExists
                     stream = try await session.send(message, context: context)
+                    if let handoff { history.sent(handoff.delivery, chatId: chatId, session: session) }
                     if isRunActive(runId) { hostTurnSession = session }
 
                     let newFolder = context.workingDirectory.standardizedFileURL.path
@@ -227,6 +260,7 @@ extension ChatSession {
                         HarnessContextUsageStore.shared.update(chatId: chatId, reading: usage, persist: false)
                     case .messageTaken:
                         messageTaken = true
+                        history.taken(chatId)
                         noteHostTurnTaken()
                     case .turnCompleted, .turnFailed, .ownTurnEnded:
                         // The session ends the stream for these.
@@ -238,6 +272,7 @@ extension ChatSession {
                 break
             } catch {
                 guard isRunActive(runId) else { break }
+                if ownTurn == nil { history.notTaken(chatId) }
                 // The harness never got the person's message: send it again
                 // rather than leave it behind. Host text goes back to its sender.
                 if ownTurn == nil, !isHostTurnRun, !messageTaken, !harnessReplyHasOutput,
@@ -250,10 +285,16 @@ extension ChatSession {
                     break
                 }
                 await processor.finalize()
+                failed = turn.contentIsBlank
                 failHarnessTurn(error, on: turn)
                 break
             }
         }
+
+        endHistoryRun()
+        // Only an error message: nothing to tell another harness.
+        if failed { history.skip(turn.id, chatId: chatId) }
+        if let runtime, messageTaken { await noteHistorySessionFile(runtime, chatId: chatId) }
 
         if sawContextUsage { HarnessContextUsageStore.shared.flush() }
 

@@ -283,6 +283,7 @@ final class ChatSessionsManager: ObservableObject {
         Task { await HarnessSessionManager.shared.close(chatId: id) }
         HarnessContextUsageStore.shared.remove(chatIds: [id])
         ClaudeCodeSessionIdStore.shared.forget(chatIds: [id])
+        HistoryHandoffStore.shared.forget(chatIds: [id])
     }
 
     /// Delete every session owned by an agent. Strict ownership match, unlike
@@ -326,6 +327,7 @@ final class ChatSessionsManager: ObservableObject {
         }
         HarnessContextUsageStore.shared.remove(chatIds: ids)
         ClaudeCodeSessionIdStore.shared.forget(chatIds: ids)
+        HistoryHandoffStore.shared.forget(chatIds: ids)
         await withCheckedContinuation { continuation in
             ChatSessionStore.deleteBatch(ids: ids) {
                 continuation.resume()

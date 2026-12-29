@@ -303,6 +303,7 @@ final class ClaudeCodeHarnessCodec: HarnessCodec {
                 ],
             ])
         }
+        if let background = message.background { content.append(["type": "text", "text": background]) }
         content.append(["type": "text", "text": message.text])
         closeMessage()
         let id = UUID().uuidString.lowercased()
