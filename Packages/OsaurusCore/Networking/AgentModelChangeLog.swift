@@ -99,8 +99,17 @@ struct AgentModelChange: Encodable {
 /// Unlike a change over HTTP, one made here goes through without its line.
 @MainActor
 enum AgentModelChanges {
-    /// Who makes the changes of this task. Nil: they are not recorded here.
-    @TaskLocal static var source: AgentModelChangeSource? = .mac
+    /// Who makes the changes under way. Nil: they are not recorded here.
+    private static var source: AgentModelChangeSource? = .mac
+
+    /// Runs `body`, whose saves are made by `source`. It can't suspend, and a
+    /// task started inside it runs after it, so neither takes the source along.
+    static func from<T>(_ source: AgentModelChangeSource?, _ body: () throws -> T) rethrows -> T {
+        let outer = self.source
+        self.source = source
+        defer { self.source = outer }
+        return try body()
+    }
 
     static let inheritedName = "default for all agents that inherit"
 
@@ -282,27 +291,37 @@ enum AgentModelChangeLog {
     }
 
     /// Adds `line` in one write and waits until it is on disk. A symlink in
-    /// the file's place is refused, not followed.
+    /// the place of the file or its folder is refused, not followed.
     static func append(_ line: Data, to file: URL) throws {
         func check(_ succeeded: Bool) throws {
             guard succeeded else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
+        func restrict(_ descriptor: Int32, _ type: mode_t, to mode: mode_t) throws -> stat {
+            var info = stat()
+            try check(fstat(descriptor, &info) == 0)
+            guard info.st_mode & S_IFMT == type else { throw POSIXError(.EFTYPE) }
+            if info.st_mode & 0o777 != mode { try check(fchmod(descriptor, mode) == 0) }
+            return info
+        }
+        let folder = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(
-            at: file.deletingLastPathComponent(),
+            at: folder,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        let descriptor = open(
-            file.path,
+        let directory = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        try check(directory >= 0)
+        defer { close(directory) }
+        _ = try restrict(directory, S_IFDIR, to: 0o700)
+        let descriptor = openat(
+            directory,
+            file.lastPathComponent,
             O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
             0o600
         )
         try check(descriptor >= 0)
         defer { close(descriptor) }
-        var info = stat()
-        try check(fstat(descriptor, &info) == 0)
-        guard info.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.EFTYPE) }
-        if info.st_mode & 0o777 != 0o600 { try check(fchmod(descriptor, 0o600) == 0) }
+        let info = try restrict(descriptor, S_IFREG, to: 0o600)
 
         var entry = line + Data("\n".utf8)
         if info.st_size > 0 {
@@ -314,6 +333,7 @@ enum AgentModelChangeLog {
         let written = entry.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
         try check(written >= 0)
         guard written == entry.count else { throw POSIXError(.ENOSPC) }
-        try check(fsync(descriptor) == 0)
+        // `fsync` alone leaves the bytes in the drive's cache on macOS.
+        try check(fcntl(descriptor, F_FULLFSYNC) != -1 || fsync(descriptor) == 0)
     }
 }

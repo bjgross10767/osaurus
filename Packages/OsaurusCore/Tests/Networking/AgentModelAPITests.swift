@@ -51,6 +51,30 @@ struct AgentModelAPIBodyTests {
         #expect(reply.status == .badRequest)
         #expect("\(reply)".contains("invalid_request"))
     }
+
+    /// `屁` is 0x5C41: its byte 0x5C looks like an escape, which would hide a
+    /// repeated key from the count.
+    @Test func refusesABodyThatIsNotUTF8() throws {
+        let text = #"{"runtime_id":null,"runtime_id":"\#(UUID())","model":"屁"}"#
+        let plain = #"{"runtime_id":null,"model":"x"}"#
+        #expect(pick(plain) != nil)
+        for encoding in [String.Encoding.utf16LittleEndian, .utf16BigEndian, .utf16, .utf32LittleEndian] {
+            for body in [text, plain] {
+                let data = try #require(body.data(using: encoding))
+                #expect((try? AgentModelAPI.pick(from: data).get()) == nil, "\(encoding)")
+            }
+        }
+    }
+
+    @Test func refusesALargeBody() {
+        func reply(padding: Int) -> ModelsAPIReply? {
+            let body = #"{"runtime_id":null,"model":"x"}"# + String(repeating: " ", count: padding)
+            guard case .failure(let reply) = AgentModelAPI.pick(from: Data(body.utf8)) else { return nil }
+            return reply
+        }
+        #expect(reply(padding: 16 * 1024 - 31) == nil)
+        #expect(reply(padding: 16 * 1024 - 30)?.status == .payloadTooLarge)
+    }
 }
 
 @Suite(.serialized)
@@ -81,7 +105,7 @@ struct AgentModelAPITests {
             agentId = agent.id
             // The shared one checks each runtime that is added.
             HarnessRuntimeAvailability.shared.check = { _ in .ready }
-            AgentModelChanges.$source.withValue(nil) {
+            AgentModelChanges.from(nil) {
                 for runtime in [claude, other, pi] { HarnessRuntimeStore.shared.upsert(runtime) }
             }
             AgentManager.shared.add(agent)
@@ -107,7 +131,7 @@ struct AgentModelAPITests {
         func change(recorded: Bool = false, _ body: (inout Agent) -> Void) {
             var agent = agent
             body(&agent)
-            AgentModelChanges.$source.withValue(recorded ? .mac : nil) { AgentManager.shared.update(agent) }
+            AgentModelChanges.from(recorded ? .mac : nil) { AgentManager.shared.update(agent) }
         }
 
         func get() async throws -> [String: Any] {
@@ -446,6 +470,115 @@ struct AgentModelAPITests {
         }
     }
 
+    @Test func aChatWithARemoteAgent_isNotFound() async throws {
+        try await withFixture { f in
+            let phone = PhoneChat(agent: f.agentId)
+            phone.session.applyPickerItems(f.items)
+            #expect(phone.session.pinModelForRun("agent-model/a"))
+            phone.session.save()
+            phone.session.headlessRemoteAgentBinding = .init(providerId: UUID(), effectiveModel: nil)
+            let before = f.agent
+            self.expect(await f.put(nil, "agent-model/b", chat: phone.id), 404, "chat_not_found")
+            #expect(f.agent == before && phone.session.selectedModel == "agent-model/a")
+            phone.session.headlessRemoteAgentBinding = nil
+            _ = try Fixture.object(await f.put(nil, "agent-model/b", chat: phone.id), 200)
+        }
+    }
+
+    /// A message sent to a closed chat waits its turn with a copy of the chat.
+    @Test(arguments: [false, true]) func aQueuedMessage_runsOnTheModelPickedMeanwhile(picked: Bool) async throws {
+        try await withFixture { f in
+            let chat = try f.chat(model: "agent-model/a")
+            let context = ExecutionContext(reattaching: chat)
+            let state = BackgroundTaskState(
+                id: context.id,
+                taskTitle: "Queued",
+                agentId: f.agentId,
+                chatSession: context.chatSession,
+                executionContext: context,
+                status: .queued,
+                currentStep: "Queued"
+            )
+            BackgroundTaskManager.shared.registerTaskForTesting(state)
+            defer { BackgroundTaskManager.shared.finalizeTask(state.id) }
+            if picked { _ = try Fixture.object(await f.put(nil, "agent-model/b", chat: chat.id), 200) }
+            await f.holdItems()
+            await context.prepare()
+            context.chatSession.applyPickerItems(f.items)
+            let expected = picked ? "agent-model/b" : "agent-model/a"
+            #expect(context.chatSession.selectedModel == expected)
+            context.chatSession.isDirty = true
+            context.chatSession.save()
+            #expect(ChatSessionsManager.shared.session(for: chat.id)?.selectedModel == expected)
+            let stored = await ChatSessionStore.loadAsync(id: chat.id)
+            #expect(stored?.selectedModel == expected)
+        }
+    }
+
+    // MARK: - The sign-in check
+
+    /// The last answer is a day old, and the runtime is signed out since.
+    @Test func anOldReady_isCheckedAgainBeforeAPick() async throws {
+        try await withFixture { f in
+            #expect(f.availability.state(of: f.claude.id) == .ready)
+            f.availability.check = { _ in
+                try? await Task.sleep(for: .milliseconds(300))
+                return .needsSignIn
+            }
+            f.availability.now = { Date(timeIntervalSinceNow: 86_400) }
+            self.expect(await f.put(f.claude.id, "opus"), 409, "runtime_needs_sign_in")
+            #expect(f.agent.runtime == nil)
+        }
+    }
+
+    /// Nothing is known yet; then the caller doesn't wait for the answer.
+    @Test func aPickWaitsForTheFirstCheck_andHangingUpSavesNothing() async throws {
+        try await withFixture { f in
+            for hangsUp in [false, true] {
+                let slow = HarnessRuntimeAvailability(observeRuntimeChanges: false)
+                slow.check = { _ in
+                    try? await Task.sleep(for: .milliseconds(1000))
+                    return .needsSignIn
+                }
+                let body = Data(#"{"runtime_id":"\#(f.claude.id)","model":"opus"}"#.utf8)
+                let id = f.agentId
+                let request = Task { @MainActor in
+                    await AgentModelAPI.respond(agentId: id, body: body, availability: slow)
+                }
+                if hangsUp {
+                    try await Task.sleep(for: .milliseconds(200))
+                    request.cancel()
+                    _ = await request.value
+                } else {
+                    self.expect(await request.value, 409, "runtime_needs_sign_in")
+                }
+                #expect(f.agent.runtime == nil)
+                #expect(try self.records().isEmpty)
+            }
+        }
+    }
+
+    @Test func aPickThatIsMade_waitsForNoOtherCheck() async throws {
+        try await withFixture { f in
+            let slow = HarnessRuntimeAvailability(observeRuntimeChanges: false)
+            slow.check = { _ in
+                try? await Task.sleep(for: .seconds(3))
+                return .ready
+            }
+            await f.holdItems()
+            let clock = ContinuousClock()
+            let start = clock.now
+            let reply = await AgentModelAPI.respond(
+                agentId: f.agentId,
+                body: Data(#"{"runtime_id":null,"model":"agent-model/b"}"#.utf8),
+                availability: slow
+            )
+            #expect(clock.now - start < .seconds(2))
+            let object = try Fixture.object(reply, 200)
+            #expect(self.rows(object)["Claude Test"]?["state"] as? String == "unknown")
+        }
+    }
+
     // MARK: - Runtime changes
 
     @Test func anAgentMovesInEveryDirection() async throws {
@@ -712,12 +845,96 @@ struct AgentModelAPITests {
         }
     }
 
+    /// Work a save starts, as an observer of it may, is not part of it.
+    @Test(arguments: [false, true]) func aTaskStartedByASave_isRecordedAsItsOwn(byDocument: Bool) async throws {
+        try await withFixture { f in
+            let id = f.agentId
+            var started: Task<Void, Never>?
+            let observer = NotificationCenter.default.addObserver(forName: .agentUpdated, object: nil, queue: nil) {
+                let changed = $0.object as? UUID
+                MainActor.assumeIsolated {
+                    guard changed == id, started == nil else { return }
+                    started = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(300))
+                        AgentManager.shared.updateDefaultModel(for: id, model: "agent-model/c")
+                    }
+                }
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            if byDocument {
+                var entry = AgentEntry(name: f.agent.name)
+                entry.runtime = "Claude Test"
+                var document = OsaurusConfigDocument()
+                document.agents = [entry]
+                _ = await ConfigApplier.apply(document: document, prune: false)
+            } else {
+                _ = try Fixture.object(await f.put(f.claude.id, "haiku"), 200)
+            }
+            await (try #require(started)).value
+            let sources = try self.records().map { $0["source"] as? String }
+            #expect(sources == [byDocument ? "config_apply" : "http", "mac"])
+        }
+    }
+
+    @Test func anAgentADocumentAdds_hasNoLine() async throws {
+        try await withFixture { f in
+            var entry = AgentEntry(name: "Added \(UUID().uuidString)")
+            entry.runtime = "Claude Test"
+            var document = OsaurusConfigDocument()
+            document.agents = [entry]
+            _ = await ConfigApplier.apply(document: document, prune: false)
+            let added = try #require(AgentManager.shared.agents.first { $0.name == entry.name })
+            #expect(added.runtime == .harness(f.claude.id))
+            #expect(try self.records().isEmpty)
+            _ = await AgentManager.shared.delete(id: added.id)
+        }
+    }
+
+    @Test func anAgentThatCannotBeSaved_isNotChanged() async throws {
+        try await withFixture { f in
+            let chat = try f.chat(model: "agent-model/a")
+            #expect(AgentStore.isSaved(f.agentId))
+            let folder = OsaurusPaths.agents().path
+            func allow(_ mode: Int) throws {
+                try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: folder)
+            }
+            try allow(0o500)
+            defer { try? allow(0o700) }
+            for (runtime, model) in [(nil, "agent-model/b"), (f.claude.id, "haiku")] as [(UUID?, String)] {
+                let lines = try self.records().count
+                self.expect(await f.put(runtime, model, chat: chat.id), 500, "save_failed")
+                #expect(f.agent.runtime == nil && f.agent.defaultModel == "agent-model/a")
+                #expect(f.agent.claudeCode?.model == "opus")
+                #expect(ChatSessionsManager.shared.session(for: chat.id)?.selectedModel == "agent-model/a")
+                // The line was there first, so the way back has one too.
+                let new = try self.records().dropFirst(lines)
+                #expect(new.count == 2)
+                #expect(new.first?["old"] as? NSDictionary == new.last?["new"] as? NSDictionary)
+                #expect(new.first?["new"] as? NSDictionary == new.last?["old"] as? NSDictionary)
+            }
+            try allow(0o700)
+            _ = try Fixture.object(await f.put(nil, "agent-model/b", chat: chat.id), 200)
+        }
+    }
+
+    @Test func aLinkedRecordFolder_isRefused() async throws {
+        try await withFixture { f in
+            let folder = AgentModelChangeLog.file().deletingLastPathComponent()
+            let elsewhere = OsaurusPaths.root().appendingPathComponent("elsewhere")
+            try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: elsewhere)
+            self.expect(await f.put(nil, "agent-model/b"), 500, "record_failed")
+            #expect(f.agent.defaultModel == "agent-model/a")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
+        }
+    }
+
     @Test func theBuiltInAgentsAndInheritedDefaultsAreRecorded() async throws {
         try await withFixture { f in
             let manager = AgentManager.shared
             let (start, architect) = (DefaultAgentConfigurationStore.load(), ArchitectConfigurationStore.load())
             let chat = ChatConfigurationStore.load()
-            AgentModelChanges.$source.withValue(nil) {
+            AgentModelChanges.from(nil) {
                 var chat = chat
                 chat.defaultModel = "agent-model/a"
                 ChatConfigurationStore.save(chat)
@@ -750,7 +967,7 @@ struct AgentModelAPITests {
                 #expect((last["new"] as? [String: Any])?["provider"] as? String == "Pi Test")
             }
             #expect(try self.records().count == 4)
-            AgentModelChanges.$source.withValue(nil) {
+            AgentModelChanges.from(nil) {
                 DefaultAgentConfigurationStore.save(start)
                 ArchitectConfigurationStore.save(architect)
                 ChatConfigurationStore.save(chat)
@@ -882,6 +1099,7 @@ struct AgentModelAPITests {
             try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
         }
         #expect(try mode(folder) == 0o700 && mode(file) == 0o600)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
         let handle = try FileHandle(forWritingTo: file)
         try handle.seekToEnd()
         try handle.write(contentsOf: Data("ha".utf8))
@@ -889,6 +1107,7 @@ struct AgentModelAPITests {
         try AgentModelChangeLog.append(Data("two".utf8), to: file)
         try AgentModelChangeLog.append(Data("three".utf8), to: file)
         #expect(try String(contentsOf: file, encoding: .utf8) == "one\nha\ntwo\nthree\n")
+        #expect(try mode(folder) == 0o700)
     }
 
     @Test func theSystemLogNamesIdsOnly() {

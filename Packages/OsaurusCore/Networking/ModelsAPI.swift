@@ -421,7 +421,7 @@ enum ModelsAPI {
                 )
                 guard recorded else { return AgentModelChangeLog.notRecorded }
                 config.model = model
-                AgentModelChanges.$source.withValue(nil) {
+                AgentModelChanges.from(nil) {
                     manager.updateClaudeCodeConfig(config, for: agentId)
                 }
                 config = manager.effectiveClaudeCodeConfig(for: agentId)

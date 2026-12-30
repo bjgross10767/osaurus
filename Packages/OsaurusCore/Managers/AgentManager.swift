@@ -209,7 +209,7 @@ public final class AgentManager: ObservableObject {
         // initialization here (a recursive dispatch_once traps).
         Task { @MainActor [weak self] in
             HistoryHandoffStore.shared.trackingSince()
-            AgentModelChanges.$source.withValue(nil) { self?.migrateClaudeCodeModelsToHarness() }
+            AgentModelChanges.from(nil) { self?.migrateClaudeCodeModelsToHarness() }
             self?.reassignDuplicateAddressesInBackground()
         }
 

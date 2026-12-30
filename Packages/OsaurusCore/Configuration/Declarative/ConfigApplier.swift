@@ -93,9 +93,7 @@ enum ConfigApplier {
         let results = await TelemetryContext.$agentCreationOrigin.withValue(
             TelemetryContext.agentCreationOrigin ?? FeatureTelemetry.agentCreationOrigin(for: caller)
         ) {
-            await AgentModelChanges.$source.withValue(.configApply) {
-                await applyLocked(document: document, prune: prune, options: options)
-            }
+            await applyLocked(document: document, prune: prune, options: options)
         }
         if let caller {
             await ConfigHistoryRecorder.recordApply(
@@ -134,7 +132,10 @@ enum ConfigApplier {
         }
         // Before agents: `runtime:` may name a runtime this document adds.
         if let entries = document.harnessRuntimes {
-            results.append(contentsOf: await applyHarnessRuntimes(entries, prune: prune))
+            results.append(
+                contentsOf: await MainActor.run {
+                    AgentModelChanges.from(.configApply) { applyHarnessRuntimes(entries, prune: prune) }
+                })
         }
         if let section = document.defaultAgent {
             results.append(await applyDefaultAgent(section, pendingModelIds: document.models ?? []))
@@ -366,7 +367,7 @@ enum ConfigApplier {
             ConfigHarness.patch(&claudeCode, from: entry)
             config.claudeCode = claudeCode
         }
-        DefaultAgentConfigurationStore.save(config)
+        AgentModelChanges.from(.configApply) { DefaultAgentConfigurationStore.save(config) }
         if config.runtime != runtimeBefore || config.claudeCode != claudeCodeBefore {
             NotificationCenter.default.post(name: .agentUpdated, object: Agent.defaultId)
         }
@@ -417,7 +418,7 @@ enum ConfigApplier {
             config[keyPath: providerPath] = provider
             config[keyPath: namePath] = name
         }
-        ChatConfigurationStore.save(config)
+        AgentModelChanges.from(.configApply) { ChatConfigurationStore.save(config) }
         return ConfigApplyResult(section: section, target: section, status: .done)
     }
 
@@ -477,7 +478,7 @@ enum ConfigApplier {
         if desired.contextLengthCap.isSpecified {
             config.contextLengthCap = desired.contextLengthCap.valueOrNil
         }
-        if config != previous { ChatConfigurationStore.save(config) }
+        if config != previous { AgentModelChanges.from(.configApply) { ChatConfigurationStore.save(config) } }
         return ConfigApplyResult(section: "chat", target: "chat", status: .done)
     }
 
@@ -507,7 +508,7 @@ enum ConfigApplier {
                     return ConfigApplyResult(
                         section: "app", target: "app", status: .failed, message: "hotkey: shortcut unavailable")
                 }
-                ChatConfigurationStore.save(chat)
+                AgentModelChanges.from(.configApply) { ChatConfigurationStore.save(chat) }
             }
         }
         if let v = desired.startAtLogin {
@@ -579,7 +580,7 @@ enum ConfigApplier {
                 }
                 if var agent = existing {
                     let outcome = patch(&agent, from: entry, options: options, preparedFolder: preparedFolder)
-                    AgentManager.shared.update(agent)
+                    AgentModelChanges.from(.configApply) { AgentManager.shared.update(agent) }
                     if outcome.runtimeChanged {
                         let agentId = agent.id
                         Task { await HarnessSessionManager.shared.closeIdleSessions(agentId: agentId) }
@@ -616,7 +617,8 @@ enum ConfigApplier {
                     )
                     matchedIds.insert(agent.id)
                     let outcome = patch(&agent, from: entry, options: options, preparedFolder: preparedFolder)
-                    AgentManager.shared.update(agent)
+                    // Still the agent being added, which is no change of it.
+                    AgentModelChanges.from(nil) { AgentManager.shared.update(agent) }
                     applyRelay(entry.capabilities?.relayEnabled, to: agent.id)
                     // New agents join the Default spawn pool on create
                     // (`AgentManager.add`), so the orchestrator can run one

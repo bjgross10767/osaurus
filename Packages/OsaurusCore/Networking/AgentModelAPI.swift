@@ -21,6 +21,9 @@ enum AgentModelAPI {
     /// Longest wait for the runtimes' sign-in checks.
     static let checkTimeout: Duration = .seconds(5)
 
+    /// Largest body of a `PUT`; a real one is a few hundred bytes.
+    static let maxBodyBytes = 16 * 1024
+
     // MARK: - Feature flag
 
     private struct Announcement: Decodable { let announced: Bool }
@@ -120,7 +123,7 @@ enum AgentModelAPI {
         var chatId: UUID?
     }
 
-    /// The parsed body, or its 400. `runtime_id` and `model` must be there,
+    /// The parsed body, or its 400 (413 when too large to read). `runtime_id` and `model` must be there,
     /// null or not; a key the route doesn't know, or one given twice, is
     /// refused rather than guessed at.
     static func pick(from body: Data) -> Result<Pick, ModelsAPIReply> {
@@ -129,7 +132,14 @@ enum AgentModelAPI {
             "invalid_request",
             #"Expected {"runtime_id": "<uuid>" | null, "model": "<id>" | null, "chat_id": "<uuid>"}, chat_id optional."#
         )
-        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        guard body.count <= maxBodyBytes else {
+            return .failure(
+                ModelsAPI.error(.payloadTooLarge, "request_too_large", "The body is larger than \(maxBodyBytes) bytes.")
+            )
+        }
+        // The parser also reads UTF-16 and UTF-32, which `stringCount` can't.
+        guard !body.contains(0), String(data: body, encoding: .utf8) != nil,
+            let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
             Set(object.keys).isSubset(of: ["runtime_id", "model", "chat_id"]),
             let runtime = object["runtime_id"], let model = object["model"],
             object.values.allSatisfy({ $0 is String || $0 is NSNull }),
@@ -188,9 +198,13 @@ enum AgentModelAPI {
         var previous: Selection??
         if let pick {
             if let runtime = pick.runtimeId.flatMap(HarnessRuntimeStore.shared.runtime(id:)) {
-                await availability.check([runtime], timeout: checkTimeout)
+                await availability.check([runtime], timeout: checkTimeout, trustingReady: false)
             }
             let chat = await chat(pick.chatId, of: agentId)
+            // Whoever hung up also ended the wait above, so nothing is known.
+            guard !Task.isCancelled else {
+                return ModelsAPI.error(.requestTimeout, "cancelled", "The caller hung up, so nothing was changed.")
+            }
             let applied = apply(
                 pick,
                 to: agentId,
@@ -204,9 +218,15 @@ enum AgentModelAPI {
             }
         }
         if manager.lockedModel(for: agentId) == nil {
-            await availability.check(HarnessRuntimeStore.shared.all(), timeout: checkTimeout)
+            let runtimes = HarnessRuntimeStore.shared.all()
+            if pick == nil {
+                await availability.check(runtimes, timeout: checkTimeout)
+                if let refusal = agentRefusal(agentId) { return refusal }
+            } else {
+                // The pick is made: answer now, with the states known by now.
+                availability.refresh(runtimes)
+            }
         }
-        if let refusal = agentRefusal(agentId) { return refusal }
         var answer = answer(for: agentId, items: items, availability: availability)
         answer.previous = previous
         return ModelsAPI.encoded(answer)
@@ -379,6 +399,7 @@ enum AgentModelAPI {
             return refuse(.notFound, "chat_not_found", "This agent has no chat with that id on this Mac.")
         }
         let manager = AgentManager.shared
+        let agentBefore = manager.agent(for: agentId)
         let before = selection(of: agentId, items: items)
 
         // Is it something the picker offers?
@@ -436,17 +457,29 @@ enum AgentModelAPI {
         // On record first: a change nobody could be told of isn't made.
         let recorded = AgentModelChangeLog.record(
             agentId: agentId,
-            named: manager.agent(for: agentId)?.name,
+            named: agentBefore?.name,
             from: before,
             to: after,
             source: .http(.model)
         )
         guard recorded else { return .failure(AgentModelChangeLog.notRecorded) }
-        AgentModelChanges.$source.withValue(nil) {
+        AgentModelChanges.from(nil) {
             if changesRuntime || option != nil { manager.applyHarnessPick(option, for: agentId) }
             if option == nil, let model = pick.model, ownModel != model {
                 manager.updateDefaultModel(for: agentId, model: model)
             }
+        }
+        // Not on disk, it would be gone after a restart: undone, on record too.
+        if let agentBefore, before != after, !AgentStore.isSaved(agentId) {
+            AgentModelChanges.from(nil) { manager.update(agentBefore) }
+            _ = AgentModelChangeLog.record(
+                agentId: agentId,
+                named: agentBefore.name,
+                from: after,
+                to: before,
+                source: .http(.model)
+            )
+            return refuse(.internalServerError, "save_failed", "The agent could not be saved, so it was not changed.")
         }
         if option == nil, let model = pick.model, let chat {
             for copy in copies { copy.followModelPick(model) }

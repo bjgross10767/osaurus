@@ -53,6 +53,15 @@ public enum AgentStore {
         writeQueue.sync {}
     }
 
+    /// Agents whose last write failed. Used on `writeQueue` only.
+    private nonisolated(unsafe) static var failedWrites: Set<UUID> = []
+
+    /// Whether the last `save` of this agent reached the disk, once the
+    /// queued writes are done.
+    static func isSaved(_ id: UUID) -> Bool {
+        writeQueue.sync { !failedWrites.contains(id) }
+    }
+
     // MARK: - Public API
 
     // Decoded custom agents by id, populated by the first `loadAll` disk
@@ -417,7 +426,9 @@ public enum AgentStore {
                 ClassicResaveRecovery.recordWrite(data, to: url)
                 do {
                     try data.write(to: url, options: [.atomic])
+                    failedWrites.remove(agentId)
                 } catch {
+                    failedWrites.insert(agentId)
                     print("[Osaurus] Failed to save agent \(agentId): \(error)")
                 }
             }

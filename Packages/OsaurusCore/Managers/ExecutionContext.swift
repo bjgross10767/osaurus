@@ -259,8 +259,10 @@ public final class ExecutionContext: ObservableObject {
         // For reattached sessions, re-apply the persisted model now that
         // picker items are populated — the load() call in init may have
         // fallen back to the agent default because the picker was empty.
+        // The stored one of now: it may have been picked while this waited.
         if let pending = pendingReattachSession {
-            chatSession.restorePersistedModelSelection(pending.selectedModel)
+            let stored = ChatSessionsManager.shared.session(for: pending.id) ?? pending
+            chatSession.restorePersistedModelSelection(stored.selectedModel)
             pendingReattachSession = nil
         }
         // Headless dispatches follow the agent's current default model on

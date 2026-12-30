@@ -1225,7 +1225,7 @@ final class SyncManageFeed {
             case .setModel:
                 guard SyncHostRunner.canHost(agent) else { throw PhoneAgentEditing.EditError.notEditable }
                 let model = request.model?.trimmingCharacters(in: .whitespacesAndNewlines)
-                AgentModelChanges.$source.withValue(.sync) {
+                AgentModelChanges.from(.sync) {
                     AgentManager.shared.updateDefaultModel(for: agentId, model: (model?.isEmpty ?? true) ? nil : model)
                 }
             case .updateAgent:

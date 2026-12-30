@@ -18,7 +18,7 @@ import Testing
 
 @testable import OsaurusCore
 
-@Suite(.serialized)
+@Suite(.serialized, .agentManagerStorage)
 @MainActor
 struct ModelsAPITests {
 
@@ -725,9 +725,15 @@ struct ModelsAPITests {
                 await server.shutdown()
 
                 let lan = try await Self.startServer(validator: keys.validator, trustLoopback: false)
-                for (method, body) in [("GET", nil), ("PUT", alias)] {
-                    let answer = try await Self.send(method, path, token: keys.allAgents, body: body, server: lan)
-                    #expect(answer.status == 426 && answer.body.contains("secure_channel_required"), "\(answer.body)")
+                // The general gate for `/agents/…` misses the second form; the route's own rule doesn't.
+                for path in [path, "/" + path] {
+                    for (method, body) in [("GET", nil), ("PUT", alias)] {
+                        let answer = try await Self.send(method, path, token: keys.allAgents, body: body, server: lan)
+                        #expect(
+                            answer.status == 426 && answer.body.contains("secure_channel_required"),
+                            "\(method) \(path): \(answer.body)"
+                        )
+                    }
                 }
                 await lan.shutdown()
             }
