@@ -414,13 +414,16 @@ enum ModelsAPI {
                     .first { $0.claudeModel == model }
                 let recorded = AgentModelChangeLog.record(
                     agentId: agentId,
+                    named: manager.agent(for: agentId)?.name,
                     from: AgentModelAPI.selection(of: agentId, items: []),
                     to: AgentModelAPI.selection(option, of: runtime),
                     source: .http(.coderModel)
                 )
                 guard recorded else { return AgentModelChangeLog.notRecorded }
                 config.model = model
-                manager.updateClaudeCodeConfig(config, for: agentId)
+                AgentModelChanges.$source.withValue(nil) {
+                    manager.updateClaudeCodeConfig(config, for: agentId)
+                }
                 config = manager.effectiveClaudeCodeConfig(for: agentId)
             }
         }

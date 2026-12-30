@@ -1225,7 +1225,9 @@ final class SyncManageFeed {
             case .setModel:
                 guard SyncHostRunner.canHost(agent) else { throw PhoneAgentEditing.EditError.notEditable }
                 let model = request.model?.trimmingCharacters(in: .whitespacesAndNewlines)
-                AgentManager.shared.updateDefaultModel(for: agentId, model: (model?.isEmpty ?? true) ? nil : model)
+                AgentModelChanges.$source.withValue(.sync) {
+                    AgentManager.shared.updateDefaultModel(for: agentId, model: (model?.isEmpty ?? true) ? nil : model)
+                }
             case .updateAgent:
                 if let value = request.temperature, !PhoneAgentEditing.temperatureRange.contains(value) {
                     return failed("bad_request", "temperature must be between 0 and 2")

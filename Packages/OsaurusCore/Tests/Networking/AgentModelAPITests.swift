@@ -101,10 +101,11 @@ struct AgentModelAPITests {
 
         var agent: Agent { AgentManager.shared.agent(for: agentId)! }
 
-        func change(_ body: (inout Agent) -> Void) {
+        /// Setup leaves no record; a save as the agent editor's does.
+        func change(recorded: Bool = false, _ body: (inout Agent) -> Void) {
             var agent = agent
             body(&agent)
-            AgentManager.shared.update(agent)
+            AgentModelChanges.$source.withValue(recorded ? .mac : nil) { AgentManager.shared.update(agent) }
         }
 
         func get() async throws -> [String: Any] {
@@ -634,6 +635,136 @@ struct AgentModelAPITests {
             #expect(all.map { $0["route"] as? String } == ["model", "model", "coder-model"])
             #expect(all[1]["provider_changed"] as? Bool == true && all[2]["provider_changed"] as? Bool == false)
             #expect((all[2]["old"] as? [String: Any])?["model"] as? String == "haiku")
+        }
+    }
+
+    @Test func everyChangeIsRecorded_withItsSource_andOnePickIsOneLine() async throws {
+        try await withFixture { f in
+            let manager = AgentManager.shared
+            await f.holdItems()
+            @MainActor func lines(_ body: @MainActor () async throws -> Void) async throws -> [String] {
+                let before = try self.records().count
+                try await body()
+                return try self.records().dropFirst(before).map { row in
+                    let (old, new) = (row["old"] as? [String: Any], row["new"] as? [String: Any])
+                    return "\(row["source"] ?? "") \(old?["model"] ?? "") > \(new?["model"] ?? "")"
+                }
+            }
+            // The picker: a runtime row, then a model row, which saves twice.
+            let haiku = ChatHarnessPickerOption.options(for: f.claude).first { $0.claudeModel == "haiku" }
+            #expect(
+                try await lines { manager.applyHarnessPick(haiku, for: f.agentId) } == ["mac agent-model/a > haiku"]
+            )
+            let back = try await lines {
+                AgentModelChanges.asOnePick {
+                    manager.applyHarnessPick(nil, for: f.agentId)
+                    manager.updateDefaultModel(for: f.agentId, model: "agent-model/b")
+                }
+            }
+            #expect(back == ["mac haiku > agent-model/b"])
+            // The agent editor saves the whole agent.
+            #expect(
+                try await lines { f.change(recorded: true) { $0.defaultModel = "agent-model/a" } }
+                    == ["mac agent-model/b > agent-model/a"]
+            )
+            // Nothing it runs on changed, it was only read, or it is a migration.
+            let none = try await lines {
+                f.change(recorded: true) { $0.name = "Renamed" }
+                manager.updateDefaultModel(for: f.agentId, model: "agent-model/a")
+                f.change(recorded: true) { $0.claudeCode?.effort = "low" }
+                f.change { $0.defaultModel = "agent-model/b" }
+                f.change { $0.defaultModel = "agent-model/a" }
+                var onDisk = f.agent
+                onDisk.defaultModel = "agent-model/b"
+                AgentStore.save(onDisk)
+                manager.refresh()
+                #expect(f.agent.defaultModel == "agent-model/b")
+            }
+            #expect(none.isEmpty, "\(none)")
+
+            // A settings document, whoever applies it.
+            var entry = AgentEntry(name: "Renamed")
+            entry.runtime = "Claude Test"
+            var document = OsaurusConfigDocument()
+            document.agents = [entry]
+            let applied = try await lines { _ = await ConfigApplier.apply(document: document, prune: false) }
+            #expect(applied == ["config_apply agent-model/b > haiku"])
+            #expect(try self.records().last?["provider_changed"] as? Bool == true)
+            #expect(try self.records().last?["route"] is NSNull)
+            // The iPhone sets its other model, while it is on a runtime.
+            let dormant = try await lines {
+                _ = await SyncManageFeed.perform(
+                    .init(
+                        id: "m1",
+                        op: .setModel,
+                        agentId: f.agentId.uuidString,
+                        model: "agent-model/a",
+                        requestedMs: 0
+                    )
+                )
+            }
+            #expect(dormant == ["sync agent-model/b > agent-model/a"])
+            let line = try #require(try self.records().last)
+            #expect((line["new"] as? [String: Any])?["runtime_id"] is NSNull)
+            #expect(line["provider_changed"] as? Bool == false)
+        }
+    }
+
+    @Test func theBuiltInAgentsAndInheritedDefaultsAreRecorded() async throws {
+        try await withFixture { f in
+            let manager = AgentManager.shared
+            let (start, architect) = (DefaultAgentConfigurationStore.load(), ArchitectConfigurationStore.load())
+            let chat = ChatConfigurationStore.load()
+            AgentModelChanges.$source.withValue(nil) {
+                var chat = chat
+                chat.defaultModel = "agent-model/a"
+                ChatConfigurationStore.save(chat)
+                manager.updateRuntime(.builtIn, for: Agent.defaultId)
+                manager.updateDefaultModel(for: Agent.defaultId, model: "agent-model/a")
+            }
+            await f.holdItems()
+            #expect(try self.records().isEmpty)
+
+            manager.updateDefaultModel(for: Agent.defaultId, model: "agent-model/b")
+            var changed = ChatConfigurationStore.load()
+            changed.defaultModel = "agent-model/b"
+            ChatConfigurationStore.save(changed)
+            changed.systemPrompt += " "
+            ChatConfigurationStore.save(changed)
+            let inherited = try self.records()
+            #expect(inherited.count == 2)
+            for row in inherited {
+                #expect(row["agent_id"] is NSNull && row["source"] as? String == "mac")
+                #expect(row["agent_name"] as? String == "default for all agents that inherit")
+                #expect((row["old"] as? [String: Any])?["model"] as? String == "agent-model/a")
+                #expect((row["new"] as? [String: Any])?["label"] as? String == "Model B")
+            }
+
+            // Their own: the runtime.
+            for id in [Agent.defaultId, Agent.architectId] {
+                manager.updateRuntime(.harness(f.pi.id), for: id)
+                let last = try #require(try self.records().last)
+                #expect(last["agent_id"] as? String == id.uuidString)
+                #expect((last["new"] as? [String: Any])?["provider"] as? String == "Pi Test")
+            }
+            #expect(try self.records().count == 4)
+            AgentModelChanges.$source.withValue(nil) {
+                DefaultAgentConfigurationStore.save(start)
+                ArchitectConfigurationStore.save(architect)
+                ChatConfigurationStore.save(chat)
+            }
+            #expect(try self.records().count == 4)
+        }
+    }
+
+    @Test func aChangeOnTheMac_goesThroughWithoutItsLine() async throws {
+        try await withFixture { f in
+            try FileManager.default.createDirectory(
+                at: AgentModelChangeLog.file(),
+                withIntermediateDirectories: true
+            )
+            AgentManager.shared.updateDefaultModel(for: f.agentId, model: "agent-model/b")
+            #expect(f.agent.defaultModel == "agent-model/b")
         }
     }
 

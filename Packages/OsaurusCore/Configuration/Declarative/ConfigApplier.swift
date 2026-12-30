@@ -93,7 +93,9 @@ enum ConfigApplier {
         let results = await TelemetryContext.$agentCreationOrigin.withValue(
             TelemetryContext.agentCreationOrigin ?? FeatureTelemetry.agentCreationOrigin(for: caller)
         ) {
-            await applyLocked(document: document, prune: prune, options: options)
+            await AgentModelChanges.$source.withValue(.configApply) {
+                await applyLocked(document: document, prune: prune, options: options)
+            }
         }
         if let caller {
             await ConfigHistoryRecorder.recordApply(

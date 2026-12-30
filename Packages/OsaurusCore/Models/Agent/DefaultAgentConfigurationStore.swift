@@ -55,9 +55,18 @@ public enum DefaultAgentConfigurationStore {
     /// Persist `configuration` and update the cache. Posts a
     /// `.appConfigurationChanged` notification so observers re-read.
     public static func save(_ configuration: DefaultAgentConfiguration) {
-        cached = configuration
-        mirrorIdentity(configuration)
-        saveToDisk(configuration)
+        let old = load()
+        AgentModelChanges.trackInherited(from: old.defaultModel, to: configuration.defaultModel) {
+            AgentModelChanges.track(
+                Agent.defaultId,
+                from: old.modelChangeFields,
+                to: configuration.modelChangeFields
+            ) {
+                cached = configuration
+                mirrorIdentity(configuration)
+                saveToDisk(configuration)
+            }
+        }
         NotificationCenter.default.post(name: .appConfigurationChanged, object: nil)
     }
 

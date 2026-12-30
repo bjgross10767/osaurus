@@ -3,7 +3,8 @@
 //  osaurus
 //
 //  The lasting record of changes to what an agent runs on: one JSON line per
-//  change in `audit/model-changes.jsonl`, on disk before the change is made. Whoever tells the owner reads it there, so a notice depends on
+//  change in `audit/model-changes.jsonl`, on disk before a change over HTTP is made and right
+//  after one made in the app. Whoever tells the owner reads it there, so a notice depends on
 //  neither the app nor the caller. Lines are only ever added.
 //
 
@@ -18,17 +19,25 @@ enum AgentModelChangeSource: Encodable, Equatable, Sendable {
     }
 
     case http(Route)
+    /// A settings document or an import bundle, whoever applied it.
+    case configApply
+    /// The owner's iPhone, through Sync.
+    case sync
+    /// Anything else in the app.
+    case mac
 
     var name: String {
         switch self {
         case .http: return "http"
+        case .configApply: return "config_apply"
+        case .sync: return "sync"
+        case .mac: return "mac"
         }
     }
 
     var route: Route? {
-        switch self {
-        case .http(let route): return route
-        }
+        if case .http(let route) = self { return route }
+        return nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -41,7 +50,8 @@ struct AgentModelChange: Encodable {
     let id: UUID
     let at: Date
     let source: AgentModelChangeSource
-    let agentId: UUID
+    /// Nil for a default that agents inherit.
+    let agentId: UUID?
     let agentName: String?
     let old: AgentModelAPI.Selection
     let new: AgentModelAPI.Selection
@@ -64,7 +74,7 @@ struct AgentModelChange: Encodable {
         try container.encode(at.formatted(.iso8601), forKey: .at)
         try container.encode(source, forKey: .source)
         try container.encode(source.route?.rawValue, forKey: .route)
-        try container.encode(agentId.uuidString, forKey: .agentId)
+        try container.encode(agentId?.uuidString, forKey: .agentId)
         try container.encode(agentName, forKey: .agentName)
         try container.encode(old, forKey: .old)
         try container.encode(new, forKey: .new)
@@ -76,8 +86,125 @@ struct AgentModelChange: Encodable {
         func text(_ selection: AgentModelAPI.Selection) -> String {
             "runtime=\(selection.runtimeId?.uuidString ?? "built-in") model=\(selection.model ?? "none")"
         }
-        return "Agent model changed (\(source.name)): id=\(id.uuidString) agent=\(agentId.uuidString) "
+        return "Agent model changed (\(source.name)): id=\(id.uuidString) agent=\(agentId?.uuidString ?? "default") "
             + "old: \(text(old)) new: \(text(new))"
+    }
+}
+
+/// Notices each save that changes what an agent runs on, or a default model
+/// agents inherit. Those saves are `AgentManager.update`,
+/// `AgentManager.updateDefaultModel`, the stores of the Default agent and the
+/// Architect, and `AppConfiguration.updateChatConfig`; each wraps its write
+/// here. Reading from disk goes past them, and a new agent changes nothing.
+/// Unlike a change over HTTP, one made here goes through without its line.
+@MainActor
+enum AgentModelChanges {
+    /// Who makes the changes of this task. Nil: they are not recorded here.
+    @TaskLocal static var source: AgentModelChangeSource? = .mac
+
+    static let inheritedName = "default for all agents that inherit"
+
+    /// An agent before a save.
+    private struct Before {
+        let agent: UUID
+        let runsOn: AgentModelAPI.Selection
+        /// What it would run on without its runtime.
+        let ownLoop: AgentModelAPI.Selection
+    }
+
+    /// The pick under way, if any: each agent it touched. `asOnePick` never
+    /// suspends, so only its own saves can add to it.
+    private static var pick: [Before]?
+
+    /// The parts of an agent a change is seen in.
+    struct Stored: Equatable {
+        var runtime: AgentRuntime?
+        var claudeModel: String?
+        var model: String?
+    }
+
+    /// Makes `save`, the write of `new` over `old`.
+    static func track(_ agentId: UUID, from old: Stored?, to new: Stored, save: () -> Void) {
+        guard let source, let old, old != new else { return save() }
+        let before = state(of: agentId)
+        save()
+        if let touched = pick {
+            if !touched.contains(where: { $0.agent == agentId }) { pick?.append(before) }
+        } else {
+            record(before, source: source)
+        }
+    }
+
+    /// The same for a default model agents inherit.
+    static func trackInherited(from old: String?, to new: String?, save: () -> Void) {
+        save()
+        guard let source, old != new else { return }
+        let items = ModelPickerItemCache.shared.items
+        _ = AgentModelChangeLog.record(
+            agentId: nil,
+            named: inheritedName,
+            from: AgentModelAPI.selection(ofModel: old, items: items),
+            to: AgentModelAPI.selection(ofModel: new, items: items),
+            source: source
+        )
+    }
+
+    /// One line per agent for everything `body` saves. Inside another pick it
+    /// is part of that one.
+    static func asOnePick(_ body: () -> Void) {
+        guard pick == nil else { return body() }
+        pick = []
+        body()
+        let touched = pick ?? []
+        pick = nil
+        guard let source else { return }
+        for before in touched { record(before, source: source) }
+    }
+
+    private static func state(of agentId: UUID) -> Before {
+        let items = ModelPickerItemCache.shared.items
+        return Before(
+            agent: agentId,
+            runsOn: AgentModelAPI.selection(of: agentId, items: items),
+            ownLoop: AgentModelAPI.selection(
+                ofModel: AgentModelAPI.builtInModel(of: agentId, items: items),
+                items: items
+            )
+        )
+    }
+
+    private static func record(_ before: Before, source: AgentModelChangeSource) {
+        let after = state(of: before.agent)
+        // On a runtime, its other model is still a change, seen once it is back.
+        let (old, new) =
+            before.runsOn != after.runsOn || before.agent == Agent.defaultId
+            ? (before.runsOn, after.runsOn) : (before.ownLoop, after.ownLoop)
+        _ = AgentModelChangeLog.record(
+            agentId: before.agent,
+            named: AgentManager.shared.agent(for: before.agent)?.name,
+            from: old,
+            to: new,
+            source: source
+        )
+    }
+}
+
+extension Agent {
+    var modelChangeFields: AgentModelChanges.Stored {
+        .init(runtime: runtime, claudeModel: claudeCode?.model, model: defaultModel)
+    }
+}
+
+extension DefaultAgentConfiguration {
+    /// Without its model, which is a default others inherit (`trackInherited`).
+    var modelChangeFields: AgentModelChanges.Stored {
+        .init(runtime: runtime, claudeModel: claudeCode?.model)
+    }
+}
+
+extension ArchitectConfiguration {
+    var modelChangeFields: AgentModelChanges.Stored {
+        .init(runtime: runtime, claudeModel: claudeCode?.model, model: model)
     }
 }
 
@@ -95,11 +222,12 @@ enum AgentModelChangeLog {
         "The change could not be written to the change record, so it was not made."
     )
 
-    /// Writes down a change about to be saved; false when that failed. Nothing
-    /// to write when the agent runs on the same as before.
+    /// Writes down a change; false when that failed. Nothing to write when
+    /// both are the same.
     @MainActor
     static func record(
-        agentId: UUID,
+        agentId: UUID?,
+        named name: String?,
         from old: AgentModelAPI.Selection,
         to new: AgentModelAPI.Selection,
         source: AgentModelChangeSource
@@ -110,7 +238,7 @@ enum AgentModelChangeLog {
             at: Date(),
             source: source,
             agentId: agentId,
-            agentName: AgentManager.shared.agent(for: agentId)?.name,
+            agentName: name,
             old: old,
             new: new
         )

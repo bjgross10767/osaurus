@@ -273,14 +273,14 @@ enum AgentModelAPI {
     }
 
     /// An agent on Osaurus's own loop with this model.
-    private static func selection(ofModel model: String?, items: [ModelPickerItem]) -> Selection {
+    static func selection(ofModel model: String?, items: [ModelPickerItem]) -> Selection {
         let item = items.first { $0.id == model }
         return Selection(model: model, label: item?.displayName, provider: item?.source.displayName)
     }
 
     /// The model the agent uses on Osaurus's own loop, by its picker id.
     @MainActor
-    private static func builtInModel(of agentId: UUID, items: [ModelPickerItem]) -> String? {
+    static func builtInModel(of agentId: UUID, items: [ModelPickerItem]) -> String? {
         AgentManager.shared.effectiveModel(for: agentId).map {
             ChatSession.resolvePickerModelId($0, in: items) ?? $0
         }
@@ -434,16 +434,23 @@ enum AgentModelAPI {
             after = selection(ofModel: pick.model, items: items)
         }
         // On record first: a change nobody could be told of isn't made.
-        guard AgentModelChangeLog.record(agentId: agentId, from: before, to: after, source: .http(.model)) else {
-            return .failure(AgentModelChangeLog.notRecorded)
-        }
-        if changesRuntime || option != nil { manager.applyHarnessPick(option, for: agentId) }
-        if option == nil, let model = pick.model {
-            if ownModel != model { manager.updateDefaultModel(for: agentId, model: model) }
-            if let chat {
-                for copy in copies { copy.followModelPick(model) }
-                ChatSessionsManager.shared.setSelectedModel(id: chat.id, model: model)
+        let recorded = AgentModelChangeLog.record(
+            agentId: agentId,
+            named: manager.agent(for: agentId)?.name,
+            from: before,
+            to: after,
+            source: .http(.model)
+        )
+        guard recorded else { return .failure(AgentModelChangeLog.notRecorded) }
+        AgentModelChanges.$source.withValue(nil) {
+            if changesRuntime || option != nil { manager.applyHarnessPick(option, for: agentId) }
+            if option == nil, let model = pick.model, ownModel != model {
+                manager.updateDefaultModel(for: agentId, model: model)
             }
+        }
+        if option == nil, let model = pick.model, let chat {
+            for copy in copies { copy.followModelPick(model) }
+            ChatSessionsManager.shared.setSelectedModel(id: chat.id, model: model)
         }
         return .success(before)
     }

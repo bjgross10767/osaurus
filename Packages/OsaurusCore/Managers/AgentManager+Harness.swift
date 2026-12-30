@@ -82,18 +82,17 @@ extension AgentManager {
     /// (`AgentModelAPI`): the runtime, and on Claude Code its model. Nil moves
     /// the agent back to the built-in loop.
     func applyHarnessPick(_ option: ChatHarnessPickerOption?, for agentId: UUID) {
-        guard let option else {
-            updateRuntime(.builtIn, for: agentId)
-            return
-        }
-        if let claudeModel = option.claudeModel {
-            var config = effectiveClaudeCodeConfig(for: agentId)
-            if config.resolvedModel != claudeModel {
-                config.model = claudeModel
-                updateClaudeCodeConfig(config, for: agentId)
+        AgentModelChanges.asOnePick {
+            guard let option else { return updateRuntime(.builtIn, for: agentId) }
+            if let claudeModel = option.claudeModel {
+                var config = effectiveClaudeCodeConfig(for: agentId)
+                if config.resolvedModel != claudeModel {
+                    config.model = claudeModel
+                    updateClaudeCodeConfig(config, for: agentId)
+                }
             }
+            updateRuntime(.harness(option.runtimeId), for: agentId)
         }
-        updateRuntime(.harness(option.runtimeId), for: agentId)
     }
 
     // MARK: - Migration
