@@ -81,7 +81,9 @@ struct AgentModelAPITests {
             agentId = agent.id
             // The shared one checks each runtime that is added.
             HarnessRuntimeAvailability.shared.check = { _ in .ready }
-            for runtime in [claude, other, pi] { HarnessRuntimeStore.shared.upsert(runtime) }
+            AgentModelChanges.$source.withValue(nil) {
+                for runtime in [claude, other, pi] { HarnessRuntimeStore.shared.upsert(runtime) }
+            }
             AgentManager.shared.add(agent)
         }
 
@@ -803,6 +805,71 @@ struct AgentModelAPITests {
             #expect(try String(contentsOf: target, encoding: .utf8) == "untouched")
             try FileManager.default.removeItem(at: file)
             _ = try Fixture.object(await f.put(nil, "agent-model/b", chat: chat.id), 200)
+        }
+    }
+
+    @Test func runtimeChangesAreRecorded_withoutAnyValue() async throws {
+        try await withFixture { f in
+            var runtime = HarnessRuntime(
+                name: "Work",
+                kind: .claudeCode,
+                executable: "/opt/claude",
+                arguments: ["--token=SECRET1", "--token", "SECRET2", "-kSECRET3", "--key SECRET4", "SECRET5"],
+                environment: ["CLAUDE_CONFIG_DIR": "/SECRET6", "KEEP": "SECRET7"]
+            )
+            let store = HarnessRuntimeStore.shared
+            store.upsert(runtime)
+            store.upsert(runtime)
+            runtime.environment["CLAUDE_CONFIG_DIR"] = "/SECRET8"
+            store.upsert(runtime)
+            runtime.arguments[5] = "SECRET9"
+            runtime.executable = "/opt/other"
+            store.upsert(runtime)
+            store.remove(id: runtime.id)
+            store.remove(id: runtime.id)
+
+            let rows = try self.records()
+            #expect(rows.map { $0["action"] as? String } == ["added", "changed", "changed", "removed"])
+            for row in rows {
+                #expect(row["kind"] as? String == "runtime" && row["source"] as? String == "mac")
+                #expect(row["runtime_id"] as? String == runtime.id.uuidString && row["v"] as? Int == 1)
+            }
+            try #require(rows.count == 4)
+            #expect(rows[0]["old"] is NSNull && rows[3]["new"] is NSNull)
+            let new = try #require(rows[0]["new"] as? [String: Any])
+            #expect(new["name"] as? String == "Work" && new["type"] as? String == "claude_code")
+            #expect(new["executable"] as? String == "/opt/claude")
+            #expect(new["argument_names"] as? [String] == ["--token", "--token", "-k", "--key"])
+            #expect(new["argument_count"] as? Int == 6)
+            #expect(new["environment_names"] as? [String] == ["CLAUDE_CONFIG_DIR", "KEEP"])
+            #expect(rows[1]["changed"] as? [String] == ["environment"])
+            #expect(rows[1]["environment_changed"] as? [String] == ["CLAUDE_CONFIG_DIR"])
+            #expect(rows[2]["changed"] as? [String] == ["executable", "arguments"])
+            #expect((rows[2]["environment_changed"] as? [String])?.isEmpty == true)
+            let raw = try String(contentsOf: AgentModelChangeLog.file(), encoding: .utf8)
+            #expect(!raw.contains("SECRET"))
+            let change = try #require(HarnessRuntimeChange(from: nil, to: runtime, source: .mac))
+            #expect(!change.logLine.contains("SECRET"))
+
+            // A settings document; then one that can't be recorded.
+            var document = OsaurusConfigDocument()
+            var entry = HarnessRuntimeEntry(name: "Claude Test")
+            entry.executable = "/opt/third"
+            document.harnessRuntimes = [entry]
+            _ = await ConfigApplier.apply(document: document, prune: false)
+            #expect(try self.records().last?["source"] as? String == "config_apply")
+            #expect(try self.records().last?["changed"] as? [String] == ["executable"])
+            store.resetForTests()
+            #expect(store.runtime(id: f.claude.id)?.executable == "/opt/third")
+            #expect(try self.records().count == 5, "reading them from disk is no change")
+
+            try FileManager.default.removeItem(at: AgentModelChangeLog.file())
+            try FileManager.default.createDirectory(
+                at: AgentModelChangeLog.file(),
+                withIntermediateDirectories: false
+            )
+            store.remove(id: f.claude.id)
+            #expect(store.runtime(id: f.claude.id) == nil)
         }
     }
 

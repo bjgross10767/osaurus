@@ -161,6 +161,12 @@ enum AgentModelChanges {
         for before in touched { record(before, source: source) }
     }
 
+    /// Records a runtime just added (`old` nil), removed (`new` nil) or changed.
+    static func runtimeChanged(from old: HarnessRuntime?, to new: HarnessRuntime?) {
+        guard let source, let change = HarnessRuntimeChange(from: old, to: new, source: source) else { return }
+        _ = AgentModelChangeLog.add(change, id: change.id, logLine: change.logLine)
+    }
+
     private static func state(of agentId: UUID) -> Before {
         let items = ModelPickerItemCache.shared.items
         return Before(
@@ -242,22 +248,26 @@ enum AgentModelChangeLog {
             old: old,
             new: new
         )
+        return add(change, id: change.id, logLine: change.logLine)
+    }
+
+    /// Adds `entry` to the record and `logLine` to the system log; false when
+    /// the first failed.
+    static func add(_ entry: some Encodable, id: UUID, logLine: String) -> Bool {
         do {
-            try append(line(for: change), to: file())
+            try append(line(for: entry), to: file())
         } catch {
-            log.error(
-                "Agent model change \(change.id.uuidString, privacy: .public) not recorded: \(error, privacy: .public)"
-            )
+            log.error("Change \(id.uuidString, privacy: .public) not recorded: \(error, privacy: .public)")
             return false
         }
-        log.notice("\(change.logLine, privacy: .public)")
+        log.notice("\(logLine, privacy: .public)")
         return true
     }
 
     /// One line, without its end. JSON escapes the ASCII control characters;
     /// the other line breaks some readers know are escaped here, so no name
     /// can begin a line.
-    static func line(for change: AgentModelChange) throws -> Data {
+    static func line(for change: some Encodable) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let json = String(decoding: try encoder.encode(change), as: UTF8.self)

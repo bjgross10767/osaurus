@@ -944,6 +944,8 @@ On Osaurus's own loop `runtime_id` is `null` and `model` is a `/models/picker` i
 
 Each change of an agent's runtime or model, by this route, `PUT /agents/{id}/coder-model` or anything else, is one JSON line in `~/.osaurus/audit/model-changes.jsonl` (mode 0600, only ever added to), on disk before a change over HTTP is made: `v`, `id`, `at` (UTC), `source` (`http`, `config_apply` for a settings document or import, `sync` for the iPhone, `mac` for the app), `route` (`model` or `coder-model` for `http`, else `null`), `agent_id`, `agent_name`, `old` and `new` (`runtime_id`, `provider`, `model`, `label`) and `provider_changed`. If the line can't be written, the route changes nothing and answers `500 record_failed`. A change in the app goes through and logs an error. A default model that agents inherit has a `null` `agent_id`. A new agent has no line.
 
+A runtime added, removed or changed has a line in the same file with `kind` `runtime`: `v`, `id`, `at`, `source`, `action` (`added`, `removed` or `changed`), `runtime_id`, `old` and `new` (`name`, `type`, `executable`, `argument_names`, `argument_count`, `environment_names`), `changed` and `environment_changed`. It names flags and environment variables and never holds an argument's or a variable's value.
+
 ### Claude Code Skills: `GET /agents/{id}/coder-skills`
 
 The user-level skills the agent's Claude Code runtime loads (`<config dir>/skills/*/SKILL.md`, where the config dir is the runtime's `CLAUDE_CONFIG_DIR`, else `~/.claude`), by name, with one-line descriptions of at most 200 characters. A missing folder is an empty list. Same errors as `coder-model`.

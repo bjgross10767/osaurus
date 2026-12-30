@@ -61,19 +61,23 @@ public final class HarnessRuntimeStore: ObservableObject {
 
     public func upsert(_ runtime: HarnessRuntime) {
         loadIfNeeded()
+        let old = runtimes.first { $0.id == runtime.id }
         if let index = runtimes.firstIndex(where: { $0.id == runtime.id }) {
             runtimes[index] = runtime
         } else {
             runtimes.append(runtime)
         }
         save()
+        AgentModelChanges.runtimeChanged(from: old, to: runtime)
         NotificationCenter.default.post(name: .harnessRuntimesChanged, object: runtime.id)
     }
 
     public func remove(id: UUID) {
         loadIfNeeded()
+        let old = runtimes.first { $0.id == id }
         runtimes.removeAll { $0.id == id }
         save()
+        AgentModelChanges.runtimeChanged(from: old, to: nil)
         NotificationCenter.default.post(name: .harnessRuntimesChanged, object: id)
     }
 
