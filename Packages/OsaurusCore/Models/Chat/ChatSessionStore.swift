@@ -307,6 +307,15 @@ enum ChatSessionStore {
         store.updateSessionPinnedAsync(id: id, pinned: pinned)
     }
 
+    /// Model-only async update, for a pick made outside the chat's window.
+    static func setSelectedModelAsync(id: UUID, model: String) {
+        guard !pendingDeletes.contains(id) else { return }
+        pendingSaves[id]?.selectedModel = model
+        ensureOpen()
+        guard didOpen else { return }
+        store.updateSessionModelAsync(id: id, model: model)
+    }
+
     /// Project-membership-only async update. Targeted (never `saveSession`)
     /// for the same metadata-only-copy reason as `renameTitleAsync`.
     static func setProjectAsync(id: UUID, projectId: UUID?) {

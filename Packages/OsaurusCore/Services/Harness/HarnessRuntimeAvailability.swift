@@ -73,6 +73,20 @@ final class HarnessRuntimeAvailability: ObservableObject {
         }
     }
 
+    /// Refreshes `runtimes` and waits, `timeout` at most, for those not known
+    /// to be ready, or with `trustingReady` false for every check under way.
+    /// A check that takes longer goes on.
+    func check(_ runtimes: [HarnessRuntime], timeout: Duration, trustingReady: Bool = true) async {
+        refresh(runtimes)
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while clock.now < deadline, !Task.isCancelled,
+            runtimes.contains(where: { inFlight[$0.id] != nil && !(trustingReady && states[$0.id] == .ready) })
+        {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     /// Waits for the checks already running.
     func settle() async {
         for task in Array(inFlight.values) { await task.value }

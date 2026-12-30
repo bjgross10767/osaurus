@@ -110,16 +110,22 @@ public enum ArchitectConfigurationStore {
     }
 
     public static func save(_ configuration: ArchitectConfiguration) {
-        cached = configuration
-        mirrorIdentity(configuration)
-        do {
-            let url = fileURL()
-            try OsaurusPaths.ensureExists(url.deletingLastPathComponent())
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(configuration).write(to: url, options: .atomic)
-        } catch {
-            print("[Osaurus] Failed to save architect.json: \(error)")
+        AgentModelChanges.track(
+            Agent.architectId,
+            from: load().modelChangeFields,
+            to: configuration.modelChangeFields
+        ) {
+            cached = configuration
+            mirrorIdentity(configuration)
+            do {
+                let url = fileURL()
+                try OsaurusPaths.ensureExists(url.deletingLastPathComponent())
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                try encoder.encode(configuration).write(to: url, options: .atomic)
+            } catch {
+                print("[Osaurus] Failed to save architect.json: \(error)")
+            }
         }
         NotificationCenter.default.post(name: .appConfigurationChanged, object: nil)
         NotificationCenter.default.post(name: .agentUpdated, object: Agent.architectId)

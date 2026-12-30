@@ -209,7 +209,7 @@ public final class AgentManager: ObservableObject {
         // initialization here (a recursive dispatch_once traps).
         Task { @MainActor [weak self] in
             HistoryHandoffStore.shared.trackingSince()
-            self?.migrateClaudeCodeModelsToHarness()
+            AgentModelChanges.from(nil) { self?.migrateClaudeCodeModelsToHarness() }
             self?.reassignDuplicateAddressesInBackground()
         }
 
@@ -844,8 +844,14 @@ public final class AgentManager: ObservableObject {
             updated.generatedDescription = nil
             updated.generatedDescriptionPromptHash = nil
         }
-        AgentStore.save(updated)
-        refresh()
+        AgentModelChanges.track(
+            agent.id,
+            from: self.agent(for: agent.id)?.modelChangeFields,
+            to: updated.modelChangeFields
+        ) {
+            AgentStore.save(updated)
+            refresh()
+        }
         // Push the storage limit + soft-warn threshold down to any
         // open agent-DB connection (spec §11.2 + §11.3). When the
         // agent's DB hasn't been opened yet the store's cache miss
@@ -2266,19 +2272,22 @@ extension AgentManager {
             return
         }
 
+        let before = agent.modelChangeFields
         agent.defaultModel = model
         agent.updatedAt = Date()
-        AgentStore.save(agent)
-        // Update in place instead of refresh(): a full AgentStore.loadAll
-        // re-enumerates and re-decodes every agent file on the main thread,
-        // which has hung on the model-picker click that lands here. The saved
-        // agent is the only record that changed.
-        if let index = agents.firstIndex(where: { $0.id == agent.id }) {
-            var updatedAgents = agents
-            updatedAgents[index] = agent
-            installAgentSnapshot(updatedAgents)
-        } else {
-            refresh()
+        AgentModelChanges.track(agentId, from: before, to: agent.modelChangeFields) {
+            AgentStore.save(agent)
+            // Update in place instead of refresh(): a full AgentStore.loadAll
+            // re-enumerates and re-decodes every agent file on the main thread,
+            // which has hung on the model-picker click that lands here. The saved
+            // agent is the only record that changed.
+            if let index = agents.firstIndex(where: { $0.id == agent.id }) {
+                var updatedAgents = agents
+                updatedAgents[index] = agent
+                installAgentSnapshot(updatedAgents)
+            } else {
+                refresh()
+            }
         }
         reconcileReasoningWithModel(for: agentId)
     }

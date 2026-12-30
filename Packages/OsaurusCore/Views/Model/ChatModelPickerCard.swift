@@ -888,8 +888,10 @@ struct ChatModelPickerCard: View {
                           icon: { EmptyView() },
                           reservesTrailingSlot: isCloud, hoverOverride: revealed, help: help) {
                 guard !locked else { return }
-                if selectedHarnessID != nil { onSelectHarness(nil) }
-                selectedModel = model.id
+                AgentModelChanges.asOnePick {
+                    if selectedHarnessID != nil { onSelectHarness(nil) }
+                    selectedModel = model.id
+                }
             }
             .disabled(locked)
             .focused($focus, equals: key)

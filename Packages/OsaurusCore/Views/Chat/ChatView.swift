@@ -1920,6 +1920,23 @@ final class ChatSession: ObservableObject {
         return true
     }
 
+    /// Follows a model picked for this chat outside its window
+    /// (`AgentModelAPI`): held like a pick made in it, but not written to the
+    /// agent, which whoever picked it has done.
+    func followModelPick(_ model: String) {
+        guard admittedDelegationModel == nil else { return }
+        lastManualModelSelection = model
+        restoredWindowModelSelection = nil
+        modelSwitchContinuityWarning = nil
+        guard selectedModel != model else { return }
+        isLoadingModel = true
+        selectedModel = model
+        loadActiveModelOptions(for: model)
+        applyImageModelDefaults(for: model)
+        isLoadingModel = false
+        warmupController.handleModelSelectionChange(session: self, to: model)
+    }
+
     /// Pick the picker item that best matches the agent's preferred model
     /// (falling back to the first chat-capable item). Wrapped in
     /// `isLoadingModel = true` so the auto-persist sink in `init()` does

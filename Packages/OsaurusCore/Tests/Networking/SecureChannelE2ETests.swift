@@ -167,6 +167,12 @@ struct SecureChannelE2ETests {
         let added = try await call("PUT", "/models/favorites", body: try favoriteBody(true))
         let removed = try await call("PUT", "/models/favorites", body: try favoriteBody(false))
         let coder = try await call("GET", "/agents/\(UUID().uuidString)/coder-model")
+        let model = try await call("GET", "/agents/\(UUID().uuidString)/model")
+        let pick = try await call(
+            "PUT",
+            "/agents/\(UUID().uuidString)/model",
+            body: #"{"runtime_id":null,"model":"x"}"#
+        )
         let artifact = try await call("GET", "/artifacts/\(UUID().uuidString)/missing.txt")
         let tools = try await call("GET", "/agents/\(UUID().uuidString)/tools")
         let avatar = try await call("GET", "/agents/\(UUID().uuidString)/avatar")
@@ -177,6 +183,8 @@ struct SecureChannelE2ETests {
         #expect(removed.status == 200 && !removed.text.contains(item.id), "\(removed.text)")
         // Past the owner channel: the route itself answers.
         #expect(coder.status == 404 && coder.text.contains("agent_not_found"), "\(coder.text)")
+        #expect(model.status == 404 && model.text.contains("agent_not_found"), "\(model.text)")
+        #expect(pick.status == 404 && pick.text.contains("agent_not_found"), "\(pick.text)")
         #expect(artifact.status == 404 && artifact.text.contains("artifact_not_found"), "\(artifact.text)")
         #expect(tools.status == 404 && tools.text.contains("agent_not_found"), "\(tools.text)")
         #expect(avatar.status == 404 && avatar.text.contains("agent_not_found"), "\(avatar.text)")

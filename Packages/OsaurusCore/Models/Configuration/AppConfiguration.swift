@@ -55,8 +55,10 @@ public final class AppConfiguration: ObservableObject {
     }
 
     public func updateChatConfig(_ config: ChatConfiguration) {
-        chatConfig = config
-        Self.saveToDisk(config)
+        AgentModelChanges.trackInherited(from: chatConfig.defaultModel, to: config.defaultModel) {
+            chatConfig = config
+            Self.saveToDisk(config)
+        }
         NotificationCenter.default.post(name: .appConfigurationChanged, object: nil)
     }
 

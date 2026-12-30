@@ -3402,19 +3402,7 @@ extension FloatingInputCard {
     }
 
     private func applyHarness(_ option: ChatHarnessPickerOption?, for agentId: UUID) {
-        guard let option else {
-            agentManager.updateRuntime(.builtIn, for: agentId)
-            harnessConfigRevision &+= 1
-            return
-        }
-        if let claudeModel = option.claudeModel {
-            var config = agentManager.effectiveClaudeCodeConfig(for: agentId)
-            if config.resolvedModel != claudeModel {
-                config.model = claudeModel
-                agentManager.updateClaudeCodeConfig(config, for: agentId)
-            }
-        }
-        agentManager.updateRuntime(.harness(option.runtimeId), for: agentId)
+        agentManager.applyHarnessPick(option, for: agentId)
         harnessConfigRevision &+= 1
     }
 

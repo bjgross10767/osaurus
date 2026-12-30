@@ -831,6 +831,7 @@ For the owner's own clients (a phone, a script): the Mac's model picker, a model
 | `GET /agents/{id}/coder-model` | yes; as every `/agents` route, a remote caller needs the Secure Channel (`426`) | its own agent only (`403 agent_scope_denied` otherwise), also over the Secure Channel |
 | `GET /agents/{id}/coder-skills` | yes (same as above) | `403 owner_only` |
 | `PUT /agents/{id}/coder-model` | yes (same as above) | `403 owner_only` |
+| `GET /agents/{id}/model`, `PUT /agents/{id}/model` | yes (same as above) | `403 owner_only` |
 | `GET /artifacts/{context id}/{filename}` | yes; a remote caller needs the Secure Channel (`426`) | `403 owner_only` |
 | `GET /agents/{id}/tools`, `GET /agents/{id}/avatar` | yes; a remote caller needs the Secure Channel (`426`) | `403 owner_only` |
 | `GET /approvals`, `POST /approvals/{id}` (no `session`) | yes, with no browser `Origin`; a remote caller needs the Secure Channel (`426`). The command's and the app's tokens get `403` | `403` |
@@ -915,6 +916,35 @@ The Claude model an agent on a Claude Code runtime launches with, and the choice
 ```
 
 `effort` is `null` when the CLI's own default applies. `PUT {"model": "<choice id>"}` stores the model as the agent editor does (from the agent's next message, every chat with it) and answers with the same body. `404 not_claude_code_agent` means the agent does not run on Claude Code (it uses the built-in loop or another harness); `404 agent_not_found`, `400 invalid_agent_id`, `400 invalid_model`, `400 invalid_request`.
+
+### Agent Model and Runtime: `GET` / `PUT /agents/{id}/model`
+
+What an agent runs on, a runtime (Claude Code, Pi) or Osaurus's own loop, its model, and the runtimes the Mac's picker offers. `GET /agents/{id}` lists `agent_model` in `features` once `~/.osaurus/config/agent-model-api.json` says `{"announced": true}` (read each time); the routes answer either way.
+
+```json
+{
+  "agent_id": "98330637-F781-4433-ADA3-4242ABD1607B",
+  "runtime_id": "5E1F0C2A-7B7B-4C55-9D7A-0B1C2D3E4F50",
+  "model": "opus",
+  "label": "Opus",
+  "provider": "Claude Code",
+  "locked": false,
+  "runtimes": [
+    {"id": "5E1F0C2A-7B7B-4C55-9D7A-0B1C2D3E4F50", "name": "Claude Code", "kind": "claude_code", "state": "ready",
+     "needs_approval": false, "choices": [{"id": "opus", "label": "Opus"}]}
+  ]
+}
+```
+
+On Osaurus's own loop `runtime_id` is `null` and `model` is a `/models/picker` id. With a deleted runtime `runtime_id` keeps its id, and `model`, `label` and `provider` are `null`. `kind` is `claude_code` or `pi`; `state` is `ready`, `needs_sign_in`, `not_installed` or `unknown` (not checked; may be picked). `locked` means Lock Model holds the agent: `runtimes` is then empty.
+
+`PUT {"runtime_id": "<uuid>" | null, "model": "<id>" | null, "chat_id": "<uuid>"}` picks a runtime and model. The first two keys are required. `model` is one of the runtime's `choices` ids or, with `runtime_id` `null`, the id of an available chat model for Osaurus's own loop. `chat_id` names the chat of this agent that follows an Osaurus model, since a chat keeps its own; other chats keep theirs. Everything is checked before anything is saved. The answer is the `GET` body plus `previous` (`runtime_id`, `model`, `label`, `provider` as they were, or `null` when nothing changed).
+
+`needs_approval` is always `false`. Refusals: `400 invalid_request` (an unknown or repeated key included), `400 invalid_model`, `403 built_in_agent_not_exposable`, `404 agent_not_found`, `404 runtime_not_found`, `404 chat_not_found`, `409 model_locked`, `409 runtime_needs_sign_in`, `409 runtime_not_installed`, `409 chat_busy` for any pick but another Osaurus model while that chat is replying, `413 request_too_large` (over 16 KB), `500 record_failed`, and `500 save_failed` (the agent could not be saved, so the pick was undone, with a second line for the way back).
+
+Each change of an agent's runtime or model, by this route, `PUT /agents/{id}/coder-model` or anything else, is one JSON line in `~/.osaurus/audit/model-changes.jsonl` (mode 0600, only ever added to), on disk before a change over HTTP is made: `v`, `id`, `at` (UTC), `source` (`http`, `config_apply` for a settings document or import, `sync` for the iPhone, `mac` for the app), `route` (`model` or `coder-model` for `http`, else `null`), `agent_id`, `agent_name`, `old` and `new` (`runtime_id`, `provider`, `model`, `label`) and `provider_changed`. If the line can't be written, the route changes nothing and answers `500 record_failed`. A change in the app goes through and logs an error. A default model that agents inherit has a `null` `agent_id`. A new agent has no line.
+
+A runtime added, removed or changed has a line in the same file with `kind` `runtime`: `v`, `id`, `at`, `source`, `action` (`added`, `removed` or `changed`), `runtime_id`, `old` and `new` (`name`, `type`, `executable`, `argument_names`, `argument_count`, `environment_names`), `changed` and `environment_changed`. It names flags and environment variables and never holds an argument's or a variable's value.
 
 ### Claude Code Skills: `GET /agents/{id}/coder-skills`
 

@@ -272,11 +272,13 @@ struct SyncConversationStoreTests {
         try await withStore { store, core in
             let session = toolSession()
             try store.saveSession(session)
+            let before = try #require(store.loadMetadata(ids: [session.id]).first)
             let project = UUID()
             store.updateSessionTitleAsync(id: session.id, title: "Lisbon trip", updatedAt: nil)
             store.updateSessionPinnedAsync(id: session.id, pinned: true)
             store.updateSessionArchivedAsync(id: session.id, archived: true)
             store.updateSessionProjectAsync(id: session.id, projectId: project)
+            store.updateSessionModelAsync(id: session.id, model: "picked/model")
             store.drain(timeout: 5)
 
             let loaded = try #require(store.loadMetadata(ids: [session.id]).first)
@@ -284,6 +286,8 @@ struct SyncConversationStoreTests {
             #expect(loaded.pinned)
             #expect(loaded.archived)
             #expect(loaded.projectId == project)
+            #expect(loaded.selectedModel == "picked/model")
+            #expect(loaded.updatedAt == before.updatedAt)
             #expect(store.loadSession(id: session.id)?.turns.count == 4)
 
             store.clearProjectAsync(projectId: project)

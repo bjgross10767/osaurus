@@ -1389,6 +1389,7 @@ final class LateStore: ConversationStore, @unchecked Sendable {
         store.updateSessionArchivedAsync(id: id, archived: archived)
     }
     func updateSessionPinnedAsync(id: UUID, pinned: Bool) { store.updateSessionPinnedAsync(id: id, pinned: pinned) }
+    func updateSessionModelAsync(id: UUID, model: String) { store.updateSessionModelAsync(id: id, model: model) }
     func loadMetadata(forAgent agentId: UUID?, source: SessionSource?) -> [ChatSessionData] {
         store.loadMetadata(forAgent: agentId, source: source)
     }

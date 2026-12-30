@@ -18,7 +18,7 @@ import Testing
 
 @testable import OsaurusCore
 
-@Suite(.serialized)
+@Suite(.serialized, .agentManagerStorage)
 @MainActor
 struct ModelsAPITests {
 
@@ -236,6 +236,9 @@ struct ModelsAPITests {
             ModelsAPIRoute(method: .GET, path: "/agents/abc/coder-model") == .coderModel(agent: "abc", write: false)
         )
         #expect(ModelsAPIRoute(method: .PUT, path: "/agents/abc/coder-model") == .coderModel(agent: "abc", write: true))
+        #expect(ModelsAPIRoute(method: .GET, path: "/agents/abc/model") == .agentModel(agent: "abc", write: false))
+        #expect(ModelsAPIRoute(method: .PUT, path: "/agents/abc/model") == .agentModel(agent: "abc", write: true))
+        #expect(ModelsAPIRoute(method: .POST, path: "/agents/abc/model") == nil)
         #expect(ModelsAPIRoute(method: .GET, path: "/agents/abc/coder-skills") == .coderSkills(agent: "abc"))
         #expect(ModelsAPIRoute(method: .GET, path: "/agents/abc/tools") == .agentTools(agent: "abc"))
         #expect(ModelsAPIRoute(method: .GET, path: "/agents/abc/avatar") == .agentAvatar(agent: "abc"))
@@ -260,6 +263,8 @@ struct ModelsAPITests {
         ("PUT", "/models/favorites", #"{"key":"local:x","favorite":true}"#),
         ("GET", "/agents/\(UUID().uuidString)/coder-model", nil),
         ("PUT", "/agents/\(UUID().uuidString)/coder-model", #"{"model":"opus"}"#),
+        ("GET", "/agents/\(UUID().uuidString)/model", nil),
+        ("PUT", "/agents/\(UUID().uuidString)/model", #"{"runtime_id":null,"model":"x"}"#),
         ("GET", "/agents/\(UUID().uuidString)/coder-skills", nil),
         ("GET", "/agents/\(UUID().uuidString)/tools", nil),
         ("GET", "/agents/\(UUID().uuidString)/avatar", nil),
@@ -667,6 +672,71 @@ struct ModelsAPITests {
             #expect(other.status == 403 && other.body.contains("agent_scope_denied"), "\(other.body)")
             #expect(builtIn.status == 403, "\(builtIn.body)")
             #expect(set.status == 403 && set.body.contains("owner_only"), "\(set.body)")
+        }
+    }
+
+    // MARK: - /agents/{id}/model (`AgentModelAPITests` has the rest)
+
+    @Test func agentModel_isTheOwnersOnly_andMovesAnAgentBothWays() async throws {
+        let keys = try Self.keys()
+        // No test runs the real CLI; checks may outlive this one.
+        HarnessRuntimeAvailability.shared.check = { _ in .ready }
+        try await Self.withCoderAgent(address: keys.scopedAddress) { coder, plain in
+            let (path, plainPath) = ("/agents/\(coder.id.uuidString)/model", "/agents/\(plain.id.uuidString)/model")
+            let runtime = try #require(coder.runtime?.harnessId?.uuidString)
+            let alias = #"{"runtime_id":"\#(runtime)","model":"haiku"}"#
+            let leave = #"{"runtime_id":null,"model":"\#(Self.fixtureModel)"}"#
+            let enter = #"{"runtime_id":"\#(runtime)","model":"opus"}"#
+            try await Self.withFixtureModel {
+                let server = try await Self.startServer(validator: keys.validator, trustLoopback: true)
+                func call(_ method: String, _ path: String, _ token: String?, _ body: String? = nil) async throws
+                    -> Answer
+                {
+                    // Without a key: this Mac's own app.
+                    let app = [LocalAPIKeyPolicy.appTokenHeaderName: LocalAPIKeyPolicy.appSessionToken]
+                    let headers = token == nil ? app : await Self.forwarded
+                    return try await Self.send(method, path, token: token, body: body, headers: headers, server: server)
+                }
+                let ownRead = try await call("GET", path, keys.scoped)
+                let ownWrite = try await call("PUT", path, keys.scoped, alias)
+                #expect(ownRead.status == 403 && ownRead.body.contains("owner_only"), "\(ownRead.body)")
+                #expect(ownWrite.status == 403 && ownWrite.body.contains("owner_only"), "\(ownWrite.body)")
+                #expect(AgentManager.shared.effectiveClaudeCodeConfig(for: coder.id).model == "opus")
+
+                for token in [keys.allAgents, nil] {
+                    for (path, body, runs) in [(path, leave, nil), (plainPath, enter, runtime), (path, enter, runtime)]
+                    {
+                        let answer = try await call("PUT", path, token, body)
+                        let json = try JSONSerialization.jsonObject(with: answer.data) as? [String: Any]
+                        #expect(answer.status == 200 && json?["runtime_id"] as? String == runs, "\(answer.body)")
+                    }
+                    #expect(AgentManager.shared.effectiveRuntime(for: plain.id).harnessId?.uuidString == runtime)
+                    AgentManager.shared.updateRuntime(.builtIn, for: plain.id)
+                    let builtIn = try await call("GET", "/agents/default/model", token)
+                    #expect(builtIn.status == 403, "\(builtIn.body)")
+                    #expect(builtIn.body.contains("built_in_agent_not_exposable"), "\(builtIn.body)")
+                }
+                #expect(AgentManager.shared.effectiveRuntime(for: coder.id).harnessId?.uuidString == runtime)
+
+                let set = try await call("PUT", "/v1" + path, keys.allAgents, alias)
+                #expect(set.status == 200 && set.body.contains(#""model":"haiku""#), "\(set.body)")
+                let read = try await call("GET", path, keys.allAgents)
+                #expect(read.status == 200 && read.body.contains(#""model":"haiku""#), "\(read.body)")
+                await server.shutdown()
+
+                let lan = try await Self.startServer(validator: keys.validator, trustLoopback: false)
+                // The general gate for `/agents/…` misses the second form; the route's own rule doesn't.
+                for path in [path, "/" + path] {
+                    for (method, body) in [("GET", nil), ("PUT", alias)] {
+                        let answer = try await Self.send(method, path, token: keys.allAgents, body: body, server: lan)
+                        #expect(
+                            answer.status == 426 && answer.body.contains("secure_channel_required"),
+                            "\(method) \(path): \(answer.body)"
+                        )
+                    }
+                }
+                await lan.shutdown()
+            }
         }
     }
 
