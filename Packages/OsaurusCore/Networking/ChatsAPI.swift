@@ -476,7 +476,9 @@ enum ChatsAPI {
                 mask = loaded
             }
             let traced = await tracedCalls(in: session, page: page, mask: mask)
-            let (agents, replies) = (ChatMetadataListing.Agents.current(), ChatReplies.Listing.shown())
+            // Only the all-agents key reaches these routes, which may read content.
+            let agents = ChatMetadataListing.Agents.current(readsContent: true)
+            let replies = ChatReplies.Listing.shown()
             let extras = ChatRowExtras.current()
             // Masking a long text takes time the main thread doesn't have.
             let detail = await Task.detached(priority: .userInitiated) { [mask] in
@@ -580,7 +582,7 @@ enum ChatsAPI {
     static func row(for session: ChatSessionData) -> [String: Any] {
         ChatMetadataListing.row(
             for: session,
-            agents: .current(),
+            agents: .current(readsContent: true),
             replies: ChatReplies.Listing.shown(),
             extras: .current()
         )

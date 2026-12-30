@@ -30,12 +30,38 @@ enum ChatMetadataListing {
     struct Activity {
         var waitingMessages: [UUID: Int] = [:]
         var runningSubagents: [UUID: Int] = [:]
+        /// The sidebar's marks. Nil for a caller who may not read chat
+        /// content, whose rows then leave out `activity` and `failed_at`.
+        var marks: Marks?
+
+        struct Marks {
+            var indicators: [UUID: SessionActivityMonitor.Status] = [:]
+            var failedAt: [UUID: Date] = [:]
+
+            func fields(for chat: UUID) -> [String: Any] {
+                let activity: String? =
+                    switch indicators[chat] {
+                    case .working: "working"
+                    case .waitingForInput: "waiting"
+                    case .failed: "failed"
+                    case nil: nil
+                    }
+                return [
+                    "activity": activity.map { $0 as Any } ?? NSNull(),
+                    "failed_at": failedAt[chat].map { ChatMetadataListing.formatDate($0) as Any } ?? NSNull(),
+                ]
+            }
+        }
 
         @MainActor
-        static func current() -> Activity {
-            Activity(
+        static func current(readsContent: Bool = false) -> Activity {
+            let monitor = SessionActivityMonitor.shared
+            return Activity(
                 waitingMessages: ChatRelayService.shared.waitingCounts,
-                runningSubagents: RunningSubagentStore.shared.counts
+                runningSubagents: RunningSubagentStore.shared.counts,
+                marks: readsContent
+                    ? Marks(indicators: monitor.indicators, failedAt: monitor.failures.mapValues(\.failedAt))
+                    : nil
             )
         }
     }
@@ -51,10 +77,10 @@ enum ChatMetadataListing {
         var activity = Activity()
 
         @MainActor
-        static func current() -> Agents {
+        static func current(readsContent: Bool = false) -> Agents {
             let manager = AgentManager.shared
             var agents = Agents()
-            agents.activity = .current()
+            agents.activity = .current(readsContent: readsContent)
             for agent in manager.agents where agents.names[agent.id] == nil {
                 agents.names[agent.id] = agent.name
                 guard let harness = manager.effectiveRuntime(for: agent).harnessId else { continue }
@@ -147,7 +173,8 @@ enum ChatMetadataListing {
     /// doesn't report them, or a chat that runs on another Mac.
     /// `replying` and `reply_id` say whether a reply is being written now.
     /// They and `extras`, the phone features' fields, are left out for a
-    /// caller who may not read chat content.
+    /// caller who may not read chat content, as are `activity` and
+    /// `failed_at` (`Activity.marks`), which need no release.
     static func row(
         for session: ChatSessionData,
         agents: Agents,
@@ -178,7 +205,8 @@ enum ChatMetadataListing {
             "waiting_messages": agents.activity.waitingMessages[session.id] ?? 0,
             "running_subagents": unknown ? NSNull() as Any : subagents,
         ]
-        return row.merging(replies?.fields(for: session.id) ?? [:]) { row, _ in row }
+        return row.merging(agents.activity.marks?.fields(for: session.id) ?? [:]) { row, _ in row }
+            .merging(replies?.fields(for: session.id) ?? [:]) { row, _ in row }
             .merging(extras.fields(for: session)) { row, _ in row }
     }
 
