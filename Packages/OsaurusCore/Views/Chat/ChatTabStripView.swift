@@ -571,22 +571,7 @@ private struct ChatTabItemView: View {
     /// group stays centred while clearing the leading ×.
     private static let contentInset: CGFloat = closeInset + closeButtonSize + 4
 
-    private var title: String {
-        if case .workflowRun(let workflowID, _) = kind {
-            return InstalledWorkflowStore.shared.workflow(id: workflowID)?.name ?? L("Workflow")
-        }
-        let stored = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        // A hibernated tab has no turns in memory but is a saved
-        // conversation: show its title, not "New Chat".
-        if isHibernated, !stored.isEmpty { return stored }
-        // A dispatched run carries its task title (schedule name, channel
-        // thread…) before its first turn lands; a user's untouched tab is a
-        // "New Chat".
-        if stored.isEmpty || (session.turns.isEmpty && session.source == .chat) {
-            return L("New Chat")
-        }
-        return stored
-    }
+    private var title: String { ChatTab.title(kind: kind, session: session, isHibernated: isHibernated) }
 
     /// Origin glyph for runs that didn't start from the composer (scheduled,
     /// via API / channel, delegated…), so a background run's tab reads as

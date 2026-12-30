@@ -15,6 +15,25 @@ struct AppReopenPolicyTests {
     private let settingsUnopened = C(isOnScreen: false, isMinimized: false, isChat: false)
 
     @Test
+    func onlyADockClick_opensANewWindow() {
+        #expect(AppReopenPolicy.action(senderBundleID: "com.apple.dock", onboardingPending: false) == .newWindow)
+        // Notification clicks and `open -a` come from processes without a bundle.
+        #expect(AppReopenPolicy.action(senderBundleID: nil, onboardingPending: false) == .lastWindow)
+        #expect(AppReopenPolicy.action(senderBundleID: "com.apple.Spotlight", onboardingPending: false) == .lastWindow)
+    }
+
+    @Test
+    func unfinishedOnboarding_comesFirst() {
+        #expect(AppReopenPolicy.action(senderBundleID: "com.apple.dock", onboardingPending: true) == .onboarding)
+        #expect(AppReopenPolicy.action(senderBundleID: nil, onboardingPending: true) == .onboarding)
+    }
+
+    @Test
+    func outsideAnEvent_thereIsNoSender() {
+        #expect(AppReopenPolicy.currentEventSenderBundleID() == nil)
+    }
+
+    @Test
     func aWindowOnScreen_isBroughtForward_andMinimizedOnesStayInTheDock() {
         #expect(AppReopenPolicy.pick([minimized, settingsShown, shown]) == 1)
     }

@@ -360,14 +360,17 @@ public final class ChatWindowManager: NSObject, ObservableObject {
     }
 
     /// Show/focus a window by ID
-    public func showWindow(id: UUID) {
+    /// - Parameter bringsOthersForward: Whether the app's other windows on
+    ///   screen also come in front of other apps' windows.
+    public func showWindow(id: UUID, bringsOthersForward: Bool = true) {
         guard let window = nsWindows[id] else {
             print("[ChatWindowManager] No window found for ID \(id)")
             return
         }
 
-        // Unhide app if hidden
-        NSApp.unhide(nil)
+        // Unhide app if hidden. `unhide` raises every window, even when
+        // nothing was hidden.
+        if bringsOthersForward || NSApp.isHidden { NSApp.unhide(nil) }
 
         // Deminiaturize if needed
         if window.isMiniaturized {
@@ -375,7 +378,11 @@ public final class ChatWindowManager: NSObject, ObservableObject {
         }
 
         // Activate app and bring this specific window forward
-        if #available(macOS 14.0, *) {
+        if !bringsOthersForward {
+            // Activating raises the key and main windows as well, so this
+            // one is put in front first.
+            window.makeKeyAndOrderFront(nil)
+        } else if #available(macOS 14.0, *) {
             _ = NSRunningApplication.current.activate(options: .activateAllWindows)
         } else {
             _ = NSRunningApplication.current.activate(options: .activateIgnoringOtherApps)
@@ -1326,9 +1333,34 @@ public final class ChatWindowManager: NSObject, ObservableObject {
         print("[ChatWindowManager] Window \(id) pinned: \(pinned)")
     }
 
-    /// Every chat window, shown or not, for the Dock reopen
+    /// Every chat window, shown or not, for launch and reopen
     /// (`AppDelegate.presentInitialWindow`).
     var nsWindowsByID: [UUID: NSWindow] { nsWindows }
+
+    /// Every chat window, shown or not, for the Dock menu.
+    var dockWindowItems: [DockWindowList.Item] {
+        let newestFirst = windows.values.sorted { $0.createdAt > $1.createdAt }.compactMap { nsWindows[$0.id] }
+        let ordinary = NSApplication.shared.windows.filter {
+            $0.isVisible && !($0 is NSPanel) && $0.styleMask.contains(.titled) && !$0.isExcludedFromWindowsMenu
+        }
+        let chatsOnScreen = newestFirst.filter { $0.isVisible && !$0.isMiniaturized }
+        let front = WindowFocusHistory.shared.mostRecentFirst(chatsOnScreen + ordinary).first
+        return DockWindowList.items(
+            for: WindowFocusHistory.shared.mostRecentFirst(newestFirst).compactMap { window in
+                guard let id = windowId(for: window), let info = windows[id], let state = windowStates[id] else {
+                    return nil
+                }
+                return DockWindowList.Window(
+                    id: id,
+                    title: state.windowTitle,
+                    agentName: state.isChatContentCovered ? nil : state.effectiveChatIdentity.name,
+                    createdAt: info.createdAt,
+                    isOnScreen: window.isVisible && !window.isMiniaturized
+                )
+            },
+            otherWindowInFront: front.map { windowId(for: $0) == nil } ?? false
+        )
+    }
 
     // MARK: - Background Task Window Support
 

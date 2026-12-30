@@ -1170,8 +1170,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         return false
     }
 
-    /// Launch and Dock icon click: bring back the window the person was
-    /// last looking at, exactly as they left it — see
+    /// Launch, and a reopen that is not a Dock icon click: bring back the
+    /// window the person was last looking at, exactly as they left it — see
     /// `AppReopenPolicy`. Opens a chat only when there is nothing to bring
     /// back.
     @MainActor
@@ -1403,20 +1403,31 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     }
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        Task { @MainActor in
-            // Show onboarding if not completed (mandatory step)
-            if OnboardingService.shared.shouldShowOnboarding {
-                self.showOnboardingWindow()
-                return
-            }
-
-            self.presentInitialWindow()
-        }
+        // Read here: the event is gone once this returns.
+        let sender = AppReopenPolicy.currentEventSenderBundleID()
+        Task { @MainActor in self.reopen(senderBundleID: sender) }
 
         // Handled above. AppKit's own reopen ignores panels (every chat
         // window), so it could restore a different window than the one
         // the person was in.
         return false
+    }
+
+    @MainActor
+    private func reopen(senderBundleID: String?) {
+        // Onboarding is mandatory, so it comes first until it is finished.
+        switch AppReopenPolicy.action(
+            senderBundleID: senderBundleID,
+            onboardingPending: OnboardingService.shared.shouldShowOnboarding
+        ) {
+        case .onboarding: showOnboardingWindow()
+        case .lastWindow: presentInitialWindow()
+        case .newWindow:
+            closePopoverAndPerform { [weak self] in
+                ChatWindowManager.shared.createWindow()
+                self?.chatOverlayDidShow()
+            }
+        }
     }
 
     /// Foreground activation. Many users leave the app running for days, so
@@ -1452,6 +1463,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
 
     public func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
+        for window in ChatWindowManager.shared.dockWindowItems {
+            let item = NSMenuItem(title: window.title, action: #selector(dockShowWindow(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = window.id
+            item.state = window.isFront ? .on : .off
+            menu.addItem(item)
+        }
+        if !menu.items.isEmpty { menu.addItem(NSMenuItem.separator()) }
+        menu.addItem(dockItem(L("New Window"), AppMenuSymbol.newWindow, #selector(dockNewWindow)))
+        menu.addItem(NSMenuItem.separator())
         if InstanceActions.isAvailable {
             menu.addItem(instancesDockMenuItem())
             menu.addItem(NSMenuItem.separator())
@@ -1547,6 +1568,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
 
     @objc private func dockRevealInstance() {
         InstanceActions.revealCurrentInFinder()
+    }
+
+    @objc private func dockShowWindow(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        ChatWindowManager.shared.showWindow(id: id, bringsOthersForward: false)
+        chatOverlayDidShow()
+    }
+
+    /// The same as a click on the Dock icon.
+    @objc private func dockNewWindow() {
+        reopen(senderBundleID: AppReopenPolicy.dockBundleID)
     }
 
     @objc private func dockNewChat() {

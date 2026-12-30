@@ -117,6 +117,25 @@ struct ChatTab: Identifiable, Equatable {
         if case .workflowRun(let id, _) = kind { return id }
         return nil
     }
+
+    /// The name on the tab.
+    @MainActor
+    static func title(kind: ChatTabKind, session: ChatSession, isHibernated: Bool) -> String {
+        if case .workflowRun(let workflowID, _) = kind {
+            return InstalledWorkflowStore.shared.workflow(id: workflowID)?.name ?? L("Workflow")
+        }
+        let stored = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A hibernated tab has no turns in memory but is a saved
+        // conversation: show its title, not "New Chat".
+        if isHibernated, !stored.isEmpty { return stored }
+        // A dispatched run carries its task title (schedule name, channel
+        // thread…) before its first turn lands; a user's untouched tab is a
+        // "New Chat".
+        if stored.isEmpty || (session.turns.isEmpty && session.source == .chat) {
+            return L("New Chat")
+        }
+        return stored
+    }
 }
 
 enum ChatTabKind: Equatable, Codable {
@@ -965,6 +984,21 @@ final class ChatWindowState: ObservableObject {
             case .settings: settingsTab.label
             case .workflows: showedWorkflowLibrary ? WorkflowsView.backTitle(to: workflowsPath.last) : L("Workflows")
             }
+        }
+    }
+
+    /// What this window shows, in a few words, for lists of windows.
+    var windowTitle: String {
+        switch mainSurface {
+        case .home: return L("Spaces")
+        case .insights: return L("Insights")
+        case .help: return L("Help")
+        case .settings: return L("Settings")
+        case .workflows where showsWorkflowLibrary: return WorkflowsView.backTitle(to: workflowsPath.last)
+        case .chat where chatPage.isAllChats: return L("All chats")
+        case .chat, .workflows:
+            return ChatTab.title(
+                kind: activeTab?.kind ?? .chat, session: session, isHibernated: activeTab?.isHibernated ?? false)
         }
     }
 
