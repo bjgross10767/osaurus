@@ -19,6 +19,7 @@ struct QueuedMessageChip: View {
     let removeHelp: String
     var onSendNow: (() -> Void)?
     let onRemove: () -> Void
+    @State private var didCopy = false
 
     var body: some View {
         let colors = failed ? theme.status.warning : theme.status.info
@@ -34,6 +35,11 @@ struct QueuedMessageChip: View {
                 .foregroundColor(theme.text.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
+            if let copied = Self.copyText(of: text) {
+                SettingsIconButton(didCopy ? "checkmark" : "doc.on.doc", help: "Copy", size: .extraExtraSmall) {
+                    copy(copied)
+                }
+            }
             if let onSendNow {
                 SettingsIconButton("arrow.up", help: "Send Now", size: .extraExtraSmall) { onSendNow() }
             }
@@ -51,6 +57,22 @@ struct QueuedMessageChip: View {
             RoundedRectangle(cornerRadius: theme.radius.medium, style: .continuous)
                 .strokeBorder(colors.border, lineWidth: theme.hairline)
         )
+    }
+
+    /// The whole message, not the shortened line the chip shows. Nil when it
+    /// has only attachments.
+    static func copyText(of text: String) -> String? {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        didCopy = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            didCopy = false
+        }
     }
 
     static func preview(of text: String) -> String {

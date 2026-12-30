@@ -22,6 +22,15 @@ import Testing
 @MainActor
 struct ChatSessionQueuedSendTests {
 
+    /// Copy takes the whole message, though the chip shows one short line of
+    /// it, and a message with only attachments has nothing to copy.
+    @Test func copyingAQueuedMessageTakesAllOfIt() {
+        let long = "  First line\n" + String(repeating: "word ", count: 100) + "\nlast line"
+        #expect(QueuedMessageChip.copyText(of: long) == long)
+        #expect(QueuedMessageChip.preview(of: long).count < long.count)
+        #expect(QueuedMessageChip.copyText(of: " \n") == nil)
+    }
+
     // MARK: - Pure state helpers (no streaming engine needed)
 
     @Test
