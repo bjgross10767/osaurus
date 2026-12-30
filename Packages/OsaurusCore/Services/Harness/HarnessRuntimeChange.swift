@@ -29,7 +29,7 @@ struct HarnessRuntimeChange: Encodable {
             name = runtime.name
             type = runtime.kind == .claudeCode ? "claude_code" : "pi"
             executable = runtime.executable
-            argumentNames = runtime.arguments.compactMap(HarnessRuntimeChange.argumentName)
+            argumentNames = HarnessRuntimeChange.argumentNames(runtime.arguments)
             argumentCount = runtime.arguments.count
             environmentNames = runtime.environment.keys.sorted()
         }
@@ -62,6 +62,22 @@ struct HarnessRuntimeChange: Encodable {
             old?.arguments != new?.arguments ? "arguments" : nil,
             environmentChanged.isEmpty ? nil : "environment",
         ].compactMap { $0 }
+    }
+
+    /// The names of the flags in `arguments`. What follows a flag without `=`
+    /// may be its value, even when it looks like a flag, so it is left out.
+    static func argumentNames(_ arguments: [String]) -> [String] {
+        var names: [String] = []
+        var mayBeValue = false
+        for argument in arguments {
+            guard !mayBeValue, let name = argumentName(argument) else {
+                mayBeValue = false
+                continue
+            }
+            names.append(name)
+            mayBeValue = !argument.contains("=")
+        }
+        return names
     }
 
     /// `--token` of `--token=abc` and `-k` of `-kabc`; nil for an argument that

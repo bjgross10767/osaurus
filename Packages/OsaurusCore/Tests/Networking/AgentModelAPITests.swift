@@ -1025,6 +1025,14 @@ struct AgentModelAPITests {
         }
     }
 
+    @Test func aValueThatLooksLikeAFlagIsNoArgumentName() {
+        let names = HarnessRuntimeChange.argumentNames
+        #expect(names(["--token", "--SECRET", "--model=opus", "-v"]) == ["--token", "--model", "-v"])
+        #expect(names(["-k", "-SECRET", "plain", "--add-dir"]) == ["-k", "--add-dir"])
+        #expect(names(["--a=1", "--b=2"]) == ["--a", "--b"])
+        #expect(names([]).isEmpty)
+    }
+
     @Test func runtimeChangesAreRecorded_withoutAnyValue() async throws {
         try await withFixture { f in
             var runtime = HarnessRuntime(
@@ -1056,7 +1064,7 @@ struct AgentModelAPITests {
             let new = try #require(rows[0]["new"] as? [String: Any])
             #expect(new["name"] as? String == "Work" && new["type"] as? String == "claude_code")
             #expect(new["executable"] as? String == "/opt/claude")
-            #expect(new["argument_names"] as? [String] == ["--token", "--token", "-k", "--key"])
+            #expect(new["argument_names"] as? [String] == ["--token", "--token", "-k"])
             #expect(new["argument_count"] as? Int == 6)
             #expect(new["environment_names"] as? [String] == ["CLAUDE_CONFIG_DIR", "KEEP"])
             #expect(rows[1]["changed"] as? [String] == ["environment"])
