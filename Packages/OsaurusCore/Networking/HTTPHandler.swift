@@ -5364,13 +5364,15 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// `chat_activity_counts`: chat rows carry `waiting_messages` and `running_subagents`.
     /// `chat_messages`: `/chats/{id}/messages`, `/events` and `/stop`, and `replying` on chat rows
     /// (`ChatMessagesAPI`), once those are released.
+    /// `agent_model`: `GET` and `PUT /agents/{id}/model` (`AgentModelAPI`), once announced.
     /// The phone's features add their own (`ParityFeatures`).
     static var connectFeatures: [String] {
         [
             "session_create", "host_history", "conversation_events", "caller_v2", "context_usage",
             "voice_call_context", HostedWorkflowHost.feature, "dispatch_continue", "run_attachments",
             "dispatch_attachments", "chat_activity_counts",
-        ] + (ChatMessagesAPI.isAvailable ? ["chat_messages"] : []) + ParityFeatures.available.map(\.flag)
+        ] + (AgentModelAPI.isAnnounced ? ["agent_model"] : [])
+            + (ChatMessagesAPI.isAvailable ? ["chat_messages"] : []) + ParityFeatures.available.map(\.flag)
     }
 
     /// The Action Bar a client shows for `agent`: its own, else for the
@@ -5582,7 +5584,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
 
     /// The `ModelsAPI` routes (`/models/picker`, `/models/options`,
     /// `/models/favorites`, `/agents/{id}/coder-model`,
-    /// `/agents/{id}/coder-skills`, `/agents/{id}/tools`,
+    /// `/agents/{id}/model`, `/agents/{id}/coder-skills`, `/agents/{id}/tools`,
     /// `/agents/{id}/avatar`, `/artifacts/…`): the caller rule the
     /// route names, then its answer. Writes take the owner-channel rule of
     /// every owner route that changes something; a shared file is sent only

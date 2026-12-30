@@ -597,7 +597,7 @@ enum ChatsAPI {
     /// Every live copy of the chat: open windows and tabs, and a shared
     /// registry instance.
     @MainActor
-    private static func liveSessions(_ id: UUID) -> [ChatSession] {
+    static func liveSessions(_ id: UUID) -> [ChatSession] {
         let windows = ChatWindowManager.shared
         var seen = Set<ObjectIdentifier>()
         return

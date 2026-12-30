@@ -43,6 +43,7 @@ protocol ConversationStore: AnyObject, Sendable {
     func clearProjectAsync(projectId: UUID)
     func updateSessionArchivedAsync(id: UUID, archived: Bool)
     func updateSessionPinnedAsync(id: UUID, pinned: Bool)
+    func updateSessionModelAsync(id: UUID, model: String)
 
     func loadSession(id: UUID) -> ChatSessionData?
     /// Every session without turns, most recently updated first.

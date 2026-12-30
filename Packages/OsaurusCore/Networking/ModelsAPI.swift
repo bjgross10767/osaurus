@@ -31,6 +31,8 @@ enum ModelsAPIRoute: Equatable, Sendable {
     case favorites
     /// `GET` / `PUT /agents/{id}/coder-model`
     case coderModel(agent: String, write: Bool)
+    /// `GET` / `PUT /agents/{id}/model` (`AgentModelAPI`)
+    case agentModel(agent: String, write: Bool)
     /// `GET /agents/{id}/coder-skills`
     case coderSkills(agent: String)
     /// `GET /agents/{id}/tools`
@@ -64,6 +66,10 @@ enum ModelsAPIRoute: Equatable, Sendable {
             self = .coderModel(agent: parts[1], write: false)
         case (.PUT, 3, "agents") where parts[2] == "coder-model":
             self = .coderModel(agent: parts[1], write: true)
+        case (.GET, 3, "agents") where parts[2] == "model":
+            self = .agentModel(agent: parts[1], write: false)
+        case (.PUT, 3, "agents") where parts[2] == "model":
+            self = .agentModel(agent: parts[1], write: true)
         case (.GET, 3, "agents") where parts[2] == "coder-skills":
             self = .coderSkills(agent: parts[1])
         case (.GET, 3, "agents") where parts[2] == "tools":
@@ -84,7 +90,7 @@ enum ModelsAPIRoute: Equatable, Sendable {
         switch self {
         case .picker, .options, .favorites: return .owner
         case .coderModel(_, let write): return write ? .owner : .ownerOrPathAgent
-        case .coderSkills, .agentTools, .agentAvatar, .artifact: return .owner
+        case .agentModel, .coderSkills, .agentTools, .agentAvatar, .artifact: return .owner
         }
     }
 
@@ -92,7 +98,7 @@ enum ModelsAPIRoute: Equatable, Sendable {
     /// Secure Channel (the `ownerChannelRoutes` rule for reads).
     var readsOwnerData: Bool {
         switch self {
-        case .coderModel, .coderSkills, .agentTools, .agentAvatar, .artifact: return true
+        case .coderModel, .agentModel, .coderSkills, .agentTools, .agentAvatar, .artifact: return true
         case .picker, .options, .favorites: return false
         }
     }
@@ -100,7 +106,8 @@ enum ModelsAPIRoute: Equatable, Sendable {
     /// The `{id}` of an `/agents/{id}/…` route.
     var agentPathId: String? {
         switch self {
-        case .coderModel(let agent, _), .coderSkills(let agent), .agentTools(let agent), .agentAvatar(let agent):
+        case .coderModel(let agent, _), .agentModel(let agent, _), .coderSkills(let agent), .agentTools(let agent),
+            .agentAvatar(let agent):
             return agent
         default: return nil
         }
@@ -109,7 +116,7 @@ enum ModelsAPIRoute: Equatable, Sendable {
     /// Changes something on this Mac (the owner-channel rule for writes).
     var isWrite: Bool {
         switch self {
-        case .options(let write), .coderModel(_, let write): return write
+        case .options(let write), .coderModel(_, let write), .agentModel(_, let write): return write
         case .favorites: return true
         default: return false
         }
@@ -403,6 +410,15 @@ enum ModelsAPI {
                 return error(.badRequest, "invalid_model", "That model is not one of this agent's choices.")
             }
             if config.model != model {
+                let option = ChatHarnessPickerOption.options(for: runtime, currentClaudeModel: config.resolvedModel)
+                    .first { $0.claudeModel == model }
+                let recorded = AgentModelChangeLog.record(
+                    agentId: agentId,
+                    from: AgentModelAPI.selection(of: agentId, items: []),
+                    to: AgentModelAPI.selection(option, of: runtime),
+                    source: .http(.coderModel)
+                )
+                guard recorded else { return AgentModelChangeLog.notRecorded }
                 config.model = model
                 manager.updateClaudeCodeConfig(config, for: agentId)
                 config = manager.effectiveClaudeCodeConfig(for: agentId)
@@ -554,6 +570,9 @@ enum ModelsAPI {
         case .coderModel(_, let write):
             guard let agentId else { return error(.badRequest, "invalid_agent_id", "Invalid agent id in path.") }
             return await MainActor.run { coderModel(agentId: agentId, body: write ? body : nil) }
+        case .agentModel(_, let write):
+            guard let agentId else { return error(.badRequest, "invalid_agent_id", "Invalid agent id in path.") }
+            return await AgentModelAPI.respond(agentId: agentId, body: write ? body : nil)
         case .coderSkills:
             guard let agentId else { return error(.badRequest, "invalid_agent_id", "Invalid agent id in path.") }
             return await coderSkills(agentId: agentId)

@@ -746,6 +746,20 @@ final class SyncConversationStore: ConversationStore, @unchecked Sendable {
         }
     }
 
+    func updateSessionModelAsync(id: UUID, model: String) {
+        queue.async { [self] in
+            if lock.withLock({ drafts[id] != nil }) {
+                lock.withLock { drafts[id]?.selectedModel = model }
+                return
+            }
+            guard let core = currentCore(), let scope = scope(for: id, core: core) else { return }
+            perform("model") {
+                try self.patchSessionAppData(scope: scope, core: core) { $0["selectedModel"] = model }
+            }
+            noteLocalWrite(scope)
+        }
+    }
+
     private func patchSessionAppData(scope: String, core: SyncCore, _ change: (inout JSONObject) -> Void) throws {
         guard let conversation = try core.conversation(scope: scope) else { return }
         var object = SyncConversationMapper.parseObject(conversation.appData(SyncConversationMapper.sessionNamespace)) ?? [:]

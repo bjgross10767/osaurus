@@ -62,17 +62,19 @@ struct ChatModelPickerProvider: Identifiable, Equatable {
     /// With `availability`, a Claude Code column shows only once its CLI is
     /// known to be installed, except for the agent's current runtime, which
     /// always keeps its column so the choice stays visible and reversible.
-    /// Nil skips that filter.
+    /// Nil skips that filter. `listsUnchecked` keeps one no check has
+    /// finished for.
     static func harnessProviders(
         runtimes: [HarnessRuntime],
         current: (runtimeId: UUID, claudeModel: String)? = nil,
-        availability: [UUID: HarnessRuntimeAvailability.State]? = nil
+        availability: [UUID: HarnessRuntimeAvailability.State]? = nil,
+        listsUnchecked: Bool = false
     ) -> [ChatModelPickerProvider] {
         runtimes.compactMap { runtime in
             let isCurrent = current?.runtimeId == runtime.id
             let state = availability?[runtime.id]
             if runtime.kind == .claudeCode, availability != nil, !isCurrent,
-                state == nil || state == .notInstalled
+                (state == nil && !listsUnchecked) || state == .notInstalled
             {
                 return nil
             }

@@ -458,6 +458,20 @@ final class ChatSessionsManager: ObservableObject {
         upsertInMemory(session)
     }
 
+    /// Stores the model a chat runs on, as a targeted update like
+    /// `setPinned`: neither its turns nor `updatedAt` are touched. Copies in
+    /// memory follow through `ChatSession.followModelPick`.
+    func setSelectedModel(id: UUID, model: String) {
+        guard
+            var session = sessions.first(where: { $0.id == id })
+                ?? ChatSessionStore.load(id: id)
+        else { return }
+        guard session.selectedModel != model else { return }
+        session.selectedModel = model
+        ChatSessionStore.setSelectedModelAsync(id: id, model: model)
+        upsertInMemory(session)
+    }
+
     /// Move a session into a project (or out, with nil). Same
     /// in-memory-first lookup as `rename`; persists via a targeted async
     /// column update so a metadata-only copy can never clobber turn rows
