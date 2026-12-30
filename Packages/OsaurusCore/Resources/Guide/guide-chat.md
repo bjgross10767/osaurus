@@ -102,6 +102,7 @@ Help ▸ Keyboard Shortcuts (⌘/, or `/help` in chat) lists menu commands and k
 **Follow up:** With suggestions visible, press Shift-Tab from the message field, use ↑ / ↓ to choose a question, and press Return or Space to insert it. Tab returns to the message field without inserting. Selecting a suggestion adds it to the end of your draft, keeping existing text and attachments. Edit it or use Undo, then press Return or click Send when ready.
 
 - Tabs and windows: **New Chat** ⌘N (with **⌘+N Starts a New Chat in the Current Window** off, ⌘N is **New Window** and New Chat has no key), **New Tab** ⌘T, **New Window** ⇧⌘N, **Reopen Closed Tab** ⇧⌘T, **Close Tab** ⌘W, **Show Next Tab** / **Show Previous Tab** ⌃⇥ / ⌃⇧⇥ (⇧⌘] / ⇧⌘[ also work), ⌘1…⌘8 for that tab and ⌘9 for the last one.
+- Dock icon: a click opens a new chat window, also when others are open, minimized or hidden. Right-click it for the open chat windows, most recently used first with a check mark on the one in front (choose one to bring it forward), and **New Window**.
 - Edit ▸ Find: **Find…** ⌘F (on the Settings page it jumps to Search Settings), **Find Next** ⌘G, **Find Previous** ⇧⌘G, **Search Chats** ⌥⌘F (opens the sidebar on its search field).
 - View: **Toggle Sidebar** ⌃⌘S (⌘B still works), **Toggle Context Panel** ⌃⌘I, **Back** ⌘[, **Zoom In** / **Zoom Out** / **Actual Size** ⌘= / ⌘- / ⌘0.
 - Chat menu: **Stop Generating** ⌘., **Focus Message Field** ⌘L, **Next Agent** / **Previous Agent** ⌥⌘↓ / ⌥⌘↑, **Toggle Voice Detection** ⌃⌘V.

@@ -2,14 +2,41 @@
 //  AppReopenPolicy.swift
 //  osaurus
 //
-//  What a Dock icon click brings back: the window the person was last
+//  What reopening the running app does: a Dock icon click opens a new chat
+//  window, anything else brings back the window the person was last
 //  looking at, as they left it.
 //
 
 import AppKit
 
-/// Which window a Dock icon click (app reopen) brings back.
+/// What an app reopen does, and which window launch or a reopen brings back.
 enum AppReopenPolicy {
+    enum Action: Equatable {
+        case onboarding, newWindow, lastWindow
+    }
+
+    static let dockBundleID = "com.apple.dock"
+
+    /// macOS sends the same reopen event for a Dock icon click, for
+    /// `open -a` and, right after its own callback, for a notification
+    /// click. Only the Dock opens a window: a notification has already
+    /// brought its chat forward.
+    static func action(senderBundleID: String?, onboardingPending: Bool) -> Action {
+        if onboardingPending { return .onboarding }
+        return senderBundleID == dockBundleID ? .newWindow : .lastWindow
+    }
+
+    /// The app that sent the Apple event being handled. Only valid inside
+    /// the event's own callback.
+    @MainActor
+    static func currentEventSenderBundleID() -> String? {
+        guard
+            let pid = NSAppleEventManager.shared().currentAppleEvent?
+                .attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value
+        else { return nil }
+        return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+    }
+
     struct Candidate: Equatable {
         /// On screen (possibly behind other apps' windows).
         let isOnScreen: Bool
@@ -32,7 +59,7 @@ enum AppReopenPolicy {
 
 /// This app's windows in the order they last became key. AppKit's
 /// `orderedWindows` leaves out panels, and every chat window is one, so
-/// the Dock reopen and the hotkey keep their own record.
+/// the Dock menu, a reopen and the hotkey keep their own record.
 @MainActor
 final class WindowFocusHistory: NSObject {
     static let shared = WindowFocusHistory()
