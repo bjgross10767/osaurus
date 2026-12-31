@@ -85,6 +85,12 @@ public struct ConfigPlan: Equatable, Sendable {
 
     public var hasHighRiskChanges: Bool { !risks.isEmpty }
 
+    /// Whether an approval of `shown` covers this plan: the card would read
+    /// the same.
+    func reads(like shown: ConfigPlan) -> Bool {
+        summaryText() == shown.summaryText() && risks == shown.risks
+    }
+
     /// Compact human/model-readable rendering, grouped by section.
     public func summaryText() -> String {
         guard !actions.isEmpty else {

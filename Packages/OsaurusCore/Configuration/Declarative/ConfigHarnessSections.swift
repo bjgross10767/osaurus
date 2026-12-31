@@ -224,6 +224,9 @@ enum ConfigHarness {
         _ entry: AgentClaudeCodeEntry, current: ClaudeCodeAgentConfig, agent: String
     ) -> [String] {
         var out: [String] = []
+        if entry.allowWrites == true, !current.allowWrites {
+            out.append(ConfigRisk.claudeCodeWrites(agent))
+        }
         if entry.allowShell == true, !current.allowShell {
             out.append(ConfigRisk.claudeCodeShell(agent))
         }

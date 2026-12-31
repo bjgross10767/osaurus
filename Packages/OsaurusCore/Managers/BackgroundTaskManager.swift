@@ -1181,7 +1181,12 @@ public final class BackgroundTaskManager: ObservableObject {
                 workspaceDispatchRefusals[ref] = message
                 return nil
             }
-        } else if request.syncReviewerScope == nil, request.hostTurn == nil {
+        } else if request.syncReviewerScope == nil, request.hostTurn == nil,
+            !DispatchSessionContinuation.reachesDefaultAgent(
+                request.agentId,
+                holdsAllAgentsKey: request.reachesDefaultAgent
+            )
+        {
             // Background dispatch is an external surface (HTTP / plugins /
             // schedules). Built-in agents (the Default agent) are only
             // reachable from the in-app Chat — refuse to route any non-Chat
@@ -1190,6 +1195,7 @@ public final class BackgroundTaskManager: ObservableObject {
             // of the user's own synced devices (only `SyncHostRunner` sets
             // `syncReviewerScope`) is the in-app Chat on that device, and one
             // continued with a host turn (`HostTurnDelivery`) is this Mac's.
+            // The owner's key may message the Default agent on a harness.
             if Agent.rejectBuiltInForExternalSurface(
                 request.agentId,
                 source: "background/dispatchChat"
@@ -1199,6 +1205,22 @@ public final class BackgroundTaskManager: ObservableObject {
         }
 
         guard isDispatchRequestValid(source: request.source, agentId: request.agentId) else { return nil }
+
+        // One rule for every way an agent starts another
+        // (`AgentStartPolicy`). Waits for the owner's card when it must.
+        let startCaller = AgentStartPolicy.caller(of: request)
+        if let startCaller {
+            guard
+                await AgentStartPolicy.permits(
+                    caller: startCaller,
+                    target: request.workspaceTarget == nil ? request.agentId : nil,
+                    text: request.prompt
+                )
+            else {
+                print("[BackgroundTaskManager] Refusing to start a more trusted agent without the owner's approval")
+                return nil
+            }
+        }
 
         // KPI: an agent run accepted via background dispatch (HTTP dispatch
         // endpoint, plugin, or schedule).
@@ -1259,6 +1281,9 @@ public final class BackgroundTaskManager: ObservableObject {
         }
         context.followsAgentModel = request.syncReviewerScope != nil
         context.hostTurn = request.hostTurn
+        // The run acts no higher than whoever started it, and nobody typed it
+        // in the chat, so a level lowered there stays.
+        context.startTrust = startCaller?.trust
         if let hosted = request.hostedRun {
             context.pinnedModel = hosted.model
             context.chatSession.pendingRunInstructions = hosted.instructions
@@ -2141,9 +2166,9 @@ public final class BackgroundTaskManager: ObservableObject {
         // continue a stored session, so they never get here. The historical `?? Agent.defaultId` fallback
         // would silently route anonymous traffic to the built-in Default
         // agent — we keep the precondition explicit instead of restoring
-        // the fallback.
+        // the fallback. Only the owner's key names the Default agent.
         precondition(
-            request.agentId != nil && request.agentId != Agent.defaultId,
+            request.agentId != nil && (request.agentId != Agent.defaultId || request.reachesDefaultAgent),
             "BackgroundTaskManager.createContext invoked with nil or default agentId; dispatchChat should have rejected the request."
         )
         let folder = Self.resolveDispatchFolder(for: request)

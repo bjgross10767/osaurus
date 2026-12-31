@@ -4621,6 +4621,19 @@ public enum SettingsSearchIndex {
                 "Per-agent choice between Osaurus's own loop and a registered harness (custom agent → General → Model → Runs on; Manage Runtimes beside the Model title opens Agent Runtimes). The chat model picker lists the same runtimes as columns; picking one there changes this setting. Register or test harnesses under Settings → Agent Runtimes. Declarative key: `runtime` (\"builtin\" or a harness_runtimes name) on agents[] and default_agent.",
             declarativeSection: "agents"
         ),
+            .init(
+                id: "agents.trustLevel",
+                tab: .agents,
+                section: "Trust",
+                title: "Trust Level",
+                keywords: [
+                    "trust", "trust level", "restricted", "standard", "full", "agent trust", "agent level",
+                    "start other agents", "message other agents", "agent permission", "less trusted agent",
+                    "automations this agent made", "limited chat",
+                ],
+                disambiguation:
+                    "Custom agent → General → Trust. Restricted, Standard or Full: an agent starts and messages agents at its own level or below on its own; for a higher one a card on this Mac asks for each message. New and imported agents start at Restricted. Set only here, never by configuration, templates, bundles or sync. Not the same as Tool Approvals, which decides whether the agent's tools ask."
+            ),
         .init(
             id: "agents.claudeCode.model",
             tab: .agents,

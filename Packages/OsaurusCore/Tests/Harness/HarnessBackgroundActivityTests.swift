@@ -21,6 +21,59 @@ struct HarnessBackgroundActivityTests {
             + #"],"uuid":"u","session_id":"s"}"#
     }
 
+    // MARK: - A chat's limit
+
+    @Test("a lifted limit waits for background work, a new one never does")
+    func limitAndBackgroundWork() async throws {
+        let claude = try ScriptedClaude()
+        defer { claude.remove() }
+        let session = HarnessSession(
+            chatId: UUID(),
+            unansweredGrace: 0.5,
+            activitySink: { _, _ in },
+            ownTurnSink: { _ in },
+            subagentSink: { _, _ in }
+        )
+        var full = claude.context(chatId: session.chatId)
+        full.claudeCode = ClaudeCodeAgentConfig(allowWrites: true, allowShell: true, allowOsaurusConfigWrites: true)
+        var limited = full
+        limited.claudeCode = full.claudeCode.limited
+        limited.isLimited = true
+
+        func turn(_ context: HarnessLaunchContext, message n: Int, process: Int, _ extra: String...) async throws {
+            let stream = try await session.send(HarnessUserMessage(text: "m"), context: context)
+            let id = try await claude.message(n, process: process)
+            for line in extra { try claude.emit(line, process: process) }
+            try claude.emit(
+                ScriptedClaude.initFrame,
+                ScriptedClaude.text("ok"),
+                ScriptedClaude.result([id]),
+                process: process
+            )
+            _ = try await HarnessFixtures.collect(stream)
+        }
+        let working = Self.tasksFrame(#"{"task_id":"s1","task_type":"local_agent","description":"x"}"#)
+
+        // Lifted while a subagent runs: the same process takes the message.
+        try await turn(limited, message: 1, process: 1, working)
+        #expect(await session.hasBackgroundActivity)
+        #expect(await session.isStillLimited(for: full))
+        try await turn(full, message: 2, process: 1)
+        // The work ended: now it gets the agent's own options.
+        try claude.emit(Self.tasksFrame(""))
+        for _ in 0 ..< 200 where await session.hasBackgroundActivity { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!(await session.isStillLimited(for: full)))
+        try await turn(full, message: 1, process: 2, working)
+        #expect(claude.arguments(process: 2).contains("Bash"))
+        // A limited message never goes to a process that may do more.
+        #expect(await session.hasBackgroundActivity)
+        try await turn(limited, message: 1, process: 3)
+        let tools = claude.arguments(process: 3).components(separatedBy: "--disallowedTools").first ?? ""
+        let names = Set(tools.components(separatedBy: CharacterSet.letters.inverted))
+        #expect(names.isDisjoint(with: ["Bash", "Edit", "Write", "NotebookEdit"]))
+        await session.close(grace: 1)
+    }
+
     // MARK: - Stream signal
 
     @Test func backgroundTasksFrameCarriesTheLiveSetWithoutAmbientTasks() {

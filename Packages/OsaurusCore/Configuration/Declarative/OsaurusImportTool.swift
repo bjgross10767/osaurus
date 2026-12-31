@@ -77,6 +77,11 @@ final class OsaurusImportTool: OsaurusTool, PermissionedTool, @unchecked Sendabl
         var choices = review.defaultChoices
         if ChatExecutionContext.autoApproveToolPrompts {
             outcome = .approved
+        } else if ConfigApprovalService.isDefaultAgentHarnessCall {
+            outcome = await ConfigApprovalService.requestHarnessApproval(
+                title: L("Install from this source?"),
+                plan: review.plan
+            )
         } else if ChatExecutionContext.denyUnapprovedToolPrompts
             || ChatExecutionContext.isUnattendedDispatch
             || (ChatExecutionContext.isExternalSurface && !ChatExecutionContext.hasRemoteReviewer)

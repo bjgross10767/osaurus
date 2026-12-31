@@ -962,6 +962,15 @@ public struct ClaudeCodeAgentConfig: Codable, Sendable, Equatable, Hashable {
     /// *change* configuration (agents, providers, models, plugins). Defaults
     /// `false`, so the grant starts read-only like every other switch here.
     public var allowOsaurusConfigWrites: Bool
+
+    /// What a chat with an unchecked reply runs with (`AgentTurnTrust`).
+    var limited: Self {
+        var limited = self
+        limited.allowShell = false
+        limited.allowWrites = false
+        limited.allowOsaurusConfigWrites = false
+        return limited
+    }
     /// `--model` value: an alias (`sonnet`, `opus`, `fable`, `haiku`) or a
     /// full model id. Nil = `sonnet`.
     public var model: String?

@@ -335,6 +335,8 @@ public final class WorkflowRunService {
     /// `releasing` is a security-scoped folder opened for the run.
     @discardableResult
     func start(_ request: WorkflowRunner.Request, releasing scopedFolder: URL? = nil) -> UUID {
+        var request = request
+        request.caller.startTrust = AgentStartPolicy.startTrust(of: request.caller)
         let executor = WorkflowExecutorSeam.override?() ?? LiveWorkflowNodeExecutor()
         let runner = WorkflowRunner(request: request, executor: executor) { run in
             await MainActor.run { WorkflowRunService.shared.observe(run) }

@@ -39,7 +39,12 @@ enum HarnessTurnDriver {
         let features: ClaudeCodeCLIFeatures =
             runtime.kind == .claudeCode ? await ClaudeCodeCLIFeatures.detect(runtime) : .none
 
-        let claudeCode = manager.effectiveClaudeCodeConfig(for: agentId)
+        var claudeCode = manager.effectiveClaudeCodeConfig(for: agentId)
+        // Claude Code can't be made to ask, so a chat with an unchecked reply
+        // runs without what it would do unasked. Part of the fingerprint: the
+        // process is relaunched when the limit comes and goes.
+        let unlimited = claudeCode
+        if AgentTrustStore.shared.turnTrust(ofChat: chatId)?.isLimited == true { claudeCode = claudeCode.limited }
         var context = HarnessLaunchContext(
             runtime: runtime,
             chatId: chatId,
@@ -54,6 +59,7 @@ enum HarnessTurnDriver {
             serverReachable: reachable
         )
         context.claudeCodeFeatures = features
+        context.isLimited = claudeCode != unlimited
         context.fastMode = runtime.kind == .claudeCode && ClaudeCodeFastModeStore.shared.isEnabled(chatId: chatId)
         if runtime.kind == .claudeCode {
             context.claudeSessionId = ClaudeCodeSessionIdStore.shared.sessionId(chatId: chatId)

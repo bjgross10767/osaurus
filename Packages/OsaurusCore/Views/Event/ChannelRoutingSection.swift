@@ -683,6 +683,7 @@ struct ChannelAddRulePopover: View {
     @State private var selection: [String] = []
     @State private var creatingAgent = false
     @State private var newAgentName = ""
+    @State private var newAgentLevel = AgentTrustLevel.restricted
 
     private var agents: [Agent] { agentManager.agents.filter { !$0.isBuiltIn } }
     private var workflows: [InstalledWorkflow] { InstalledWorkflowStore.shared.workflows }
@@ -804,6 +805,7 @@ struct ChannelAddRulePopover: View {
                     .disabled(newAgentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .settingsLandingAnchor("agentChannels.addRule.createAgent")
+            AgentTrustLevelChoice(level: $newAgentLevel)
         } else {
             Button {
                 creatingAgent = true
@@ -820,6 +822,8 @@ struct ChannelAddRulePopover: View {
         let name = newAgentName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         let agent = agentManager.create(name: name)
+        AgentTrustLevelChoice.apply(newAgentLevel, to: agent.id)
+        newAgentLevel = .restricted
         targetId = "agent.\(agent.id.uuidString)"
         newAgentName = ""
         creatingAgent = false

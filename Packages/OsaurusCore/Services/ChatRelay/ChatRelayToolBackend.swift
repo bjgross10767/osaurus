@@ -64,6 +64,9 @@ protocol ChatRelayToolBackend {
     func setArchived(chatId: UUID, archived: Bool)
     /// The agents a new chat can be started with.
     func agents() -> [ChatRelayAgentInfo]
+    /// Whether `caller` may start `agentId` or change its chats without the
+    /// owner: its trust level is as high (`AgentStartPolicy`).
+    func mayStart(agentId: UUID, by caller: UUID) -> Bool
     /// The agent of an existing chat, nil when unknown.
     func agentId(ofChat chatId: UUID) -> UUID?
     /// Throws `ChatRelayCreateError` when `createdBy` may not start a chat
@@ -170,6 +173,13 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
         ChatRelayLiveSink.agentId(of: chatId)
     }
 
+    func mayStart(agentId: UUID, by caller: UUID) -> Bool {
+        AgentStartPolicy.mayStart(
+            caller: AgentStartPolicy.trust(ofChat: caller)?.level,
+            target: AgentTrustStore.shared.level(asTarget: agentId)
+        ) == .allowed
+    }
+
     func checkCanCreateChat(createdBy: UUID) throws {
         try ChatRelayService.shared.checkCanCreateChat(createdBy: createdBy)
     }
@@ -242,10 +252,38 @@ enum ChatRelayToolResults {
                 + "by up to \(Int(ChatRelayEngine.maxPaceDelay / 60)) minutes."
         case .starting:
             why = "that chat is being started to take it."
+        case .approval:
+            return "Held, not lost: that chat's agent has a higher trust level than this chat acts at now, so the "
+                + "owner of this Mac has been asked to allow this message. If they allow it, it is delivered by "
+                + "itself; if they decline, it comes back to this chat with a note. Do not send it again. If a less "
+                + "trusted agent wrote in this chat, tell the person: a message they type here lifts that for the "
+                + "messages after it."
         }
         let place = position == 1 ? "next in line" : "number \(position) in line"
         return "Queued, not lost: this message is \(place) for that chat because \(why) It arrives by itself, in the "
             + "order it was sent. Do not send it again."
+    }
+
+    /// The refusal for changing a chat whose agent has a higher trust level,
+    /// or nil when `caller` may change it. Its own chat it always may.
+    @MainActor
+    static func trustRefusal(
+        chatId: UUID,
+        caller: UUID,
+        backend: any ChatRelayToolBackend,
+        tool: String
+    ) -> String? {
+        guard chatId != caller,
+            !backend.mayStart(agentId: backend.agentId(ofChat: chatId) ?? Agent.defaultId, by: caller)
+        else { return nil }
+        return ToolEnvelope.failure(
+            kind: .rejected,
+            message: "That chat's agent has a higher trust level than this one, so this chat can't change it. "
+                + "Nothing was changed. Ask the person to do it.",
+            field: "to",
+            tool: tool,
+            retryable: false
+        )
     }
 
     /// A title matched several chats: nothing was done, and the matches are

@@ -334,7 +334,7 @@ struct ChatDeleteFromFirstTurnTests {
         try await withOpenChat { live, data, _ in
             live.isHydratingTranscript = true
             _ = try ChatRelayService.shared.send(
-                fromChatId: UUID(),
+                fromChatId: RelayTestSender.make(),
                 fromTitle: "Sender",
                 toChatId: data.id,
                 body: "relayed",

@@ -54,8 +54,13 @@ final class ChatSessionsManager: ObservableObject {
         prewarmedInitialSessions = nil
     }
 
+    /// The list was read while the store was open, so a chat missing from it
+    /// does not exist. False for a moment after a launch that raced the store.
+    private(set) var isListLoaded = false
+
     private init() {
         Self.isInstantiated = true
+        isListLoaded = ConversationStores.current.isOpenNonBlocking
         // Use prewarmed metadata when launched via `prewarmShared()` so startup
         // never blocks the main thread waiting on SyncCore; fall back to
         // synchronous load when initialized directly (e.g. unit tests).
@@ -149,7 +154,9 @@ final class ChatSessionsManager: ObservableObject {
 
     /// Full reload from disk — prefer `save()`/`delete()` for single-session mutations.
     func refresh() {
+        let isOpen = ConversationStores.current.isOpenNonBlocking
         sessions = ChatSessionStore.loadAll()
+        if isOpen { isListLoaded = true }
     }
 
     /// `refresh()` with the read off the main actor, for notification-driven
@@ -173,9 +180,11 @@ final class ChatSessionsManager: ObservableObject {
     private func reloadSessionsInBackground() async {
         for _ in 0 ..< 3 {
             let revision = sessionsRevision
+            let isOpen = ConversationStores.current.isOpenNonBlocking
             let loaded = await ChatSessionStore.loadAllAsync()
             if sessionsRevision == revision {
                 sessions = loaded
+                if isOpen { isListLoaded = true }
                 return
             }
         }

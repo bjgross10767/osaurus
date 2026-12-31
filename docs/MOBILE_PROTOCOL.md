@@ -1488,6 +1488,17 @@ nothing twice. An existing chat is never replaced.
   A caller that isn't the owner has its `osaurus_session_id` ignored, as
   before: no refusal and no chat.
 
+**Messaging the Default agent.** `POST /agents/{id}/dispatch` accepts
+`Agent.defaultId` (`00000000-0000-0000-0000-000000000001`), for a new chat and
+with `osaurus_session_id`, when all of these hold: the caller holds the
+all-agents key; it comes over loopback or the Secure Channel; it sends no
+browser `Origin`; and the agent runs on a harness (Claude Code, Pi). Every
+other caller and every other built-in agent is refused as before: `403
+built_in_agent_not_exposable`, or on loopback without that key the `429` a new
+dispatch has always got. A settings change the agent proposes raises a card on
+the Mac. It is not on `GET /approvals` or `GET /config/approvals`, and no
+phone can answer it; unanswered for 5 minutes, nothing is changed.
+
 **Continuing a chat through `POST /agents/{id}/dispatch`.** A coder agent
 (a Claude Code harness chat) refuses `/run`, so its chats are continued
 through the dispatch route instead. The body takes an optional
@@ -1512,7 +1523,7 @@ statelessly or as a new chat:
 | Status | `error` | When |
 |---|---|---|
 | 403 | `owner_only` | The caller isn't this Mac's owner (loopback or a master key, the same rule as `/run`). |
-| 403 | `built_in_agent_not_exposable` | `{id}` is a built-in agent (the Default agent, the Architect, ...), which no dispatch reaches. |
+| 403 | `built_in_agent_not_exposable` | `{id}` is a built-in agent (the Architect, ...), or the Default agent outside the case below. |
 | 400 | `invalid_request` | `osaurus_session_id` isn't a UUID string, or the prompt is a command the chat handles on the Mac instead of sending (`/fast`, `/fast on`, `/fast off` in a Claude Code chat). |
 | 404 | `session_not_found` | No chat has that id, or it is a workspace chat served for a teammate. |
 | 409 | `session_agent_mismatch` | The chat belongs to a different agent than `{id}`. |

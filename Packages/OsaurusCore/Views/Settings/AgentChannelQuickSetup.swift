@@ -81,6 +81,7 @@ struct AgentChannelQuickWhoAnswersStep: View {
 
     @State private var agentId = ""
     @State private var newAgentName = ""
+    @State private var newAgentLevel = AgentTrustLevel.restricted
     @State private var creatingAgent = false
     @State private var check: CheckState = .idle
 
@@ -135,6 +136,7 @@ struct AgentChannelQuickWhoAnswersStep: View {
                     .assignedSettingsButtonStyle(.secondary, size: .compact)
                     .disabled(newAgentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            AgentTrustLevelChoice(level: $newAgentLevel)
         } else {
             HStack(spacing: theme.space.s8) {
                 Picker("", selection: $agentId) {
@@ -192,6 +194,8 @@ struct AgentChannelQuickWhoAnswersStep: View {
         let name = newAgentName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         let agent = agentManager.create(name: name)
+        AgentTrustLevelChoice.apply(newAgentLevel, to: agent.id)
+        newAgentLevel = .restricted
         agentId = agent.id.uuidString
         newAgentName = ""
         creatingAgent = false

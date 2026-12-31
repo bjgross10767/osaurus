@@ -181,6 +181,13 @@ extension ChatSession {
                     message.ifSessionIsNew = handoff?.ifSessionIsNew
                     message.ifSessionExists = handoff?.ifSessionExists
                     stream = try await session.send(message, context: context)
+                    if await session.isStillLimited(for: context) {
+                        appendNotice(
+                            L(
+                                "Claude Code still runs without commands and file changes, so its background work isn't cut off. The first message after that work ends restarts it with everything."
+                            )
+                        )
+                    }
                     if let handoff { history.sent(handoff.delivery, chatId: chatId, session: session) }
                     if isRunActive(runId) { hostTurnSession = session }
 

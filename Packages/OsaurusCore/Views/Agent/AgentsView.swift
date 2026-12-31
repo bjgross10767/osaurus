@@ -62,6 +62,7 @@ struct AgentsView: View {
     /// the registry listing it names; nil for files and pastes.
     @State private var templateImportSourceHost: String?
     @State private var templateImportRegistry: RegistryImportSource?
+    @State private var agentToDuplicate: Agent?
     @State private var templateSourceAgent: Agent?
     @State private var templateToRename: AgentTemplate?
     @State private var templateHistory: AgentTemplate?
@@ -203,6 +204,17 @@ struct AgentsView: View {
                     Self.countInstall(registry, bundled: bundled)
                 },
                 onCancel: { closeTemplateImport() }
+            )
+            .environment(\.theme, theme)
+        }
+        .sheet(item: $agentToDuplicate) { agent in
+            DuplicateAgentSheet(
+                agent: agent,
+                onDuplicate: { level in
+                    agentToDuplicate = nil
+                    duplicateAgent(agent, level: level)
+                },
+                onCancel: { agentToDuplicate = nil }
             )
             .environment(\.theme, theme)
         }
@@ -407,7 +419,7 @@ struct AgentsView: View {
         if pending.hasPrefix("agents.sandbox.") { return "sandbox" }
         if pending == "agents.automation.recentTasks" { return "automation" }
         if pending == "agents.followUpSuggestions" || pending == "agents.model.locked"
-            || pending == "agents.emptyState" || pending.hasPrefix("agents.actionBar")
+            || pending == "agents.emptyState" || pending == "agents.trustLevel" || pending.hasPrefix("agents.actionBar")
         {
             return "configure"
         }
@@ -496,7 +508,7 @@ struct AgentsView: View {
                                     onSelect: {
                                         withAnimation(Self.navTransition) { selectedAgent = agent }
                                     },
-                                    onDuplicate: { duplicateAgent(agent) },
+                                    onDuplicate: { agentToDuplicate = agent },
                                     onSaveTemplate: { templateSourceAgent = agent },
                                     needsSetup: setupState.needsSetup(agent.id),
                                     onRunSetup: { setupSubject = .saved(agent.id) },
@@ -872,7 +884,7 @@ struct AgentsView: View {
         }
     }
 
-    private func duplicateAgent(_ agent: Agent) {
+    private func duplicateAgent(_ agent: Agent, level: AgentTrustLevel) {
         let baseName = "\(agent.name) Copy"
         let existingNames = Set(customAgents.map { $0.name })
         var newName = baseName
@@ -886,6 +898,8 @@ struct AgentsView: View {
         let duplicated = AgentManager.duplicateRecord(from: agent, name: newName)
 
         AgentStore.save(duplicated)
+        AgentTrustStore.shared.noteNewAgent(duplicated.id)
+        AgentTrustLevelChoice.apply(level, to: duplicated.id)
         agentManager.refresh()
         agentManager.registerInDefaultSpawnPool(duplicated)
         showSuccess("Duplicated as \"\(newName)\"")
@@ -1591,6 +1605,7 @@ struct AgentDetailView: View {
     /// Held after a successful unpack — drives the review-before-
     /// activate sheet (manifest contents + Activate / Discard).
     @State private var bundleImportPreview: AgentBundleService.ImportPreview? = nil
+    @State private var bundleTrustLevel = AgentTrustLevel.restricted
     /// `true` while the bundle service is running export/unpack
     /// asynchronously. Disables both bundle buttons to avoid
     /// double-clicks.
@@ -2437,6 +2452,14 @@ struct AgentDetailView: View {
         modelSection
         if case .resolved(let runtime) = selectedHarness, runtime.kind == .claudeCode {
             claudeCodeSection
+        }
+        if !currentAgent.isBuiltIn {
+            AgentTrustLevelSection(
+                agentId: agent.id,
+                runtime: agentRuntime,
+                allowsShell: claudeCodeConfig.allowShell,
+                onSave: showSaveIndicator
+            )
         }
         systemPromptSection
         emptyStateSection
@@ -3860,6 +3883,7 @@ struct AgentDetailView: View {
                     bundleIdentityNote(note)
                 }
             }
+            AgentTrustLevelChoice(level: $bundleTrustLevel)
             Text(
                 "Activate copies the agent into ~/.osaurus/agents/<id>/, rekeys its database to your local key, and registers the agent for use. Discard wipes the unpacked scratch directory and changes nothing on disk.",
                 bundle: .module
@@ -4024,6 +4048,7 @@ struct AgentDetailView: View {
                 )
                 await MainActor.run {
                     isBundleBusy = false
+                    bundleTrustLevel = .restricted
                     bundleImportPreview = preview
                 }
             } catch {
@@ -4037,6 +4062,7 @@ struct AgentDetailView: View {
 
     private func activateBundlePreview() {
         guard let preview = bundleImportPreview else { return }
+        let level = bundleTrustLevel
         bundleImportPreview = nil
         isBundleBusy = true
         Task {
@@ -4045,6 +4071,7 @@ struct AgentDetailView: View {
                 await MainActor.run {
                     isBundleBusy = false
                     agentManager.refresh()
+                    AgentTrustLevelChoice.apply(level, to: imported.id)
                     bundleSuccessMessage = "Imported \(imported.displayName)."
                 }
             } catch {

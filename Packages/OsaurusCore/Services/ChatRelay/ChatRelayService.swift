@@ -284,18 +284,84 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
         liveSession(chatId)?.agentId ?? storedSummary(chatId)?.agentId
     }
 
+    static func isKnown(_ chatId: UUID) -> Bool { liveSession(chatId) != nil || storedSummary(chatId) != nil }
+
+    func sender(_ chatId: UUID) -> ChatRelaySender? {
+        AgentStartPolicy.trust(ofChat: chatId).map {
+            ChatRelaySender(agentId: AgentStartPolicy.agentId(ofChat: chatId), level: $0.level)
+        }
+    }
+
+    func receiver(_ chatId: UUID) -> ChatRelayReceiver {
+        let agentId = AgentStartPolicy.agentId(ofChat: chatId)
+        let canAskOrGoWithoutShell: Bool
+        switch agentId.flatMap({ AgentManager.shared.effectiveHarness(for: $0) }) {
+        case nil: canAskOrGoWithoutShell = true
+        case .resolved(let runtime): canAskOrGoWithoutShell = runtime.kind == .claudeCode
+        case .missing: canAskOrGoWithoutShell = false
+        }
+        let host = Self.storedSummary(chatId)?.hostDevice ?? ""
+        let runsElsewhere = !host.isEmpty && host != SyncService.shared.core?.deviceKey()
+        return ChatRelayReceiver(
+            agentId: agentId,
+            level: AgentTrustStore.shared.level(asTarget: agentId),
+            canLimitTurn: !runsElsewhere && canAskOrGoWithoutShell
+        )
+    }
+
+    func agentLevel(_ agentId: UUID?) -> AgentTrustLevel { AgentTrustStore.shared.level(asCaller: agentId) }
+
+    func askOwner(
+        _ message: ChatRelayMessage,
+        sender: ChatRelaySender,
+        receiver: ChatRelayReceiver,
+        done: @escaping @MainActor (Bool?) -> Void
+    ) {
+        let title = title(of: message.toChatId)
+        // The card outlives the tool call that sent the message.
+        ChatExecutionContext.withoutCallerIdentity {
+            cards[message.id] = Task { @MainActor in
+                let answer = await AgentStartPolicy.ask(
+                    callerAgent: sender.agentId,
+                    callerLevel: sender.level,
+                    targetAgent: receiver.agentId,
+                    chatTitle: title,
+                    text: message.body,
+                    timeout: nil
+                )
+                done(answer == .unanswered ? nil : answer == .allowed)
+            }
+        }
+    }
+
+    /// The task behind each message's last card; one that ended is harmless
+    /// to cancel.
+    private var cards: [UUID: Task<Void, Never>] = [:]
+
+    func withdrawCard(about messageId: UUID) { cards.removeValue(forKey: messageId)?.cancel() }
+
+    var knowsAllChats: Bool { ChatSessionsManager.shared.isListLoaded }
+
     /// The turn id each chat was last offered, reused when the same text is
     /// offered again.
     private var offered: [UUID: (text: String, turnId: UUID)] = [:]
 
-    func wake(chatId: UUID, text: String, done: @escaping @MainActor (HostTurnOutcome) -> Void) {
+    func wake(
+        chatId: UUID,
+        text: String,
+        trust: AgentTurnTrust,
+        done: @escaping @MainActor (HostTurnOutcome) -> Void
+    ) {
         // Results kept there came first (an earlier version put messages there).
         guard !HostContinuationInbox.shared.hasEntries(for: chatId) else { return done(.busy) }
         let turnId = offered[chatId].flatMap { $0.text == text ? $0.turnId : nil } ?? UUID()
         offered[chatId] = (text, turnId)
-        HostTurnDelivery.offer(text, turnId: turnId, to: chatId) { [weak self] outcome in
-            if outcome == .accepted || outcome == .gone { self?.offered[chatId] = nil }
-            done(outcome)
+        // This may run inside the sender's own tool call.
+        ChatExecutionContext.withoutCallerIdentity {
+            HostTurnDelivery.offer(text, turnId: turnId, to: chatId, trust: trust) { [weak self] outcome in
+                if outcome == .accepted || outcome == .gone { self?.offered[chatId] = nil }
+                done(outcome)
+            }
         }
     }
 

@@ -484,6 +484,7 @@ public actor AgentBundleService {
 
         await MainActor.run {
             AgentStore.save(agent)
+            AgentTrustStore.shared.forget(agent.id)
             // Imported agents are creations too: they join the Default
             // spawn pool like any other new custom agent.
             AgentManager.shared.registerInDefaultSpawnPool(agent)

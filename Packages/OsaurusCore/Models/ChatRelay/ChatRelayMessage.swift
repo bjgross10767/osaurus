@@ -30,6 +30,20 @@ public enum ChatRelayNotice: Codable, Sendable, Equatable {
     case undeliverable
 }
 
+/// What a notice says more exactly. Kept beside the notice, whose cases an
+/// earlier version has to be able to read: it would set the whole saved file
+/// aside for one it doesn't know.
+enum ChatRelayNoticeDetail: String, Codable, Sendable {
+    /// On `undeliverable`: the owner declined the message, as its receiver
+    /// has a higher trust level.
+    case declined
+    /// On `undeliverable`, to the chat that asked: the owner declined the
+    /// reply to its message.
+    case replyDeclined
+    /// On `working`, to the chat that asked: the reply waits for the owner.
+    case replyAwaitsOwner
+}
+
 public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public let fromChatId: UUID
@@ -54,6 +68,12 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
     public let failedAttempts: Int?
     /// Set on a pending message its receiver has promised to answer later.
     public var hold: ChatRelayHold?
+    /// Set when the sender acted below the receiver's trust level: its level
+    /// then. The receiver reads the text as fenced data.
+    public var lowerSender: AgentTrustLevel?
+    /// The owner allowed the message of a `lowerSender`.
+    var isAllowed: Bool?
+    var detail: ChatRelayNoticeDetail?
 
     public init(
         id: UUID = UUID(),
@@ -102,6 +122,11 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         notice = try container.decodeIfPresent(ChatRelayNotice.self, forKey: .notice)
         failedAttempts = try container.decodeIfPresent(Int.self, forKey: .failedAttempts)
         hold = try container.decodeIfPresent(ChatRelayHold.self, forKey: .hold)
+        lowerSender = try container.decodeIfPresent(AgentTrustLevel.self, forKey: .lowerSender)
+        isAllowed = try container.decodeIfPresent(Bool.self, forKey: .isAllowed)
+        // One a later version adds is dropped, not a reason to lose the file.
+        detail = (try container.decodeIfPresent(String.self, forKey: .detail))
+            .flatMap(ChatRelayNoticeDetail.init(rawValue:))
     }
 
     /// A new message needs a reply unless its sender said none is needed; a

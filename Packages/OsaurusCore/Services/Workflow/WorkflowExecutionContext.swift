@@ -39,7 +39,9 @@ enum WorkflowExecutionContext {
     ) async throws -> T {
         try await ChatExecutionContext.$currentWorkflowRunId.withValue(context.runID) {
             try await ChatExecutionContext.$currentRootWorkflowRunId.withValue(caller.rootRunID ?? context.runID) {
-                try await bindStep(context, caller: caller, granted: granted, body)
+                try await ChatExecutionContext.$startTrust.withValue(caller.startTrust) {
+                    try await bindStep(context, caller: caller, granted: granted, body)
+                }
             }
         }
     }

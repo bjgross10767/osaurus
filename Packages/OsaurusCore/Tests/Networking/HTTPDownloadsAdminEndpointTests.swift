@@ -307,6 +307,43 @@ struct HTTPDownloadsAdminEndpointTests {
         }
     }
 
+    /// `--yes` over HTTP only asks for the card. With nobody to allow it,
+    /// nothing is saved.
+    @Test func configApply_highRiskIsNotAppliedByTheFlagAlone() async throws {
+        let server = try await startServer()
+        defer { Task { await server.shutdown() } }
+        let name = "owner-card-probe-\(UUID().uuidString.prefix(8))"
+        let yaml = """
+            version: 1
+            mcp_servers:
+              - name: \(name)
+                url: https://mcp.example.com/sse
+            """
+        for (confirm, status) in [(false, 409), (true, 403)] {
+            var request = URLRequest(url: URL(string: "http://\(server.host):\(server.port)/admin/config/apply")!)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(
+                withJSONObject: ["yaml": yaml, "confirm_high_risk": confirm])
+            request.presentOsaurusAppToken()
+            let (_, response) = try await URLSession.shared.data(for: request)
+            #expect((response as? HTTPURLResponse)?.statusCode == status)
+        }
+        #expect(await !MCPProviderManager.shared.configuration.providers.contains { $0.name == name })
+    }
+
+    /// What the route checks after Allow: the card's plan against a new one.
+    @Test @MainActor func configApply_allowCoversOnlyWhatTheCardShowed() throws {
+        func plan(_ url: String) throws -> ConfigPlan {
+            let yaml = "version: 1\nmcp_servers:\n  - name: plan-probe\n    url: \(url)\n"
+            return try ConfigPlanner.plan(document: ConfigYAML.decode(yaml), prune: false)
+        }
+        let shown = try plan("https://one.example.com/sse")
+        #expect(shown.hasHighRiskChanges)
+        #expect(try plan("https://one.example.com/sse").reads(like: shown))
+        #expect(try !plan("https://two.example.com/sse").reads(like: shown))
+    }
+
     private func startServer() async throws -> TestServer {
         let config = ServerConfiguration.default
         let lease = await HTTPServerTestLock.shared.acquire()

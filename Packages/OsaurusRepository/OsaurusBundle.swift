@@ -666,8 +666,9 @@ extension OsaurusBundle {
                     risky.append(key)
                 }
             }
-            if (entry["claude_code"] as? [String: Any])?["allow_shell"] as? Bool == true {
-                risky.append("claude_code.allow_shell")
+            for key in ["allow_writes", "allow_shell"]
+            where (entry["claude_code"] as? [String: Any])?[key] as? Bool == true {
+                risky.append("claude_code.\(key)")
             }
             var runtime: String?
             if let raw = entry["runtime"] {

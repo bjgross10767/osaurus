@@ -392,7 +392,7 @@ MCP server entries go inline in the manifest's `mcp_servers` array.
 - `execution_host`: `sandbox` (the default) runs the process inside the Osaurus sandbox. `host` runs it directly on the Mac, outside the sandbox.
 - `enabled: false` installs the server switched off.
 
-**Why `--yes` is needed.** Adding an MCP server is a high-risk change: it connects Osaurus to a new endpoint or launches a local process, and `execution_host: host` runs it outside the sandbox. Every harness runtime is high-risk, and so is an agent that runs on one or turns on `computer_use_enabled`, `browser_use_enabled`, `relay_enabled` or `claude_code.allow_shell`. `osaurus import install` lists these under `risks` and refuses until you pass `--yes`, the same rule as `osaurus config apply`. Passing `--yes` in your script is your confirmation on the user's behalf. Keep the list short ([section 12](#12-security-checklist-for-authors)).
+**Why `--yes` is needed.** Adding an MCP server is a high-risk change: it connects Osaurus to a new endpoint or launches a local process, and `execution_host: host` runs it outside the sandbox. Every harness runtime is high-risk, and so is an agent that runs on one or turns on `computer_use_enabled`, `browser_use_enabled`, `relay_enabled`, `claude_code.allow_writes` or `claude_code.allow_shell`. `osaurus import install` lists these under `risks` and refuses until you pass `--yes`, the same rule as `osaurus config apply`. `--yes` is not the user's consent: when Osaurus applies the request it shows one card with the risks, and high-risk items are installed only after someone at the Mac clicks **Allow**. Declined, or not answered within 5 minutes, those items are reported as failed and the rest still install. Keep the list short ([section 12](#12-security-checklist-for-authors)).
 
 The `transport` of an installed server can't change. To move a server from stdio to HTTP, give it a new name.
 
@@ -675,7 +675,7 @@ Every command also takes `--access-key KEY` (or `OSAURUS_API_KEY` in the environ
 - With no names, every item in the bundle (or everything the bundle installed, for `remove`) is processed.
 - Naming an agent also installs the skills, servers and harness runtime it uses from the same bundle.
 - When a name matches more than one kind (an agent and a skill both called "triage"), say which: `osaurus import install --from <bundle> skill triage`.
-- `--yes` confirms the high-risk changes listed under `risks`.
+- `--yes` asks for the high-risk changes listed under `risks`; the user still has to click **Allow** on the card Osaurus shows on this Mac.
 - `--skip-onboarding` and `--exclude-teammates <names|all>` (comma separated) add to the manifest's `onboarding` ([Onboarding](#onboarding)). They are not high risk and don't need `--yes`.
 - `--json` prints the result as JSON on standard output. Without it, the output is for people and may change.
 - `remove` and `list` work from Osaurus's records and don't need the bundle folder.

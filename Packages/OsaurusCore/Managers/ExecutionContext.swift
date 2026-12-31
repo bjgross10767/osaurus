@@ -245,6 +245,8 @@ public final class ExecutionContext: ObservableObject {
 
     /// Answered when the run's host turn is in the chat, or can't be.
     var hostTurn: HostTurnTicket?
+    /// What the agent or automation behind the run acts with. Nil: a person.
+    var startTrust: AgentTurnTrust?
 
     /// Load picker items. Call before `start(prompt:)`.
     public func prepare() async {
@@ -302,6 +304,7 @@ public final class ExecutionContext: ObservableObject {
             // watcher log/UI), but the model is told the truth up front so it
             // reports the real problem instead of inventing one.
             if let hostTurn { return await startHostTurn(hostTurn, text: folderFailure + "\n\n" + prompt) }
+            chatSession.nextTurnTrust = startTrust
             chatSession.send(
                 folderFailure + "\n\n" + prompt,
                 attachments: attachments,
@@ -311,6 +314,7 @@ public final class ExecutionContext: ObservableObject {
             return nil
         }
         if let hostTurn { return await startHostTurn(hostTurn, text: prompt) }
+        chatSession.nextTurnTrust = startTrust
         chatSession.send(
             prompt,
             attachments: attachments,

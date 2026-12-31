@@ -511,8 +511,8 @@ struct SecureChannelE2ETests {
         #expect(malformed.status == 400, "\(malformed.body)")
         #expect(malformed.body.contains("invalid_request") && malformed.body.contains("osaurus_session_id"))
 
-        // Loopback may dispatch to the Default agent, but never into a chat:
-        // the dispatcher would refuse it, so the check names the reason.
+        // The Default agent on Osaurus's own loop is never reached, the
+        // owner's key included (`DefaultAgentDispatchTests`).
         let chatId = UUID().uuidString
         let builtIn = try await dispatch(
             agent: Agent.defaultId,

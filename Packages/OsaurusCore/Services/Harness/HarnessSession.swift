@@ -125,7 +125,15 @@ actor HarnessSession {
     /// running one.
     func needsRelaunch(for context: HarnessLaunchContext) -> Bool {
         guard let process, process.isRunning, !stale else { return true }
-        return launchedFingerprint != context.fingerprint
+        return launchedFingerprint != context.fingerprint && !isStillLimited(for: context)
+    }
+
+    /// The chat's limit was lifted, but the process still runs with it because
+    /// a restart would end its background subagents. A message goes to it
+    /// meanwhile; the first one after they end restarts it. Never the other
+    /// way round: a limited message always gets a limited process.
+    func isStillLimited(for context: HarnessLaunchContext) -> Bool {
+        background.isActive && launchedFingerprint?.isLimitedForm(of: context.fingerprint) == true
     }
 
     /// The working folder changed: the process's cwd is fixed at launch, so
@@ -296,9 +304,7 @@ actor HarnessSession {
 
     /// Returns true when a new process was started.
     private func ensureProcess(context: HarnessLaunchContext) async throws -> Bool {
-        if let process, process.isRunning, !stale, launchedFingerprint == context.fingerprint {
-            return false
-        }
+        guard needsRelaunch(for: context) else { return false }
         await shutdownProcess(grace: 5)
         try await launch(context: context)
         return true

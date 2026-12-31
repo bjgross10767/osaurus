@@ -2236,9 +2236,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// excluded. Same engine as the chat tool
     /// (`ConfigYAML` → `ConfigPlanner` → `ConfigApplier`) so validation,
     /// merge semantics, secret handling, and high-risk classification are
-    /// identical; the interactive approval card is replaced by an explicit
-    /// `confirm_high_risk` flag that the caller must set after seeing the
-    /// plan (409 otherwise).
+    /// identical. A high-risk plan needs both the `confirm_high_risk` flag
+    /// (409 otherwise, so a script sees the risks first) and the owner's
+    /// Allow on a card at this Mac: the flag alone never applies one.
     enum ConfigAdminOperation {
         case export
         case schema
@@ -2523,9 +2523,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     return
                 }
 
-                // The CLI/HTTP replacement for the in-app high-risk approval
-                // card: the caller must have SEEN the risks (via plan or this
-                // 409) and resend with the explicit flag.
+                // The caller must have SEEN the risks (via plan or this 409)
+                // and resend with the explicit flag. That only asks for the
+                // card; the owner's Allow on it is what applies the plan.
                 let confirmed = ArgumentCoercion.bool(request["confirm_high_risk"]) ?? false
                 if plan.hasHighRiskChanges && !confirmed {
                     respond(
@@ -2534,12 +2534,57 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                             "status": "high_risk_confirmation_required",
                             "message":
                                 "This document contains high-risk changes. Review the risks and "
-                                + "resend with \"confirm_high_risk\": true to apply.",
+                                + "resend with \"confirm_high_risk\": true to ask for approval in "
+                                + "the Osaurus app on this Mac.",
                             "risks": plan.risks,
                             "summary": plan.summaryText(),
                         ])
                     )
                     return
+                }
+                if plan.hasHighRiskChanges {
+                    let answer = await ConfigApprovalService.requestOwnerApproval(
+                        source: L("the command line or an HTTP client"),
+                        changes: plan.summaryText(),
+                        risks: plan.risks,
+                        prune: prune
+                    )
+                    guard answer == .approved else {
+                        let message =
+                            answer == .denied
+                            ? "The high-risk changes were declined in the Osaurus app. Nothing was applied."
+                            : "Nobody allowed the high-risk changes in the Osaurus app on this Mac in time. "
+                                + "Nothing was applied."
+                        respond(
+                            status: .forbidden,
+                            body: Self.configAdminBody([
+                                "status": answer == .denied ? "approval_denied" : "approval_timed_out",
+                                "error": ["message": message, "type": "permission_error"],
+                                "risks": plan.risks,
+                            ])
+                        )
+                        return
+                    }
+                    // The settings may have changed while the card was up:
+                    // the Allow covers what it showed.
+                    let current = try? await MainActor.run { [document] in
+                        try ConfigPlanner.plan(document: document, prune: prune)
+                    }
+                    guard let current, current.reads(like: plan) else {
+                        respond(
+                            status: .conflict,
+                            body: Self.configAdminBody([
+                                "status": "plan_changed",
+                                "error": [
+                                    "message":
+                                        "The settings changed while the approval was open, so the document would now "
+                                        + "do something else than was allowed. Nothing was applied. Send it again.",
+                                    "type": "invalid_request_error",
+                                ],
+                            ])
+                        )
+                        return
+                    }
                 }
 
                 let results = await ConfigApplier.apply(document: document, prune: prune, caller: .adminAPI)
@@ -11217,7 +11262,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 return
             }
 
-            if !isLoopback,
+            let reachesDefaultAgent = await MainActor.run {
+                DispatchSessionContinuation.reachesDefaultAgent(agentId, holdsAllAgentsKey: mayAttach)
+            }
+            if !isLoopback, !reachesDefaultAgent,
                 let rejection = Agent.rejectBuiltInForExternalSurface(
                     agentId,
                     source: "http/agents/dispatch"
@@ -11335,7 +11383,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                             sessionId: id,
                             agentId: agentId,
                             prompt: prompt,
-                            callerOwnsThisMac: ownerCaller
+                            callerOwnsThisMac: ownerCaller,
+                            reachesDefaultAgent: reachesDefaultAgent
                         )
                     }
                     if refusal == nil { continuedSessionId = id }
@@ -11367,7 +11416,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 }
             }
 
-            let request: DispatchRequest
+            var request: DispatchRequest
             if let continuedSessionId {
                 request = await MainActor.run {
                     DispatchSessionContinuation.request(
@@ -11392,14 +11441,16 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 fresh.attachments = attachments
                 request = fresh
             }
+            request.reachesDefaultAgent = reachesDefaultAgent
+            let dispatched = request
 
             let handle: DispatchHandle?
             if Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback) {
                 handle = await ChatExecutionContext.$isExternalSurface.withValue(true) {
-                    await BackgroundTaskManager.shared.dispatchChat(request)
+                    await BackgroundTaskManager.shared.dispatchChat(dispatched)
                 }
             } else {
-                handle = await BackgroundTaskManager.shared.dispatchChat(request)
+                handle = await BackgroundTaskManager.shared.dispatchChat(dispatched)
             }
             let responseBody: String
             let status: HTTPResponseStatus
@@ -11434,7 +11485,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     DispatchSessionContinuation.refusalAfterDispatchFailed(
                         sessionId: continuedSessionId,
                         agentId: agentId,
-                        prompt: prompt
+                        prompt: prompt,
+                        reachesDefaultAgent: reachesDefaultAgent
                     )
                 }
                 responseBody = refusal.bodyJSON
@@ -16520,6 +16572,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let harnessGrant = resolvedHarnessGrant(head: head)
         let harnessToolCallId = HarnessBridgeCall.toolCallId(
             fromHeader: head.headers.first(name: HarnessBridgeCall.toolCallIdHeader))
+        let keyAudience = stateRef.value.authedScopeIsMaster ? nil : stateRef.value.authedAudience
         // Capture for logging
         let logStartTime = startTime
         let logUserAgent = userAgent
@@ -16709,7 +16762,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                             argumentsJSON: argsJSON,
                             grant: bridgeGrant,
                             attended: attended,
-                            toolCallId: harnessToolCallId
+                            toolCallId: harnessToolCallId,
+                            keyTrust: AgentStartPolicy.trust(ofKeyFor: keyAudience)
                         )
                     }
                 }
@@ -16804,7 +16858,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         argumentsJSON: String,
         grant: HarnessGrant?,
         attended: HarnessBridgeCall.AttendedScope?,
-        toolCallId: String?
+        toolCallId: String?,
+        keyTrust: AgentTurnTrust? = nil
     ) async throws -> String {
         let chatId = grant?.chatId
         if toolName == HarnessClarifyBridge.toolName, let chatId, grant?.agentId == Agent.architectId {
@@ -16832,7 +16887,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         guard let attended else {
             return try await ChatExecutionContext.$isExternalSurface.withValue(true) {
                 try await ChatExecutionContext.$denyUnapprovedToolPrompts.withValue(true) {
-                    try await execute()
+                    // Without a harness token the caller is whoever holds the key.
+                    try await ChatExecutionContext.$startTrust.withValue(grant == nil ? keyTrust : nil) {
+                        try await execute()
+                    }
                 }
             }
         }
