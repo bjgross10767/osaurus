@@ -203,6 +203,95 @@ struct HistoryHandoffTests {
         }
     }
 
+    @Test("Start Fresh keeps the carried history back, on that message and later ones")
+    func freshLeavesCarriedHistory() async throws {
+        try await withBench { bench in
+            let block = "<earlier_conversation form=\"full\">\nCARRIED\n</earlier_conversation>\n\n"
+            bench.chat.turns[0].injectedContextPrefix = block
+            bench.move(to: bench.work)
+            let work = HistoryOwner(bench.work.runtime)
+            HistoryHandoffStore.shared.choose(.fresh, chatId: bench.chatId, owner: work)
+            #expect(try await bench.exchange("W1", "R1", on: bench.work) == ["W1"])
+            #expect(try await bench.exchange("W2", "R2", on: bench.work, message: 2) == ["W2"])
+
+            // Osaurus's own loop sends the whole chat, the carrying turn too.
+            bench.move(to: nil)
+            let native = bench.chat.buildWarmupMessages(systemPrompt: "sys")
+            #expect(native.contains { $0.content?.hasPrefix(block) == true })
+
+            // A later switch with history takes it, as it takes those turns.
+            bench.move(to: bench.personal)
+            let switched = try await bench.exchange("P1", "R3", on: bench.personal)
+            #expect(switched.first?.contains("CARRIED") == true)
+            #expect(switched.first?.contains("OLD-ANSWER") == true)
+        }
+    }
+
+    @Test("a continued chat whose first message failed sends the history with the next one")
+    func failedFirstMessageKeepsCarriedHistory() async throws {
+        try await withBench { bench in
+            ChatSession.resendDelays = []
+            bench.move(to: bench.work)
+            bench.chat.turns = []
+            bench.chat.carriedHistory = CarriedHistory(
+                turns: [HistoryTurn(id: UUID(), isUser: true, text: "ORIGINAL-ASK")],
+                mode: .full
+            )
+            bench.chat.send("LOST")
+            _ = try await bench.work.message()
+            try bench.work.emit(Frame.exit)
+            try await bench.idle()
+            let texts = try await bench.exchange("NEXT", "FINE", on: bench.work, process: 2)
+            #expect(texts.first?.contains("ORIGINAL-ASK") == true)
+            #expect(try await bench.exchange("MORE", "YES", on: bench.work, message: 2, process: 2) == ["MORE"])
+        }
+    }
+
+    @Test(
+        "Claude Code keeps the first original through two continuations and a switch",
+        arguments: [HistoryHandoffMode.summary, .full]
+    )
+    func continuedTwice(mode: HistoryHandoffMode) async throws {
+        try await withBench { bench in
+            /// Makes the bench's chat the continuation of what it now holds.
+            @MainActor func continueChat() throws {
+                var carried = try ContinueWithAgent.source(
+                    for: bench.chatId,
+                    live: bench.chat,
+                    stored: nil,
+                    isWorking: false,
+                    skipped: []
+                ).get().carried
+                carried.mode = mode
+                bench.chat.turns = []
+                bench.chat.carriedHistory = carried
+                HistoryHandoffStore.shared.forget(chatIds: [bench.chatId])
+            }
+            // A is the bench's chat ("OLD-ASK"); B and C continue it.
+            bench.move(to: bench.work)
+            try continueChat()
+            try await bench.exchange("B-ASK", "B-ANSWER", on: bench.work)
+            await HarnessSessionManager.shared.close(chatId: bench.chatId)
+            try continueChat()
+            bench.move(to: bench.personal)
+            let first = try await bench.exchange("C-ASK", "C-ANSWER", on: bench.personal)
+            #expect(first.count == 2)
+            let block = first.first ?? ""
+            for text in ["OLD-ASK", "OLD-ANSWER", "B-ASK", "B-ANSWER"] {
+                #expect(block.contains(text), "\(text)")
+            }
+            #expect(block.components(separatedBy: "<earlier_conversation").count == 2, "one block")
+
+            // The model switch inside C still has the first original.
+            bench.move(to: bench.work)
+            setDefault(mode)
+            defer { setDefault(.summary) }
+            let switched = try await bench.exchange("C-MORE", "R", on: bench.work, process: 2)
+            #expect(switched.first?.contains("OLD-ASK") == true)
+            #expect(switched.first?.contains("C-ANSWER") == true)
+        }
+    }
+
     @Test("going back to an account sends only what it missed, also after a relaunch")
     func thereAndBack() async throws {
         try await withBench { bench in

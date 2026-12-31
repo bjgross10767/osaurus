@@ -169,8 +169,14 @@ extension ChatSession {
         let carrier = turns.first { $0.role == .user && CarriedHistory.block(in: $0.injectedContextPrefix) != nil }
         let carried = CarriedHistory.block(in: carrier?.injectedContextPrefix)?
             .trimmingCharacters(in: .newlines)
+        // Start Fresh keeps it back like any earlier turn. A harness that
+        // never took the chat's first message has still to get it.
+        let mode = store.mode(chatId, owner: owner)
         let sendsCarried =
-            carrier.map { turn in turn.id == outbound.id || unseen.contains { $0.id == turn.id } } ?? false
+            carrier.map { turn in
+                turn.id == outbound.id || store.neverTook(turn.id, chatId: chatId, owner: owner)
+                    || (mode != .fresh && unseen.contains { $0.id == turn.id })
+            } ?? false
         func withCarried(_ text: String?, _ include: Bool) -> String? {
             let parts = [include ? carried : nil, text].compactMap { $0 }
             return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
@@ -194,9 +200,7 @@ extension ChatSession {
                 settlesChoice: !waits && !unseen.isEmpty
             )
         )
-        // Carried on purpose, so it goes whatever a later switch is set to.
         if !waits { handoff.background = withCarried(nil, sendsCarried) }
-        let mode = store.mode(chatId, owner: owner)
         guard !waits, mode != .fresh else { return handoff }
 
         let summary = conversationSummary.flatMap {

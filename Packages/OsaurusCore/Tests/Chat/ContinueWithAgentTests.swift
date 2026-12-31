@@ -214,4 +214,47 @@ struct ContinueWithAgentTests {
             #expect(CarriedHistory.block(in: turn.injectedContextPrefix)?.contains("form=\"summary\"") == true)
         }
     }
+
+    // MARK: - A continued chat continued again
+
+    @Test(arguments: [HistoryHandoffMode.summary, .full])
+    func theFirstOriginalSurvivesAChain(mode: HistoryHandoffMode) async throws {
+        func next(after chat: ChatSession, saying text: String) async throws -> ChatSession {
+            let taken = try ContinueWithAgent.source(
+                for: UUID(),
+                live: chat,
+                stored: nil,
+                isWorking: false,
+                skipped: []
+            ).get()
+            let continued = ChatSession()
+            continued.beginContinuation(of: taken)
+            continued.carriedHistory?.mode = mode
+            continued.turns = [ChatTurn(role: .user, content: text)]
+            await continued.attachCarriedHistory()
+            continued.turns.append(ChatTurn(role: .assistant, content: "reply to \(text)"))
+            return continued
+        }
+        let a = ChatSession()
+        a.turns = [ChatTurn(role: .user, content: "A-ASK"), ChatTurn(role: .assistant, content: "A-ANSWER")]
+        let b = try await next(after: a, saying: "B-ASK")
+        let c = try await next(after: b, saying: "C-ASK")
+        let d = try await next(after: c, saying: "D-ASK")
+        let block = try #require(d.carriedBlock)
+        for text in ["A-ASK", "A-ANSWER", "B-ASK", "C-ASK", "reply to C-ASK"] {
+            #expect(block.contains(text), "\(text)")
+        }
+        #expect(block.components(separatedBy: "<earlier_conversation").count == 2, "one block")
+        #expect(block.components(separatedBy: "</earlier_conversation>").count == 2)
+        #expect(block.components(separatedBy: "## From the conversations before that one").count == 2)
+    }
+
+    @Test
+    func theInheritedPartIsCapped() {
+        let block = "<earlier_conversation form=\"full\">\nintro\n\nnew\n</earlier_conversation>"
+        let merged = CarriedHistory.adding("FIRST " + String(repeating: "x", count: 90_000), to: block)
+        #expect(merged.count < CarriedHistory.restoredLimit + 300)
+        #expect(merged.contains("FIRST "))
+        #expect(CarriedHistory.body(of: block) == "new")
+    }
 }
