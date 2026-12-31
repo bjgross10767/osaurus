@@ -287,6 +287,31 @@ public enum ConfigApprovalService {
             toolName: "osaurus_config",
             timeout: ownerTimeout
         )
+        return outcome(of: answer)
+    }
+
+    /// The harness call an agent's own token proves is the Default agent's,
+    /// which alone may change the configuration. The harness can have a shell
+    /// of its own, so this card is the owner card: nothing but a person at this
+    /// Mac may answer it.
+    static var isDefaultAgentHarnessCall: Bool { ChatExecutionContext.harnessTokenAgentId == Agent.defaultId }
+
+    static func requestHarnessApproval(title: String, plan: ConfigPlan, prune: Bool = false) async
+        -> ConfigApprovalOutcome
+    {
+        let name = await MainActor.run { AgentManager.shared.agent(for: Agent.defaultId)?.name ?? L("Osaurus") }
+        var summary = L("Allow applies these changes to Osaurus. Only this Mac can answer.")
+        if prune { summary += "\n\n" + L("Prune is on: entries not listed in the document will be deleted.") }
+        return outcome(
+            of: await ToolPermissionPromptService.requestOwnerCard(
+                .init(title: title, subtitle: L("Requested by \(name)"), summary: summary, detail: plan.summaryText()),
+                toolName: "osaurus_config",
+                timeout: ownerTimeout
+            )
+        )
+    }
+
+    private static func outcome(of answer: ToolPermissionPromptService.OwnerCardAnswer) -> ConfigApprovalOutcome {
         switch answer {
         case .allowed: return .approved
         case .denied: return .denied

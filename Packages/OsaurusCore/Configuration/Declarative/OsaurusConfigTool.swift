@@ -515,6 +515,12 @@ public final class OsaurusConfigTool: OsaurusTool, PermissionedTool, @unchecked 
         var approvalId: UUID?
         if ChatExecutionContext.autoApproveToolPrompts {
             approval = .approved
+        } else if ConfigApprovalService.isDefaultAgentHarnessCall {
+            approval = await ConfigApprovalService.requestHarnessApproval(
+                title: L("Apply configuration changes?"),
+                plan: plan,
+                prune: prune
+            )
         } else if ChatExecutionContext.denyUnapprovedToolPrompts
             || ChatExecutionContext.isUnattendedDispatch
             || (ChatExecutionContext.isExternalSurface && !ChatExecutionContext.hasRemoteReviewer)
