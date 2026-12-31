@@ -389,6 +389,20 @@ struct ContinueWithAgentTrustTests {
         }
     }
 
+    @Test("a blank native reply does not count as read, though the chat shows a notice for it")
+    func nativeBlankReply() async throws {
+        try await withBench { bench in
+            let chat = try bench.continuing(bench.original(bench.native, trust: Self.limited), with: bench.native)
+            chat.chatEngineFactory = { _ in MockChatEngine(deltas: ["  \n"]) }
+            bench.type("B1", in: chat)
+            try await bench.idle(chat)
+            #expect(chat.turns.last?.runOutcome?.kind == .emptyResponse)
+            #expect(chat.lastStreamError == nil)
+            #expect(try await isLimited("B2", in: chat, bench))
+            #expect(try await !isLimited("B3", in: chat, bench))
+        }
+    }
+
     @Test("when the record of what was read is damaged, the limit stays for one more message")
     func nativeRecordDamaged() async throws {
         try await withBench { bench in

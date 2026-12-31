@@ -1056,12 +1056,11 @@ final class ChatSession: ObservableObject {
     /// run that ended on one of the loop's own texts.
     private func noteCarriedTextRead(_ result: AgentToolLoop.RunResult, answer: ChatTurn) {
         guard let sessionId, let carrier = carryingTurn, !stopRequested, lastStreamError == nil,
-            result.wrapUpNotice == nil
+            result.wrapUpNotice == nil, answer.runOutcome == nil
         else { return }
         switch result.exit {
         case .endedBySurface: break
-        case .finalResponse:
-            guard !answer.contentIsBlank, !answer.content.contains(AgentToolLoop.emptyTurnFallback) else { return }
+        case .finalResponse: guard !answer.contentIsBlank else { return }
         default: return
         }
         HistoryHandoffStore.shared.noteAnswered(carrier.id, chatId: sessionId)
