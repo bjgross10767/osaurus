@@ -70,7 +70,12 @@ extension ChatSession {
     func historyTurns(before outbound: UUID? = nil) -> [HistoryTurn] {
         let skipped = sessionId.map { HistoryHandoffStore.shared.record($0).skipped } ?? []
         let end = outbound.flatMap { id in turns.firstIndex { $0.id == id } } ?? turns.endIndex
-        return turns[..<end].compactMap { turn in
+        return Self.historyTurns(of: turns[..<end], skipped: skipped)
+    }
+
+    /// The turns of any chat that can be carried elsewhere.
+    static func historyTurns(of turns: ArraySlice<ChatTurn>, skipped: Set<UUID> = []) -> [HistoryTurn] {
+        turns.compactMap { turn in
             guard Self.isModelVisible(turn), !turn.isRemotePreview, !skipped.contains(turn.id),
                 turn.role == .user || turn.role == .assistant
             else { return nil }
@@ -159,14 +164,26 @@ extension ChatSession {
             state: state,
             window: window
         )
-        let waits = HistoryHandoff.isCommand(prompt) && !unseen.isEmpty
-        let missing = Set(waits ? unseen.map(\.id) : [])
+        // What this chat took over from another one rides with its first
+        // message; a harness that hasn't seen that message needs it too.
+        let carrier = turns.first { $0.role == .user && CarriedHistory.block(in: $0.injectedContextPrefix) != nil }
+        let carried = CarriedHistory.block(in: carrier?.injectedContextPrefix)?
+            .trimmingCharacters(in: .newlines)
+        let sendsCarried =
+            carrier.map { turn in turn.id == outbound.id || unseen.contains { $0.id == turn.id } } ?? false
+        func withCarried(_ text: String?, _ include: Bool) -> String? {
+            let parts = [include ? carried : nil, text].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+        }
+        let waits = HistoryHandoff.isCommand(prompt) && (!unseen.isEmpty || sendsCarried)
+        var missing = Set(waits ? unseen.map(\.id) : [])
+        if waits, sendsCarried, let carrier { missing.insert(carrier.id) }
         var seen = Dictionary(
             earlier.filter { !missing.contains($0.id) }.map { ($0.id.uuidString, $0.fingerprint) },
             uniquingKeysWith: { $1 }
         )
         let sent = HistoryTurn(id: outbound.id, isUser: true, text: outbound.content)
-        seen[outbound.id.uuidString] = sent.fingerprint
+        if !missing.contains(outbound.id) { seen[outbound.id.uuidString] = sent.fingerprint }
         seen[reply.uuidString] = ""
         var handoff = HistoryHandoff(
             delivery: .init(
@@ -177,6 +194,8 @@ extension ChatSession {
                 settlesChoice: !waits && !unseen.isEmpty
             )
         )
+        // Carried on purpose, so it goes whatever a later switch is set to.
+        if !waits { handoff.background = withCarried(nil, sendsCarried) }
         let mode = store.mode(chatId, owner: owner)
         guard !waits, mode != .fresh else { return handoff }
 
@@ -204,16 +223,18 @@ extension ChatSession {
             if mode == .summary, let older = HistoryHandoffBuilder.olderTranscript(unseen, prior: prior(unseen)) {
                 condensed = await HistoryHandoff.condense(older, chatId: chatId, agentId: context.agentId)
             }
-            handoff.background = await text(unseen, condensed: condensed)
+            handoff.background = withCarried(await text(unseen, condensed: condensed), sendsCarried)
         }
         // Osaurus can guess wrong about whether Claude Code has the session;
         // `HarnessSession` then starts it the other way, once.
         if runtime.kind == .claudeCode, startsProcess {
             if state == .present, unseen.count < earlier.count {
-                handoff.ifSessionIsNew = .init(text: await text(earlier))
+                handoff.ifSessionIsNew = .init(text: withCarried(await text(earlier), carrier != nil))
             } else if state == .absent, !store.hasSeen(chatId, owner: owner, sessionId: id) {
                 let since = unseen.filter { !store.predatesTracking($0, chatId: chatId) }
-                if since.count < unseen.count { handoff.ifSessionExists = .init(text: await text(since)) }
+                if since.count < unseen.count {
+                    handoff.ifSessionExists = .init(text: withCarried(await text(since), sendsCarried))
+                }
             }
         }
         return handoff

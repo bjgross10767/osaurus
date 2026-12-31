@@ -773,7 +773,7 @@ struct ChatSessionSidebar: View {
     static func isUntouchedChat(_ tab: ChatTab) -> Bool {
         let session = tab.session
         return tab.kind == .chat && !tab.isHibernated && session.sessionId == nil && session.turns.isEmpty
-            && !session.isStreaming && session.awaitingClarify == nil
+            && !session.isStreaming && session.awaitingClarify == nil && session.carriedHistory == nil
     }
 
     /// Pure rule (testable): whether a live tab gets its own row. An
@@ -4069,6 +4069,7 @@ private struct SessionRow: View {
                     Image(systemName: "bell")
                 }
             }
+            continueWithAgentMenu(chatId: notifyChatId)
         }
                 if let openInNewWindow = onOpenInNewWindow {
                     Button {
@@ -4154,6 +4155,31 @@ private struct SessionRow: View {
                 }
     }
 
+
+    // MARK: - Continue with Another Agent
+
+    @ViewBuilder
+    private func continueWithAgentMenu(chatId: UUID) -> some View {
+        let agents = CarriedHistory.agents(AgentManager.shared.agents, excluding: session.agentId)
+        if case .chat(let windowId) = alertScope, !agents.isEmpty {
+            Menu {
+                ForEach(agents) { agent in
+                    Button {
+                        guard let windowState = ChatWindowManager.shared.windowState(id: windowId) else { return }
+                        ContinueWithAgent.start(chatId: chatId, agentId: agent.id, in: windowState)
+                    } label: {
+                        Text(verbatim: agent.displayName)
+                    }
+                }
+            } label: {
+                Label {
+                    Text("Continue with Another Agent…", bundle: .module)
+                } icon: {
+                    Image(systemName: "arrow.turn.up.right")
+                }
+            }
+        }
+    }
 
     // MARK: - Move to Project
 

@@ -49,12 +49,15 @@ struct HistoryHandoffNotice: View {
         // A stack, not a `Group`: with nothing in it a `Group` is no view at
         // all, and its `task` would never run.
         VStack(spacing: 0) {
+            // A chat that continues another, before its first message.
+            CarriedHistoryNotice(session: session)
             // The runtime can change a moment before the new preview is in.
             if let preview, let chatId = session.sessionId,
                 session.historyDestination.map(HistoryOwner.init) == preview.owner
             {
                 HistoryHandoffRow(
-                    preview: preview,
+                    count: preview.count,
+                    runtimeName: preview.runtimeName,
                     mode: store.mode(chatId, owner: preview.owner),
                     choose: { store.choose($0, chatId: chatId, owner: preview.owner) }
                 )
@@ -71,8 +74,11 @@ struct HistoryHandoffNotice: View {
 }
 
 struct HistoryHandoffRow: View {
-    let preview: HistoryHandoffPreview
+    let count: Int
+    /// The harness or agent that gets the messages.
+    let runtimeName: String
     let mode: HistoryHandoffMode
+    var modes = HistoryHandoffMode.allCases
     let choose: (HistoryHandoffMode) -> Void
 
     @Environment(\.theme) private var theme
@@ -93,7 +99,7 @@ struct HistoryHandoffRow: View {
             Image(systemName: "text.bubble")
                 .glyphSize(.caption, weight: .semibold)
                 .foregroundColor(theme.status.info.foreground)
-            Text(verbatim: Self.text(count: preview.count, mode: mode, runtime: preview.runtimeName))
+            Text(verbatim: Self.text(count: count, mode: mode, runtime: runtimeName))
                 .textStyle(.caption, weight: 500)
                 .foregroundColor(theme.text.primary)
                 .lineLimit(2)
@@ -101,7 +107,7 @@ struct HistoryHandoffRow: View {
             Spacer(minLength: theme.space.s8)
             Menu {
                 Picker(selection: Binding(get: { mode }, set: { choose($0) })) {
-                    ForEach(HistoryHandoffMode.allCases, id: \.self) { mode in
+                    ForEach(modes, id: \.self) { mode in
                         Text(LocalizedStringKey(mode.title), bundle: .module).tag(mode)
                     }
                 } label: {
