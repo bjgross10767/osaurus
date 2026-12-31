@@ -256,13 +256,15 @@ final class HarnessProcess: @unchecked Sendable {
     private let stderrReader: HarnessPipeReader
 
     /// Resolve the login-shell PATH off the caller's executor, then launch.
-    static func launch(_ spec: LaunchSpec) async throws -> HarnessProcess {
+    /// A chat's process is on record (`HarnessLeftovers`) while it runs.
+    static func launch(_ spec: LaunchSpec, chatId: UUID? = nil) async throws -> HarnessProcess {
         let entries = await LoginShellPath.shared.entries()
-        return try HarnessProcess(spec: spec, loginShellEntries: entries)
+        return try HarnessProcess(spec: spec, chatId: chatId, loginShellEntries: entries)
     }
 
     init(
         spec: LaunchSpec,
+        chatId: UUID? = nil,
         loginShellEntries: [String]?,
         inheritedEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) throws {
@@ -320,6 +322,7 @@ final class HarnessProcess: @unchecked Sendable {
         process.terminationHandler = { finished in
             state.recordExit(finished.terminationStatus)
             HarnessProcessRegistry.shared.unregister(processId)
+            if chatId != nil { HarnessLeftovers.shared.forget(pid: finished.processIdentifier) }
             drain.markExited()
         }
 
@@ -330,6 +333,13 @@ final class HarnessProcess: @unchecked Sendable {
             throw HarnessError.launchFailed(runtime: spec.runtimeName, detail: error.localizedDescription)
         }
         HarnessProcessRegistry.shared.register(processId, terminator: terminator)
+        if let chatId {
+            HarnessLeftovers.shared.record(
+                pid: process.processIdentifier,
+                chatId: chatId,
+                arguments: spec.arguments
+            )
+        }
 
         self.id = processId
         self.spec = spec

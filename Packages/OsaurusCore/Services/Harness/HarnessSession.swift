@@ -324,7 +324,8 @@ actor HarnessSession {
             throw error
         }
         do {
-            process = try await HarnessProcess.launch(plan.spec)
+            await HarnessLeftovers.shared.end(chatId: chatId)
+            process = try await HarnessProcess.launch(plan.spec, chatId: chatId)
         } catch {
             HarnessGrantStore.shared.revoke(token)
             Self.removeFiles(plan.temporaryFiles)

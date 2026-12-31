@@ -211,6 +211,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         let exitVerdict = TerminationForensics.evaluateAtLaunch()
         let interruptedRun = InFlightRunMarker.shared.evaluateAtLaunch(verdict: exitVerdict)
 
+        // Harness processes the previous instance could not end.
+        Task { await HarnessLeftovers.shared.end() }
+
         // sequoia fallback. Tahoe already ran this in
         // `applicationWillFinishLaunching`.
         if #unavailable(macOS 26.0) {
