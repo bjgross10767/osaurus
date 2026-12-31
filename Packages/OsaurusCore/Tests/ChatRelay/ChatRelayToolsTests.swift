@@ -507,6 +507,7 @@ struct ChatRelayToolsTests {
             }
             func setArchived(chatId: UUID, archived: Bool) {}
             func agents() -> [ChatRelayAgentInfo] { [] }
+            func mayStart(agentId: UUID, by caller: UUID) -> Bool { true }
             func agentId(ofChat chatId: UUID) -> UUID? { nil }
             func checkCanCreateChat(createdBy: UUID) throws {}
             func createChat(
