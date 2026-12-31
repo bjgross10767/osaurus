@@ -180,6 +180,13 @@ final class HistoryHandoffStore: ObservableObject {
             && seen(chatId, owner)?.turns[turnId.uuidString] == nil
     }
 
+    /// Whether any harness has the chat's message `turnId`.
+    func wasTaken(_ turnId: UUID, chatId: UUID) -> Bool {
+        let id = turnId.uuidString
+        return record(chatId).owners.values.contains { $0.turns[id] != nil }
+            || processOwners[chatId]?.values.contains { $0.turns[id] != nil } == true
+    }
+
     func isReplying(_ chatId: UUID, owner: HistoryOwner) -> Bool { runs[chatId]?.last?.owner == owner.key }
 
     private func seen(_ chatId: UUID, _ owner: HistoryOwner) -> Seen? {

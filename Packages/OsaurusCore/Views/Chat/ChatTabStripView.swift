@@ -940,7 +940,7 @@ private struct ChatTabContextMenu {
             add(to: menu, L("Notify Me About This Chat"), icon: "bell") {
                 ChatStatusNotifier.shared.setNotify(!notifies, for: id)
             }.state = notifies ? .on : .off
-            let agents = CarriedHistory.agents(AgentManager.shared.agents, excluding: session.agentId)
+            let agents = ContinueWithAgent.agents(forChat: id, excluding: session.agentId)
             if !session.turns.isEmpty || persisted != nil, !agents.isEmpty {
                 let item = NSMenuItem(title: L("Continue with Another Agent…"), action: nil, keyEquivalent: "")
                 item.image = NSImage(systemSymbolName: "arrow.turn.up.right", accessibilityDescription: nil)

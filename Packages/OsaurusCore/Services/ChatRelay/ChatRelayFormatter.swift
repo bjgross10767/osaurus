@@ -124,8 +124,9 @@ public enum ChatRelayFormatter {
 
     /// The text delivered into the receiving chat. `regardsReceiversMessage`:
     /// the message a new message is about (`regarding`) was sent by the
-    /// receiver, so it reads "your message". `leavesOutSenderText`: a hold or
-    /// acknowledgement names its chat by id and drops its note.
+    /// receiver, so it reads "your message". `leavesOutSenderText`: a hold,
+    /// acknowledgement or returned message names its chat by id, and a hold
+    /// drops its note.
     public static func render(
         _ message: ChatRelayMessage,
         regardsReceiversMessage: Bool = false,
@@ -134,6 +135,7 @@ public enum ChatRelayFormatter {
         let t = displayTitle(message.fromTitle)
         let f = message.fromChatId.uuidString.lowercased()
         let name = leavesOutSenderText ? "Chat \(f)" : "\"\(t)\""
+        let addressee = leavesOutSenderText ? "chat \(f)" : "\"\(t)\" (chat id \(f))"
         let m = message.id.uuidString.lowercased()
         let r = message.inReplyTo?.uuidString.lowercased()
 
@@ -155,7 +157,7 @@ public enum ChatRelayFormatter {
                 + "(automatic acknowledgement). No reply needed."
         case .undeliverable where message.detail == .declined:
             let heading =
-                "📨 Your message \(r ?? m) to \"\(t)\" (chat id \(f)) was not delivered: the owner of this Mac "
+                "📨 Your message \(r ?? m) to \(addressee) was not delivered: the owner of this Mac "
                 + "declined it. That chat's agent has a higher trust level than this one, so each message to it needs "
                 + "their approval. Do not send it again unless they ask."
             return [
@@ -168,7 +170,7 @@ public enum ChatRelayFormatter {
                     "\($0) tries failed because that chat could not start its reply. It got no reply and will not "
                         + "be tried again. Tell the person, and send it again only if they ask."
                 } ?? "that chat was deleted or its agent is no longer on this Mac. No reply will come."
-            let heading = "📨 Your message \(r ?? m) to \"\(t)\" (chat id \(f)) could not be delivered: \(why)"
+            let heading = "📨 Your message \(r ?? m) to \(addressee) could not be delivered: \(why)"
             guard !message.body.isEmpty else { return heading }
             return [
                 heading, "", "Your message was:", "", message.body, "", "---", "Returned message (notice id \(m)).",

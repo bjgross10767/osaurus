@@ -275,6 +275,22 @@ struct ChatRelayQueueTests {
         #expect(relay.state.queued.isEmpty && relay.state.pendingReplies.isEmpty)
     }
 
+    @Test("a returned message names a less trusted chat by id only")
+    func returnedNamesLowerChatById() throws {
+        for (level, isNamed) in [(AgentTrustLevel.restricted, false), (.full, true)] {
+            let sink = QueueSink()
+            sink.levels[c] = level
+            sink.failing = [c]
+            let relay = engine(sink)
+            _ = try submit(relay, a, c, "please build it")
+            for _ in 1 ..< ChatRelayEngine.maxFailedAttempts { relay.drainQueues() }
+            let returned = try #require(sink.turns[a]?.first)
+            #expect(returned.contains("chat \(c.uuidString.lowercased())") == !isNamed)
+            #expect(returned.contains("(chat id \(c.uuidString.lowercased()))") == isNamed)
+            #expect(returned.contains("please build it"))
+        }
+    }
+
     @Test("a message whose deliveries keep failing goes back to its sender with its text")
     func failedMessageIsReturned() throws {
         let sink = QueueSink()

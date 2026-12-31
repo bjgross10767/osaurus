@@ -72,6 +72,13 @@ struct HarnessBackgroundActivityTests {
         let names = Set(tools.components(separatedBy: CharacterSet.letters.inverted))
         #expect(names.isDisjoint(with: ["Bash", "Edit", "Write", "NotebookEdit"]))
         await session.close(grace: 1)
+
+        // More Osaurus tools than the full launch has is not less.
+        #expect(limited.fingerprint.isLimitedForm(of: full.fingerprint))
+        limited.osaurusToolNames = ["config_write"]
+        #expect(!limited.fingerprint.isLimitedForm(of: full.fingerprint))
+        full.osaurusToolNames = ["config_write", "file_read"]
+        #expect(limited.fingerprint.isLimitedForm(of: full.fingerprint))
     }
 
     // MARK: - Stream signal

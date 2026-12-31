@@ -1034,6 +1034,28 @@ final class ChatSession: ObservableObject {
         carriedBlock == nil ? carriedHistory : nil
     }
 
+    /// What the chat acts with because of the text it carries, until a message
+    /// typed after the one that took that text to the agent. Nil: no limit.
+    var carriedTextTrust: AgentTurnTrust? {
+        if let carried = pendingCarriedHistory {
+            return AgentStartPolicy.limit(from: carried.trust, on: agentId)
+        }
+        guard let sessionId, let trust = AgentTrustStore.shared.turnTrust(ofChat: sessionId), trust.isLimited,
+            let carrier = turns.first(where: { CarriedHistory.block(in: $0.injectedContextPrefix) != nil }),
+            !hasRead(carrier, in: sessionId)
+        else { return nil }
+        return trust
+    }
+
+    /// Whether an agent got the chat's first message with the carried text:
+    /// not when it failed or was stopped, nor when a harness command went alone.
+    private func hasRead(_ carrier: ChatTurn, in chatId: UUID) -> Bool {
+        if harnessSelection != nil { return HistoryHandoffStore.shared.wasTaken(carrier.id, chatId: chatId) }
+        let answers = turns.filter { $0.role == .assistant && !$0.contentIsBlank && Self.isModelVisible($0) }
+        // The last one is only an error then.
+        return answers.count > (lastStreamError == nil ? 0 : 1)
+    }
+
     /// A reply is under way here, or being written from another device.
     var isReplying: Bool {
         isSendActiveForComposer || activeRunId != nil || remoteReply != nil
@@ -8188,6 +8210,15 @@ final class ChatSession: ObservableObject {
             restoreTurnsRollbackAfterAbortedRegeneration()
             return
         }
+        // The agent may have changed since the chat was opened.
+        if carriedTextTrust != nil, !AgentStartPolicy.canLimitTurn(ofAgent: agentId ?? Agent.defaultId) {
+            turnParametersError = ContinueWithAgent.Failure.unlimitable.message
+            if hasContent, hostTurnId == nil {
+                restoreAbortedSendDraft(text: trimmed, attachments: attachments, controls: controls)
+            }
+            restoreTurnsRollbackAfterAbortedRegeneration()
+            return
+        }
         let storedTurnOptions = controls.storedExplicitOptions
         if hasContent, generationControls == nil, turnOverrides == nil {
             nextTurnOverrides = ChatTurnOverrides()
@@ -8648,15 +8679,18 @@ final class ChatSession: ObservableObject {
 
     /// Records what the run about to begin acts with. A host turn's is noted
     /// where the chat takes it (`take`). Anything the person did not type
-    /// keeps the chat's.
+    /// keeps the chat's, and so does the message that takes along a less
+    /// trusted chat's text.
     private func noteTurnTrust(taskIntent: ChatTaskIntent, hasContent: Bool, isTyped: Bool) {
         let dispatched = nextTurnTrust
         nextTurnTrust = nil
         guard let sessionId else { return }
+        let carried = carriedTextTrust
+        if let carried { AgentTrustStore.shared.noteTurn(inChat: sessionId, startedWith: carried) }
         if let dispatched {
             AgentTrustStore.shared.noteTurn(inChat: sessionId, startedWith: dispatched)
         } else if hasContent {
-            if isTyped { AgentTrustStore.shared.notePersonTurn(inChat: sessionId) }
+            if isTyped, carried == nil { AgentTrustStore.shared.notePersonTurn(inChat: sessionId) }
         } else if taskIntent != .hostContinuation,
             let asked = turns.last(where: { $0.role == .user }),
             let trust = ChatRelayFormatter.trust(inTurn: asked.content)
@@ -8720,6 +8754,12 @@ final class ChatSession: ObservableObject {
             turnsRollbackOnCancel = nil
         }
 
+        // The limit is kept by chat id, and has to be there before anything runs.
+        if sessionId == nil, carriedTextTrust != nil {
+            sessionId = UUID()
+            createdAt = Date()
+            isDirty = true
+        }
         let store = AgentTrustStore.shared
         let isNewChat =
             store.isRecovered && hasContent

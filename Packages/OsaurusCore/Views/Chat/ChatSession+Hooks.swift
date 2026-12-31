@@ -123,13 +123,18 @@ extension ChatSession {
     /// this chat: what that means, and that typing here ends it.
     var trustNotice: String? {
         let store = AgentTrustStore.shared
-        guard let sessionId, !store.isUnreadable, let trust = store.turnTrust(ofChat: sessionId) else { return nil }
+        if carriedTextTrust != nil {
+            return L(
+                "This chat carries text from a less trusted agent, so it is limited: tools ask first, and Claude Code can't run commands or change files. The first message, which takes that text along, does not lift this; the next one does."
+            )
+        }
+        guard let sessionId, let trust = store.turnTrust(ofChat: sessionId) else { return nil }
         if trust.isLimited {
             return L(
                 "This chat is limited: a less trusted agent answered here and nobody has checked its text. Tools ask first, and Claude Code can't run commands or change files. Send a message here to lift this."
             )
         }
-        guard trust.level < store.level(asCaller: agentId ?? Agent.defaultId) else { return nil }
+        guard !store.isUnreadable, trust.level < store.level(asCaller: agentId ?? Agent.defaultId) else { return nil }
         return L(
             "This chat acts at the \(trust.level.displayName) trust level, because a less trusted agent may have written in it. Send a message here to lift this."
         )

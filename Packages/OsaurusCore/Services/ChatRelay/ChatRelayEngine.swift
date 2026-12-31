@@ -623,7 +623,7 @@ final class ChatRelayEngine {
                 state.queued.append(
                     ChatRelayQueuedMessage(
                         message: message,
-                        text: ChatRelayFormatter.render(message),
+                        text: text(ofNote: message),
                         queuedAt: now()
                     )
                 )
@@ -837,14 +837,10 @@ final class ChatRelayEngine {
 
     /// A note reads as Osaurus's own words, so one about a lower agent's chat
     /// carries nothing that agent wrote: not its note, not its title. Decided
-    /// when the note is written, as it may have waited on disk. A returned
-    /// message holds the receiver's own text.
+    /// when the note is written, as it may have waited on disk. The body of a
+    /// returned message is the receiver's own text.
     private func text(ofNote note: ChatRelayMessage) -> String {
-        let isReturned = note.notice == .undeliverable
-        return ChatRelayFormatter.render(
-            note,
-            leavesOutSenderText: !isReturned && isLower(note.fromChatId, than: note.toChatId)
-        )
+        ChatRelayFormatter.render(note, leavesOutSenderText: isLower(note.fromChatId, than: note.toChatId))
     }
 
     // MARK: - Turns

@@ -715,6 +715,74 @@
         }
       }
     },
+    "This chat carries text from a less trusted agent, so it is limited: tools ask first, and Claude Code can't run commands or change files. The first message, which takes that text along, does not lift this; the next one does." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Chat enthält Text eines weniger vertrauenswürdigen Agenten und ist deshalb eingeschränkt: Tools fragen zuerst, und Claude Code kann keine Befehle ausführen und keine Dateien ändern. Die erste Nachricht, die diesen Text mitnimmt, hebt das nicht auf, erst die nächste."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 채팅에는 신뢰 수준이 낮은 에이전트의 텍스트가 담겨 있어 제한됩니다. 도구는 먼저 묻고, Claude Code는 명령을 실행하거나 파일을 변경할 수 없습니다. 그 텍스트를 함께 보내는 첫 메시지로는 해제되지 않으며, 그다음 메시지를 보내면 해제됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот чат несёт текст менее доверенного агента, поэтому он ограничен: инструменты сначала спрашивают, а Claude Code не может выполнять команды и изменять файлы. Первое сообщение, с которым уходит этот текст, не снимает ограничение, его снимет следующее."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此聊天带有信任级别较低的智能体的文本，因此受到限制：工具会先询问，Claude Code 无法运行命令或更改文件。带上该文本的第一条消息不会解除限制，下一条消息才会解除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此聊天帶有信任等級較低的代理的文字，因此受到限制：工具會先詢問，Claude Code 無法執行命令或變更檔案。帶上該文字的第一則訊息不會解除限制，下一則訊息才會解除。"
+          }
+        }
+      }
+    },
+    "This conversation has text from a less trusted agent, so it can only go to an agent that Osaurus can limit. Use an agent that runs on Osaurus or Claude Code." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Unterhaltung enthält Text eines weniger vertrauenswürdigen Agenten und kann deshalb nur an einen Agenten gehen, den Osaurus einschränken kann. Verwende einen Agenten, der auf Osaurus oder Claude Code läuft."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 대화에는 신뢰 수준이 낮은 에이전트의 텍스트가 있어 Osaurus가 제한할 수 있는 에이전트로만 보낼 수 있습니다. Osaurus 또는 Claude Code에서 실행되는 에이전트를 사용하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В этом разговоре есть текст менее доверенного агента, поэтому его можно передать только агенту, которого Osaurus может ограничить. Используйте агента, который работает на Osaurus или Claude Code."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此对话含有信任级别较低的智能体的文本，因此只能交给 Osaurus 能够限制的智能体。请使用在 Osaurus 或 Claude Code 上运行的智能体。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此對話含有信任等級較低的代理的文字，因此只能交給 Osaurus 能夠限制的代理。請使用在 Osaurus 或 Claude Code 上執行的代理。"
+          }
+        }
+      }
+    },
     "A less trusted agent wants to start a more trusted one." : {
       "localizations" : {
         "de" : {

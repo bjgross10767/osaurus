@@ -294,18 +294,12 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
 
     func receiver(_ chatId: UUID) -> ChatRelayReceiver {
         let agentId = AgentStartPolicy.agentId(ofChat: chatId)
-        let canAskOrGoWithoutShell: Bool
-        switch agentId.flatMap({ AgentManager.shared.effectiveHarness(for: $0) }) {
-        case nil: canAskOrGoWithoutShell = true
-        case .resolved(let runtime): canAskOrGoWithoutShell = runtime.kind == .claudeCode
-        case .missing: canAskOrGoWithoutShell = false
-        }
         let host = Self.storedSummary(chatId)?.hostDevice ?? ""
         let runsElsewhere = !host.isEmpty && host != SyncService.shared.core?.deviceKey()
         return ChatRelayReceiver(
             agentId: agentId,
             level: AgentTrustStore.shared.level(asTarget: agentId),
-            canLimitTurn: !runsElsewhere && canAskOrGoWithoutShell
+            canLimitTurn: !runsElsewhere && AgentStartPolicy.canLimitTurn(ofAgent: agentId)
         )
     }
 

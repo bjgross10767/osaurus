@@ -65,6 +65,25 @@ enum AgentStartPolicy {
             ?? (ChatRelayLiveSink.isKnown(chatId) ? Agent.defaultId : nil)
     }
 
+    /// What a new chat of `agentId` acts with while it holds text a chat at
+    /// `trust` handed over. Nil: nothing lowers it.
+    static func limit(from trust: AgentTurnTrust, on agentId: UUID?) -> AgentTurnTrust? {
+        let level = AgentTrustStore.shared.level(asTarget: agentId ?? Agent.defaultId)
+        guard trust.isLimited || mayStart(caller: trust.level, target: level) != .allowed else { return nil }
+        return AgentTurnTrust(level: trust.level, isLimited: true)
+    }
+
+    /// Whether `agentId` can run a turn that asks first or goes without the
+    /// shell. A Pi harness does neither. Nil: an agent this Mac doesn't know.
+    @MainActor
+    static func canLimitTurn(ofAgent agentId: UUID?) -> Bool {
+        switch agentId.flatMap({ AgentManager.shared.effectiveHarness(for: $0) }) {
+        case nil: true
+        case .resolved(let runtime): runtime.kind == .claudeCode
+        case .missing: false
+        }
+    }
+
     private static func lowered(_ level: AgentTrustLevel, inChat chatId: UUID?) -> AgentTurnTrust {
         let turn = chatId.flatMap { AgentTrustStore.shared.turnTrust(ofChat: $0) }
         return AgentTurnTrust(level: min(level, turn?.level ?? .full), isLimited: turn?.isLimited ?? false)

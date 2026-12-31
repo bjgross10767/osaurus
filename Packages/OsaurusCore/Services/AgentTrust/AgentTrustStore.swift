@@ -22,6 +22,8 @@ final class AgentTrustStore: @unchecked Sendable {
     private let overrideDirectory: URL?
     /// The loaded record and the file it came from. `record` nil: unreadable.
     private var loaded: (url: URL, record: AgentTrustRecord?)?
+    /// Chats limited while the levels can't be read, so nothing can be saved.
+    private var limitedWhileUnreadable: Set<UUID> = []
 
     init(directory: URL? = nil) { overrideDirectory = directory }
 
@@ -125,7 +127,9 @@ final class AgentTrustStore: @unchecked Sendable {
     /// What lowers `chatId`'s turn below its agent's level, if anything.
     func turnTrust(ofChat chatId: UUID) -> AgentTurnTrust? {
         lock.withLock {
-            guard let record = current() else { return AgentTurnTrust(level: .restricted) }
+            guard let record = current() else {
+                return AgentTurnTrust(level: .restricted, isLimited: limitedWhileUnreadable.contains(chatId))
+            }
             let trust = record.chats[chatId] ?? (record.isRecovered ? AgentTurnTrust(level: .restricted) : .full)
             return trust == .full ? nil : trust
         }
@@ -165,6 +169,14 @@ final class AgentTrustStore: @unchecked Sendable {
 
     private func setTrust(_ trust: AgentTurnTrust?, ofChat chatId: UUID, insteadOf before: AgentTurnTrust?) {
         guard before != trust else { return }
+        lock.withLock {
+            guard current() == nil else { return }
+            if trust?.isLimited == true {
+                limitedWhileUnreadable.insert(chatId)
+            } else {
+                limitedWhileUnreadable.remove(chatId)
+            }
+        }
         mutate { $0.chats[chatId] = trust ?? ($0.isRecovered ? .full : nil) }
     }
 
@@ -257,7 +269,11 @@ final class AgentTrustStore: @unchecked Sendable {
                 return nil
             }
         }
-        return AgentTrustRecord(isRecovered: true)
+        let limit = AgentTurnTrust(level: .restricted, isLimited: true)
+        return AgentTrustRecord(
+            chats: Dictionary(uniqueKeysWithValues: limitedWhileUnreadable.map { ($0, limit) }),
+            isRecovered: true
+        )
     }
 
     /// Call with the lock held. A level kept only in memory would come back

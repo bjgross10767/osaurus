@@ -4160,7 +4160,7 @@ private struct SessionRow: View {
 
     @ViewBuilder
     private func continueWithAgentMenu(chatId: UUID) -> some View {
-        let agents = CarriedHistory.agents(AgentManager.shared.agents, excluding: session.agentId)
+        let agents = ContinueWithAgent.agents(forChat: chatId, excluding: session.agentId)
         if case .chat(let windowId) = alertScope, !agents.isEmpty {
             Menu {
                 ForEach(agents) { agent in

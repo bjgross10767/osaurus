@@ -18,6 +18,9 @@ struct CarriedHistory: Sendable {
     /// What the original had itself taken over from an earlier chat
     /// (`body(of:)` of its block).
     var inherited: String?
+    /// What the original acted with when this was taken: its text may come
+    /// from an agent at that level.
+    var trust = AgentTurnTrust(level: .restricted)
     /// Summary or full history.
     var mode: HistoryHandoffMode = .summary
 

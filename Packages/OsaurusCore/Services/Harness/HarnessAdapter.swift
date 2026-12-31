@@ -187,7 +187,7 @@ struct HarnessLaunchContext: Sendable {
             isLimited && !full.isLimited && claudeCode == full.claudeCode.limited && runtime == full.runtime
                 && agentId == full.agentId && workingDirectory == full.workingDirectory
                 && systemPrompt == full.systemPrompt && fastMode == full.fastMode
-                && claudeSessionId == full.claudeSessionId
+                && claudeSessionId == full.claudeSessionId && osaurusToolNames.isSubset(of: full.osaurusToolNames)
         }
     }
 
