@@ -1098,17 +1098,21 @@ struct OsaurusConfigToolHighRiskGateTests {
         }
     }
 
-    @Test
-    func externalSurface_refusesHighRiskApply() async throws {
-        let result = try await ChatExecutionContext.$currentAgentId.withValue(Agent.defaultId) {
-            try await ChatExecutionContext.$harnessTokenAgentId.withValue(Agent.defaultId) {
+    /// A harness token of the Default agent asks on this Mac's owner card,
+    /// which nobody answers here; any other outside caller is refused.
+    @Test(arguments: [true, false])
+    func externalSurface_refusesHighRiskApply(ownHarness: Bool) async throws {
+        let result = try await ChatExecutionContext.$currentAgentId.withValue(
+            ownHarness ? Agent.defaultId : Agent.configuratorId
+        ) {
+            try await ChatExecutionContext.$harnessTokenAgentId.withValue(ownHarness ? Agent.defaultId : nil) {
                 try await ChatExecutionContext.$isExternalSurface.withValue(true) {
                     try await OsaurusConfigTool().execute(argumentsJSON: Self.applyArgs())
                 }
             }
         }
-        // Refused as unanswerable, never reported as the user saying no.
-        #expect(result.contains("\"kind\":\"rejected\""))
+        // Unanswered or unanswerable, never reported as the user saying no.
+        #expect(result.contains(ownHarness ? "\"kind\":\"timeout\"" : "\"kind\":\"rejected\""))
         #expect(!result.contains("permission_denied"))
         #expect(!result.contains("declined"))
         let policy = await MainActor.run {

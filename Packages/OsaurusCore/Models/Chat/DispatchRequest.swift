@@ -79,6 +79,10 @@ public struct DispatchRequest: Sendable {
     /// in) one of the user's own chats, and answers here whether the chat
     /// took it.
     var hostTurn: HostTurnTicket? = nil
+    /// The owner's all-agents key sent this to the Default agent
+    /// (`DispatchSessionContinuation.reachesDefaultAgent`). Set only by
+    /// `POST /agents/{id}/dispatch`.
+    var reachesDefaultAgent = false
     /// App-authored work whose text no agent chose to send (self-heal): the
     /// chat it starts is the app's own, whatever task it is dispatched from.
     var isAppAuthored = false
