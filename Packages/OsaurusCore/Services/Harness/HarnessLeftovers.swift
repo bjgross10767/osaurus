@@ -138,7 +138,7 @@ final class HarnessLeftovers: @unchecked Sendable {
         for process in family { Self.signal(process, SIGTERM) }
         await wait(1) { !family.contains(where: Self.isRunning) }
         for process in family { Self.signal(process, SIGKILL) }
-        await wait(1) { !Self.isRunning(entry.process) }
+        await wait(1) { !Self.isRunning(entry.process) && !family.contains(where: Self.isRunning) }
         if !Self.isRunning(entry.process) { edit { $0.removeAll { $0 == entry } } }
     }
 

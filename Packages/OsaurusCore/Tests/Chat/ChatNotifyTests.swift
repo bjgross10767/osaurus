@@ -286,6 +286,24 @@ struct ChatNotifyTests {
         #expect(box.posted.first?.content.body == L("Failed: \("x")"))
     }
 
+    /// Clicking marks the reply seen by itself: the window that opens isn't
+    /// always focused, and the Dock badge must not stay.
+    @Test
+    func clickingTheNotificationMarksTheChatRead() async throws {
+        let notifier = ChatStatusNotifier.shared
+        let saved = notifier.flags
+        defer { notifier.flags = saved }
+        notifier.flags = ChatNotifyStore(url: nil)
+        let id = UUID()
+        notifier.flags.setFlagged(true, for: id)
+        #expect(notifier.flags.noteReply("r1", in: id, unread: true))
+
+        #expect(ChatStatusNotifier.handle(userInfo: [ChatStatusNotifier.userInfoKey: id.uuidString]))
+        try await settle()
+        #expect(!notifier.flags.isUnread(id))
+        #expect(notifier.flags.isFlagged(id))
+    }
+
     // MARK: - Text
 
     @Test
