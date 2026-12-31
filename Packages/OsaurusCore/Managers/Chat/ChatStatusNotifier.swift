@@ -223,7 +223,11 @@ final class ChatStatusNotifier {
     /// Click handler: opens the chat. False when the notification isn't one.
     nonisolated static func handle(userInfo: [AnyHashable: Any]) -> Bool {
         guard let raw = userInfo[userInfoKey] as? String, let sessionId = UUID(uuidString: raw) else { return false }
-        Task { @MainActor in open(sessionId) }
+        Task { @MainActor in
+            // Seen by the click: the window it opens isn't always focused.
+            shared.flags.markRead(sessionId)
+            open(sessionId)
+        }
         return true
     }
 
