@@ -581,7 +581,8 @@ struct ChatSessionSidebar: View {
             live?.projectId = projectId
             conversations.setProject(id: chat.id, projectId: projectId)
         }
-        return SessionRow(session: metadata, agent: agent, isSelected: chat.isSelected,
+        return SessionRow(session: metadata, notifyChatId: chat.saved?.id ?? live?.sessionId,
+            agent: agent, isSelected: chat.isSelected,
             selection: selection,
             navigatorStyle: true, showsAgentAvatar: showsAgentAvatar, sharedAvatar: sharedAvatar,
             activityStatus: activityMonitor.indicators[chat.id],
@@ -3583,6 +3584,9 @@ struct SessionRowSelection {
 
 private struct SessionRow: View {
     let session: ChatSessionData
+    /// The saved chat "Notify Me About This Chat" applies to; nil on a draft.
+    var notifyChatId: UUID? = nil
+    @ObservedObject private var notifyStore = ChatNotifyStore.shared
     let agent: Agent?
     let isSelected: Bool
     /// Whether this row is part of an active multi-selection. Drives the
@@ -3727,6 +3731,13 @@ private struct SessionRow: View {
                             .foregroundStyle(theme.text.tertiary)
                             .help(Text("Pinned", bundle: .module))
                             .accessibilityLabel(Text("Pinned", bundle: .module))
+                    }
+                    if let notifyChatId, notifyStore.isFlagged(notifyChatId) {
+                        Image(systemName: "bell.fill")
+                            .glyphSize(.tiny, weight: .semibold)
+                            .foregroundStyle(theme.text.tertiary)
+                            .help(Text("Notify Me About This Chat", bundle: .module))
+                            .accessibilityLabel(Text("Notify Me About This Chat", bundle: .module))
                     }
                     FastModeSidebarBadge(chatId: session.id)
                     if session.source != .chat || isFromPairedPhone { sourceBadge }
@@ -3929,6 +3940,13 @@ private struct SessionRow: View {
                         )
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if let notifyChatId, notifyStore.isFlagged(notifyChatId) {
+                        Image(systemName: "bell.fill")
+                            .glyphSize(.tiny, weight: .semibold)
+                            .foregroundStyle(theme.text.tertiary)
+                            .help(Text("Notify Me About This Chat", bundle: .module))
+                            .accessibilityLabel(Text("Notify Me About This Chat", bundle: .module))
+                    }
                     FastModeSidebarBadge(chatId: session.id)
                         .padding(.leading, environmentTheme.space.s4)
                 }
@@ -4037,6 +4055,20 @@ private struct SessionRow: View {
                 }
             }
             Divider()
+        }
+        if let notifyChatId {
+            Toggle(
+                isOn: Binding(
+                    get: { notifyStore.isFlagged(notifyChatId) },
+                    set: { ChatStatusNotifier.shared.setNotify($0, for: notifyChatId) }
+                )
+            ) {
+                Label {
+                    Text("Notify Me About This Chat", bundle: .module)
+                } icon: {
+                    Image(systemName: "bell")
+                }
+            }
         }
                 if let openInNewWindow = onOpenInNewWindow {
                     Button {
@@ -4933,6 +4965,7 @@ struct AllChatsList: View {
     private func row(_ session: ChatSessionData, order: [UUID]) -> some View {
         SessionRow(
             session: session,
+            notifyChatId: session.id,
             agent: agentManager.agent(for: session.agentId ?? Agent.defaultId),
             isSelected: session.id == currentSessionId,
             selection: SessionRowSelection.make(

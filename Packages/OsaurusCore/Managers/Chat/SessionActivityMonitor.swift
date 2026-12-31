@@ -87,6 +87,8 @@ final class SessionActivityMonitor: ObservableObject {
     /// Every failure, start of waiting and finish, in order. Subscribers run
     /// on the main actor.
     let events = PassthroughSubject<ChatStatusEvent, Never>()
+    /// Each chat the user comes to look at.
+    let viewed = PassthroughSubject<UUID, Never>()
 
     /// Status reported by the live `ChatSession` driving each session id.
     private var sessionReported: [UUID: Status] = [:]
@@ -265,7 +267,9 @@ final class SessionActivityMonitor: ObservableObject {
     /// frontmost). Opening or focusing a chat clears its red X.
     func noteViewing(_ sessionId: UUID?) {
         viewingSessionId = sessionId
-        if let sessionId { clearFailure(sessionId) }
+        guard let sessionId else { return }
+        clearFailure(sessionId)
+        viewed.send(sessionId)
     }
 
     /// A saved red X older than this is dropped at launch, so a chat

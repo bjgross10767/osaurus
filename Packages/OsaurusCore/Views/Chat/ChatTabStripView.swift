@@ -936,6 +936,10 @@ private struct ChatTabContextMenu {
             menu.addItem(.separator())
         }
         if let id {
+            let notifies = ChatNotifyStore.shared.isFlagged(id)
+            add(to: menu, L("Notify Me About This Chat"), icon: "bell") {
+                ChatStatusNotifier.shared.setNotify(!notifies, for: id)
+            }.state = notifies ? .on : .off
             if persisted != nil {
                 add(to: menu, L("Export…"), icon: "square.and.arrow.up") { requestExport() }
                 menu.addItem(.separator())
