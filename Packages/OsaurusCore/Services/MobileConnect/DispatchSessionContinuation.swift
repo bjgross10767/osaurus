@@ -126,6 +126,18 @@ enum DispatchSessionContinuation {
             ?? manager.backgroundTasks[sessionId]?.chatSession
     }
 
+    /// The one built-in agent a dispatch may reach: the Default agent while it
+    /// runs on a harness, for a caller holding the owner's all-agents key
+    /// (`HTTPHandler.callerMayReadChatContent`: loopback or the Secure
+    /// Channel, never a browser, the app or CLI token, or another key).
+    @MainActor
+    static func reachesDefaultAgent(_ agentId: UUID?, holdsAllAgentsKey: Bool) -> Bool {
+        guard holdsAllAgentsKey, agentId == Agent.defaultId,
+            case .resolved? = AgentManager.shared.effectiveHarness(for: Agent.defaultId)
+        else { return false }
+        return true
+    }
+
     /// Whether `sessionId` can take `prompt` as the next message for
     /// `agentId` now. `callerOwnsThisMac` is the same gate
     /// `/agents/{id}/run` applies to `osaurus_session_id`: loopback, or a
@@ -136,12 +148,16 @@ enum DispatchSessionContinuation {
         agentId: UUID,
         prompt: String,
         callerOwnsThisMac: Bool,
+        reachesDefaultAgent: Bool = false,
         manager: BackgroundTaskManager = .shared
     ) -> Refusal? {
         guard callerOwnsThisMac else { return .ownerOnly }
         // `dispatchChat` refuses a built-in agent on every surface but the
-        // in-app chat, loopback included.
-        if Agent.rejectBuiltInForExternalSurface(agentId, source: "http/agents/dispatch") != nil {
+        // in-app chat, loopback included, with one exception
+        // (`reachesDefaultAgent`).
+        if !reachesDefaultAgent,
+            Agent.rejectBuiltInForExternalSurface(agentId, source: "http/agents/dispatch") != nil
+        {
             return .builtInAgent
         }
         let db = ConversationStores.current
@@ -235,9 +251,17 @@ enum DispatchSessionContinuation {
         sessionId: UUID,
         agentId: UUID,
         prompt: String,
+        reachesDefaultAgent: Bool = false,
         manager: BackgroundTaskManager = .shared
     ) -> Refusal {
-        refusal(sessionId: sessionId, agentId: agentId, prompt: prompt, callerOwnsThisMac: true, manager: manager)
+        refusal(
+            sessionId: sessionId,
+            agentId: agentId,
+            prompt: prompt,
+            callerOwnsThisMac: true,
+            reachesDefaultAgent: reachesDefaultAgent,
+            manager: manager
+        )
             ?? .dispatchFailed
     }
 
