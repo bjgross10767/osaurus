@@ -694,8 +694,12 @@ public struct MCPProviderTemplate: Identifiable, Sendable, Equatable {
             setupHelp: "https://docs.slack.dev/ai/slack-mcp-server/"
         ),
         .oauth(
-            "thine", "Thine", "https://mcp.thine.com/mcp", .productivity,
-            icon: "waveform", tagline: "Conversations, notes, and transcripts from Thine",
+            "thine",
+            "Thine",
+            "https://mcp.thine.com/mcp",
+            .productivity,
+            icon: "waveform",
+            tagline: "Conversations, notes, and transcripts from Thine",
             subscription: true
         ),
         .oauth(
