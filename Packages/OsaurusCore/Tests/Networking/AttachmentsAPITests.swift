@@ -465,7 +465,7 @@ struct AttachmentsAPITests {
             let agentKey = AgentKey.derive(masterKey: TestKeys.alicePrivateKey, index: 9)
             let agent = Agent(
                 name: "Attachments",
-                defaultModel: model,
+                lastUsedModel: model,
                 agentIndex: 9,
                 agentAddress: address,
                 autonomousExec: AutonomousExecConfig(enabled: false),
