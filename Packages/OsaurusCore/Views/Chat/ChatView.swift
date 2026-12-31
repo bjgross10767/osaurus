@@ -8551,7 +8551,8 @@ final class ChatSession: ObservableObject {
         } else if hasContent {
             if taskIntent != .hostContinuation { AgentTrustStore.shared.notePersonTurn(inChat: sessionId) }
         } else if taskIntent != .hostContinuation,
-            let trust = turns.last(where: { $0.role == .user }).flatMap({ ChatRelayFormatter.trust(inTurn: $0.content) })
+            let asked = turns.last(where: { $0.role == .user }),
+            let trust = ChatRelayFormatter.trust(inTurn: asked.content)
         {
             // Answering a lower agent's message again is still that turn.
             AgentTrustStore.shared.noteTurn(inChat: sessionId, startedWith: trust)
