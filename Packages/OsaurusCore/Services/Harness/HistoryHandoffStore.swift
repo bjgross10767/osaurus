@@ -180,7 +180,19 @@ final class HistoryHandoffStore: ObservableObject {
             && seen(chatId, owner)?.turns[turnId.uuidString] == nil
     }
 
-    /// Whether any harness has the chat's message `turnId`.
+    /// Osaurus's own loop among the owners. It reads the whole chat each
+    /// time, so only what `wasTaken` asks about is noted for it.
+    private static let ownLoop = "osaurus"
+
+    /// Osaurus's own loop answered with the chat's message `turnId` in front of it.
+    func noteAnswered(_ turnId: UUID, chatId: UUID) {
+        update(chatId) { record in
+            record.owners[Self.ownLoop, default: Seen(turns: [:], sessionId: "")].turns[turnId.uuidString] = ""
+        }
+    }
+
+    /// Whether any harness, or Osaurus's own loop, has the chat's message
+    /// `turnId`. False when nothing readable says so.
     func wasTaken(_ turnId: UUID, chatId: UUID) -> Bool {
         let id = turnId.uuidString
         return record(chatId).owners.values.contains { $0.turns[id] != nil }

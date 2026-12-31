@@ -69,7 +69,7 @@ Agents are the core of Osaurus. Each agent has its own system prompt, default mo
 - While Claude Code still has subagents running in the background, such an answer waits for them, and when you lift a limit, your message goes to Claude Code as it is, still without commands and file changes. The first message after the background work ends has everything again.
 - When an agent hands a task to a less trusted one with `run_workflow`, the result comes back as ordinary tool output. It is not marked, and it does not limit the chat, so give such work only to agents whose answers you would act on.
 - An automation keeps the trust level of the agent that made or changed it (the lowest, if several did). Lowering an agent's level does not change the automations it made; its Trust section then names them and opens the Automations page.
-- If the file with the levels is lost or damaged, every agent acts as Restricted and starting any custom agent needs your approval until you set its level again. A damaged file is kept beside the new one.
+- If the file with the levels is lost or damaged, every agent acts as Restricted and starting any custom agent needs your approval until you set its level again. Chats that were limited before are no longer limited. A damaged file is kept beside the new one.
 - An agent that can run commands as you on this Mac (Claude Code with **Allow shell commands**, Pi) can get around a low level. Turn the shell off when you lower the level.
 - The level is set only here. Configuration files, templates, bundles, imports and sync never carry it.
 
