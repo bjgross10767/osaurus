@@ -5362,6 +5362,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// `run_attachments`, `dispatch_attachments`: those routes take
     /// `osaurus_attachments` from the owner (`RequestAttachments`).
     /// `chat_activity_counts`: chat rows carry `waiting_messages` and `running_subagents`.
+    /// `chat_activity`: chat rows carry `activity` and `failed_at` for callers who may read chat content.
     /// `chat_messages`: `/chats/{id}/messages`, `/events` and `/stop`, and `replying` on chat rows
     /// (`ChatMessagesAPI`), once those are released.
     /// `agent_model`: `GET` and `PUT /agents/{id}/model` (`AgentModelAPI`), once announced.
@@ -5370,7 +5371,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         [
             "session_create", "host_history", "conversation_events", "caller_v2", "context_usage",
             "voice_call_context", HostedWorkflowHost.feature, "dispatch_continue", "run_attachments",
-            "dispatch_attachments", "chat_activity_counts",
+            "dispatch_attachments", "chat_activity_counts", "chat_activity",
         ] + (AgentModelAPI.isAnnounced ? ["agent_model"] : [])
             + (ChatMessagesAPI.isAvailable ? ["chat_messages"] : []) + ParityFeatures.available.map(\.flag)
     }
@@ -6782,7 +6783,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
             }
             let (agents, replies, extras) = await MainActor.run {
                 (
-                    ChatMetadataListing.Agents.current(), readsContent ? ChatReplies.Listing.shown() : nil,
+                    ChatMetadataListing.Agents.current(readsContent: readsContent),
+                    readsContent ? ChatReplies.Listing.shown() : nil,
                     readsContent ? ChatRowExtras.current() : ChatRowExtras()
                 )
             }
