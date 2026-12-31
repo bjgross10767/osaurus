@@ -54,9 +54,9 @@ Every agent has a trust level (`AgentTrustLevel`: Restricted, Standard, Full), s
 
 - A message to an agent at the sender's level or below goes as described above. Its text is unchanged.
 - A message to a more trusted agent stays in the queue with `approval` until the owner clicks **Allow** or **Deny** on this Mac. The card has no time limit, is asked again after a relaunch, and covers one message. It does not hold up other messages for the same chat. A declined message goes back to its sender with its text.
-- The sender's level is its agent's, or lower while a less trusted agent is behind its turn. That lower level stays with the chat until a person types in it, so an agent in the middle can't pass a message on with its own level.
-- The first reply to a question goes without a card, whoever sends it. From a less trusted agent it arrives in a turn of its own that is limited: Osaurus tools ask first, and Claude Code runs without its shell and can't change Osaurus's configuration. A receiver that can't be limited so (another harness, a chat hosted on another Mac) needs the card for the reply too.
-- Text from a less trusted agent is fenced with the message id, so it can't pose as another message or as Osaurus.
+- The sender's level is its agent's, or lower while a less trusted agent is behind its turn. That lower level stays with the chat until the person types in its composer on the Mac that runs it (not from the phone, a channel, the API or another Mac), so an agent in the middle can't pass a message on with its own level.
+- The first reply to a question goes without a card, whoever sends it. From a less trusted agent it arrives in a turn of its own that limits the chat, also for the turns after it, until the person types there: Osaurus tools ask first, and Claude Code runs without its shell and its file changes and can't change Osaurus's configuration. A line above the composer says so. A receiver that can't be limited so (another harness, a chat hosted on another Mac) needs the card for the reply too.
+- Text from a less trusted agent is fenced with the message id, so it can't pose as another message or as Osaurus. A hold or an automatic acknowledgement from its chat reads as Osaurus's own words, so it names the chat by id, leaves out the note and the title, and a renewed hold is not told again.
 - `chat_archive`, `chat_unarchive` and `chat_set_project` on a more trusted agent's chat are refused.
 
 ## Tools

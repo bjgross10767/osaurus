@@ -124,19 +124,25 @@ public enum ChatRelayFormatter {
 
     /// The text delivered into the receiving chat. `regardsReceiversMessage`:
     /// the message a new message is about (`regarding`) was sent by the
-    /// receiver, so it reads "your message".
-    public static func render(_ message: ChatRelayMessage, regardsReceiversMessage: Bool = false) -> String {
+    /// receiver, so it reads "your message". `leavesOutSenderText`: a hold or
+    /// acknowledgement names its chat by id and drops its note.
+    public static func render(
+        _ message: ChatRelayMessage,
+        regardsReceiversMessage: Bool = false,
+        leavesOutSenderText: Bool = false
+    ) -> String {
         let t = displayTitle(message.fromTitle)
         let f = message.fromChatId.uuidString.lowercased()
+        let name = leavesOutSenderText ? "Chat \(f)" : "\"\(t)\""
         let m = message.id.uuidString.lowercased()
         let r = message.inReplyTo?.uuidString.lowercased()
 
         switch message.notice {
         case .working(let note):
-            let said = note.map { " Note: \(oneLine($0))" } ?? ""
-            return "📨 \"\(t)\" is working on your message \(r ?? m) and will reply later.\(said) No reply needed."
+            let said = leavesOutSenderText ? "" : note.map { " Note: \(oneLine($0))" } ?? ""
+            return "📨 \(name) is working on your message \(r ?? m) and will reply later.\(said) No reply needed."
         case .holdExpired:
-            return "📨 \"\(t)\" did not reply to your message \(r ?? m) within 24 hours "
+            return "📨 \(name) did not reply to your message \(r ?? m) within 24 hours "
                 + "(automatic acknowledgement). No reply needed."
         case .undeliverable:
             let why =
@@ -164,7 +170,7 @@ public enum ChatRelayFormatter {
         }
         if let level = message.lowerSender { return renderLower(message, level: level) }
         if message.isAutoAck {
-            return "📨 \"\(t)\" received your message \(r ?? m) (automatic acknowledgement). No reply needed."
+            return "📨 \(name) received your message \(r ?? m) (automatic acknowledgement). No reply needed."
         }
         if let r {
             return [

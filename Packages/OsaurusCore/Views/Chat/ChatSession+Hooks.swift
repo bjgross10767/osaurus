@@ -119,6 +119,22 @@ extension ChatSession {
     /// that blocked the last message.
     var composerNotice: String? { turnParametersError ?? promptHookNotice }
 
+    /// The line above the composer while a less trusted agent's text lowers
+    /// this chat: what that means, and that typing here ends it.
+    var trustNotice: String? {
+        let store = AgentTrustStore.shared
+        guard let sessionId, !store.isUnreadable, let trust = store.turnTrust(ofChat: sessionId) else { return nil }
+        if trust.isLimited {
+            return L(
+                "This chat is limited: a less trusted agent answered here and nobody has checked its text. Tools ask first, and Claude Code can't run commands or change files. Send a message here to lift this."
+            )
+        }
+        guard trust.level < store.level(asCaller: agentId ?? Agent.defaultId) else { return nil }
+        return L(
+            "This chat acts at the \(trust.level.displayName) trust level, because a less trusted agent may have written in it. Send a message here to lift this."
+        )
+    }
+
     /// The message shown above the composer when a hook blocks a prompt.
     static func promptBlockedNotice(reason: String?) -> String {
         guard let reason, !reason.isEmpty else { return L("A hook blocked this message.") }

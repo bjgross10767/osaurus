@@ -375,6 +375,176 @@
         }
       }
     },
+    "This chat is limited: a less trusted agent answered here and nobody has checked its text. Tools ask first, and Claude Code can't run commands or change files. Send a message here to lift this." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Chat ist eingeschränkt: Ein weniger vertrauenswürdiger Agent hat hier geantwortet, und niemand hat seinen Text geprüft. Tools fragen zuerst, und Claude Code kann keine Befehle ausführen und keine Dateien ändern. Sende hier eine Nachricht, um das aufzuheben."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 채팅은 제한되어 있습니다. 신뢰 수준이 낮은 에이전트가 여기에 답했고 아무도 그 내용을 확인하지 않았습니다. 도구는 먼저 묻고, Claude Code는 명령을 실행하거나 파일을 변경할 수 없습니다. 여기에서 메시지를 보내면 해제됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот чат ограничен: здесь ответил менее доверенный агент, и его текст никто не проверил. Инструменты сначала спрашивают, а Claude Code не может выполнять команды и изменять файлы. Отправьте здесь сообщение, чтобы снять ограничение."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此聊天受到限制：一个信任级别较低的智能体在这里作了回答，且没有人检查过其内容。工具会先询问，Claude Code 无法运行命令或更改文件。在这里发送一条消息即可解除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此聊天受到限制：一個信任等級較低的代理在這裡作了回答，且沒有人檢查過其內容。工具會先詢問，Claude Code 無法執行命令或變更檔案。在這裡傳送一則訊息即可解除。"
+          }
+        }
+      }
+    },
+    "This chat acts at the %@ trust level, because a less trusted agent may have written in it. Send a message here to lift this." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Chat handelt mit der Vertrauensstufe „%@“, weil ein weniger vertrauenswürdiger Agent darin geschrieben haben könnte. Sende hier eine Nachricht, um das aufzuheben."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "신뢰 수준이 낮은 에이전트가 이 채팅에 글을 썼을 수 있어 이 채팅은 %@ 신뢰 수준으로 작동합니다. 여기에서 메시지를 보내면 해제됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот чат действует с уровнем доверия «%@», потому что в нём мог писать менее доверенный агент. Отправьте здесь сообщение, чтобы снять ограничение."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此聊天以“%@”信任级别运行，因为信任级别较低的智能体可能在其中写过内容。在这里发送一条消息即可解除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此聊天以「%@」信任等級運作，因為信任等級較低的代理可能在其中寫過內容。在這裡傳送一則訊息即可解除。"
+          }
+        }
+      }
+    },
+    "The saved trust level was lost. Until you choose one, this agent acts as Restricted and others need your approval to start it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die gespeicherte Vertrauensstufe ist verloren gegangen. Bis du eine wählst, handelt dieser Agent als „Eingeschränkt“, und andere brauchen deine Zustimmung, um ihn zu starten."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "저장된 신뢰 수준이 손실되었습니다. 선택할 때까지 이 에이전트는 제한됨 수준으로 작동하며, 다른 에이전트가 이 에이전트를 시작하려면 승인이 필요합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранённый уровень доверия утерян. Пока вы не выберете новый, этот агент действует как ограниченный, а другим для его запуска нужно ваше разрешение."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存的信任级别丢失。在你选择之前，此智能体按“受限”运行，其他智能体需要你批准才能启动它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已儲存的信任等級遺失。在你選擇之前，此代理以「受限」運作，其他代理需要你核准才能啟動它。"
+          }
+        }
+      }
+    },
+    "Automations This Agent Made" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Von diesem Agenten erstellte Automatisierungen"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 에이전트가 만든 자동화"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Автоматизации, созданные этим агентом"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此智能体创建的自动化"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此代理建立的自動化"
+          }
+        }
+      }
+    },
+    "This agent made or changed %lld: %@. They keep the trust level they were made with, so check whether you still want them." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Agent hat %1$lld erstellt oder geändert: %2$@. Sie behalten die Vertrauensstufe, mit der sie erstellt wurden. Prüfe daher, ob du sie noch möchtest."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 에이전트가 %1$lld개를 만들거나 변경했습니다: %2$@. 만들 때의 신뢰 수준을 유지하므로 아직 필요한지 확인하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот агент создал или изменил: %1$lld (%2$@). Они сохраняют уровень доверия, с которым были созданы, поэтому проверьте, нужны ли они вам."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此智能体创建或更改了 %1$lld 个：%2$@。它们保留创建时的信任级别，请检查你是否仍需要它们。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此代理建立或變更了 %1$lld 個：%2$@。它們保留建立時的信任等級，請檢查你是否仍需要它們。"
+          }
+        }
+      }
+    },
     "A less trusted agent wants to start a more trusted one." : {
       "localizations" : {
         "de" : {

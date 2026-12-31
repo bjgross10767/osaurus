@@ -332,6 +332,18 @@ struct HTTPDownloadsAdminEndpointTests {
         #expect(await !MCPProviderManager.shared.configuration.providers.contains { $0.name == name })
     }
 
+    /// What the route checks after Allow: the card's plan against a new one.
+    @Test @MainActor func configApply_allowCoversOnlyWhatTheCardShowed() throws {
+        func plan(_ url: String) throws -> ConfigPlan {
+            let yaml = "version: 1\nmcp_servers:\n  - name: plan-probe\n    url: \(url)\n"
+            return try ConfigPlanner.plan(document: ConfigYAML.decode(yaml), prune: false)
+        }
+        let shown = try plan("https://one.example.com/sse")
+        #expect(shown.hasHighRiskChanges)
+        #expect(try plan("https://one.example.com/sse").reads(like: shown))
+        #expect(try !plan("https://two.example.com/sse").reads(like: shown))
+    }
+
     private func startServer() async throws -> TestServer {
         let config = ServerConfiguration.default
         let lease = await HTTPServerTestLock.shared.acquire()

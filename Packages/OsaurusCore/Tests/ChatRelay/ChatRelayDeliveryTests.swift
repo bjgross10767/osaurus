@@ -132,8 +132,25 @@ struct ChatRelayDeliveryTests {
             }
             try await waitUntil { !session.hasRunUnderWay }
 
-            // A person typing there ends it.
-            session.send("thanks")
+            #expect(session.trustNotice?.contains("limited") == true)
+
+            // Only a person typing there ends it.
+            session.send("not from the composer")
+            #expect(AgentTrustStore.shared.turnTrust(ofChat: id)?.isLimited == true)
+            try await waitUntil { !session.hasRunUnderWay }
+            session.input = "thanks"
+            session.sendCurrent(directUserSend: true)
+            #expect(AgentTrustStore.shared.turnTrust(ofChat: id) == nil)
+            #expect(session.trustNotice == nil)
+            try await waitUntil { !session.hasRunUnderWay }
+
+            // Also when the message waited for the run.
+            AgentTrustStore.shared.noteTurn(
+                inChat: id,
+                startedWith: AgentTurnTrust(level: .restricted, isLimited: true)
+            )
+            session.enqueueSend("typed", attachments: [], isTyped: true)
+            session.sendHeldForPhone()
             #expect(AgentTrustStore.shared.turnTrust(ofChat: id) == nil)
             try await waitUntil { !session.hasRunUnderWay }
         }

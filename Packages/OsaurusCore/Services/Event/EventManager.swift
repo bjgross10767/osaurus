@@ -380,7 +380,7 @@ public final class EventManager {
     public func create(_ event: OsaurusEvent, telemetryOrigin: String? = nil) -> OsaurusEvent {
         var created = event
         created.updatedAt = Date()
-        noteChangingAgent(created.id)
+        noteChangingAgent(created.id, isNew: true)
         ensureWebhookSecret(created)
         applyLocal(created)
         persist(created)
@@ -395,9 +395,14 @@ public final class EventManager {
 
     /// An automation an agent makes or changes runs at that agent's level, or
     /// the lowest of them. One the owner makes in the app has none.
-    private func noteChangingAgent(_ id: UUID) {
-        guard let level = AgentStartPolicy.currentCaller().automationLevel else { return }
-        AgentTrustStore.shared.noteAutomation(id, changedBy: level)
+    private func noteChangingAgent(_ id: UUID, isNew: Bool = false) {
+        let caller = AgentStartPolicy.currentCaller()
+        AgentTrustStore.shared.noteAutomation(
+            id,
+            changedBy: caller.automationLevel,
+            agentId: caller.agentId,
+            isNew: isNew
+        )
     }
 
     public func update(_ event: OsaurusEvent) {

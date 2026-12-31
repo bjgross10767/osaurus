@@ -8,7 +8,10 @@ import os
 /// one. Only the picker on the agent's page calls `setLevel`.
 ///
 /// Whatever is missing or unreadable fails closed: Restricted when the agent
-/// is the caller, Full when it is the target.
+/// is the caller, Full when it is the target. Once the owner sets a level
+/// again, that stays so for everything the new record has no entry for
+/// (`AgentTrustRecord.isRecovered`), and entries that would mean nothing
+/// before, such as a chat being clean, are written down.
 final class AgentTrustStore: @unchecked Sendable {
     static let shared = AgentTrustStore()
 
@@ -46,9 +49,22 @@ final class AgentTrustStore: @unchecked Sendable {
     func level(asTarget agentId: UUID?) -> AgentTrustLevel {
         lock.withLock {
             guard let agentId, let record = current() else { return .full }
-            return record.levels[agentId] ?? (Self.isShipped(agentId) ? .full : .restricted)
+            return record.levels[agentId] ?? (Self.isShipped(agentId) || record.isRecovered ? .full : .restricted)
         }
     }
+
+    /// The levels were lost and the owner has not set `agentId`'s again.
+    func isLevelLost(of agentId: UUID) -> Bool {
+        lock.withLock {
+            guard let record = current() else { return true }
+            return record.isRecovered && record.levels[agentId] == nil && !Self.isShipped(agentId)
+        }
+    }
+
+    /// The levels can't be read, and no level was set since.
+    var isUnreadable: Bool { lock.withLock { current() == nil } }
+
+    var isRecovered: Bool { lock.withLock { current()?.isRecovered ?? false } }
 
     /// Agents that come with the app have fixed ids no file can claim.
     private static func isShipped(_ id: UUID) -> Bool {
@@ -72,7 +88,14 @@ final class AgentTrustStore: @unchecked Sendable {
     /// The agent was deleted, or its file was replaced by an import or a
     /// backup: whatever has its id next starts Restricted.
     func forget(_ agentId: UUID) {
-        mutate { $0.levels[agentId] = Self.isShipped(agentId) ? $0.levels[agentId] : nil }
+        guard !Self.isShipped(agentId) else { return }
+        mutate { $0.levels[agentId] = $0.isRecovered ? .restricted : nil }
+    }
+
+    /// A new agent starts Restricted, which a recovered record must say.
+    func noteNewAgent(_ agentId: UUID) {
+        guard isLevelLost(of: agentId) else { return }
+        mutate { $0.levels[agentId] = .restricted }
     }
 
     /// The first launch with levels: agents that exist now start at Full, so
@@ -103,35 +126,46 @@ final class AgentTrustStore: @unchecked Sendable {
     func turnTrust(ofChat chatId: UUID) -> AgentTurnTrust? {
         lock.withLock {
             guard let record = current() else { return AgentTurnTrust(level: .restricted) }
-            return record.chats[chatId]
+            let trust = record.chats[chatId] ?? (record.isRecovered ? AgentTurnTrust(level: .restricted) : .full)
+            return trust == .full ? nil : trust
         }
     }
 
     func loweredChats() -> [UUID: AgentTurnTrust] {
-        lock.withLock { current()?.chats ?? [:] }
+        lock.withLock { current()?.chats.filter { $0.value != .full } ?? [:] }
+    }
+
+    /// `chatId` is about to get its first message: there is nothing in it yet.
+    func noteNewChat(_ chatId: UUID) {
+        guard isRecovered else { return }
+        mutate { $0.chats[chatId] = $0.chats[chatId] ?? .full }
     }
 
     /// Another agent started a turn in `chatId`. The level only goes down
-    /// until a person types there: what a lower agent wrote stays in the
-    /// transcript and could act through any later turn.
+    /// until a person types there, and a limit stays as long: what a lower
+    /// agent wrote stays in the transcript and could act through any later turn.
     func noteTurn(inChat chatId: UUID, startedWith trust: AgentTurnTrust) {
         let before = turnTrust(ofChat: chatId)
-        let level = min(before?.level ?? .full, trust.level)
-        let after = level == .full && !trust.isLimited ? nil : AgentTurnTrust(level: level, isLimited: trust.isLimited)
-        guard before != after else { return }
-        mutate { $0.chats[chatId] = after }
+        let after = AgentTurnTrust(
+            level: min(before?.level ?? .full, trust.level),
+            isLimited: before?.isLimited == true || trust.isLimited
+        )
+        setTrust(after == .full ? nil : after, ofChat: chatId, insteadOf: before)
     }
 
-    /// A person's own message starts a turn in `chatId`.
+    /// The person at this Mac typed in `chatId`.
     func notePersonTurn(inChat chatId: UUID) {
-        guard turnTrust(ofChat: chatId) != nil else { return }
-        mutate { $0.chats[chatId] = nil }
+        setTrust(nil, ofChat: chatId, insteadOf: turnTrust(ofChat: chatId))
     }
 
     /// Puts back what a turn that never began replaced.
     func restore(_ trust: AgentTurnTrust?, ofChat chatId: UUID) {
-        guard turnTrust(ofChat: chatId) != trust else { return }
-        mutate { $0.chats[chatId] = trust }
+        setTrust(trust, ofChat: chatId, insteadOf: turnTrust(ofChat: chatId))
+    }
+
+    private func setTrust(_ trust: AgentTurnTrust?, ofChat chatId: UUID, insteadOf before: AgentTurnTrust?) {
+        guard before != trust else { return }
+        mutate { $0.chats[chatId] = trust ?? ($0.isRecovered ? .full : nil) }
     }
 
     // MARK: - Automations
@@ -140,18 +174,34 @@ final class AgentTrustStore: @unchecked Sendable {
     func level(ofAutomation id: UUID) -> AgentTrustLevel? {
         lock.withLock {
             guard let record = current() else { return .restricted }
-            return record.automations[id]
+            let level = record.automations[id] ?? (record.isRecovered ? .restricted : .full)
+            return level == .full ? nil : level
         }
     }
 
-    func noteAutomation(_ id: UUID, changedBy level: AgentTrustLevel) {
-        guard level < (self.level(ofAutomation: id) ?? .full) else { return }
-        mutate { $0.automations[id] = level }
+    /// `level` nil: the owner. `agentId`: the agent that made the change,
+    /// kept whatever its level, so the owner can find what it made.
+    func noteAutomation(_ id: UUID, changedBy level: AgentTrustLevel?, agentId: UUID? = nil, isNew: Bool = false) {
+        let before = isNew ? .full : self.level(ofAutomation: id) ?? .full
+        let after = min(before, level ?? .full)
+        mutate { record in
+            if after < before || (isNew && record.isRecovered) { record.automations[id] = after }
+            if let agentId, record.makers[id]?.contains(agentId) != true {
+                record.makers[id, default: []].append(agentId)
+            }
+        }
     }
 
     func forgetAutomation(_ id: UUID) {
-        guard level(ofAutomation: id) != nil else { return }
-        mutate { $0.automations[id] = nil }
+        mutate {
+            $0.automations[id] = nil
+            $0.makers[id] = nil
+        }
+    }
+
+    /// The automations `agentId` made or changed, since makers are recorded.
+    func automations(madeBy agentId: UUID) -> Set<UUID> {
+        lock.withLock { Set(current()?.makers.filter { $0.value.contains(agentId) }.keys.map { $0 } ?? []) }
     }
 
     // MARK: - Storage
@@ -168,22 +218,46 @@ final class AgentTrustStore: @unchecked Sendable {
                 record = nil
                 Self.log.error("levels are unreadable: \(String(describing: error), privacy: .public)")
             }
+        } else if FileManager.default.fileExists(atPath: seededMarkerURL.path) {
+            record = nil
+            Self.log.error("the levels file is missing")
         }
         loaded = (url, record)
         return record
     }
 
-    /// `startingOver`: an unreadable file is replaced, which only the owner's
-    /// own choice of a level may do.
+    /// `startingOver`: a new record takes the place of a lost one, which only
+    /// the owner's own choice of a level may do.
     @discardableResult
     private func mutate(startingOver: Bool = false, _ change: (inout AgentTrustRecord) -> Void) -> Bool {
         lock.withLock {
-            guard var record = current() ?? (startingOver ? AgentTrustRecord() : nil) else { return false }
+            guard var record = current() ?? (startingOver ? startOver() : nil) else { return false }
             let before = record
             change(&record)
             guard record != before || startingOver else { return true }
             return save(record)
         }
+    }
+
+    /// A record for the levels that were lost; an unreadable file is kept
+    /// beside it. Nil when it can't be. Call with the lock held.
+    private func startOver() -> AgentTrustRecord? {
+        let files = FileManager.default
+        // First, so that stopping halfway is not taken for a first launch.
+        guard
+            files.fileExists(atPath: seededMarkerURL.path)
+                || files.createFile(atPath: seededMarkerURL.path, contents: Data())
+        else { return nil }
+        if files.fileExists(atPath: fileURL.path) {
+            let kept = "unreadable-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8))-agent-trust.json"
+            do {
+                try files.moveItem(at: fileURL, to: fileURL.deletingLastPathComponent().appendingPathComponent(kept))
+            } catch {
+                Self.log.error("could not keep the unreadable levels: \(String(describing: error), privacy: .public)")
+                return nil
+            }
+        }
+        return AgentTrustRecord(isRecovered: true)
     }
 
     /// Call with the lock held. A level kept only in memory would come back

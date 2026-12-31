@@ -231,6 +231,10 @@ struct BackgroundTaskQuickReplyTests {
                 try await waitUntil { state.status == .running }
                 session.isStreaming = false
                 try await waitUntil { state.status == .completed(summary: "Chat completed") }
+                // Neither one was typed in the composer.
+                let sessionId = try #require(session.sessionId)
+                let lowered = AgentTurnTrust(level: .restricted, isLimited: true)
+                AgentTrustStore.shared.noteTurn(inChat: sessionId, startedWith: lowered)
 
                 let text = channel ? "from the channel" : "from the app"
                 let accepted =
@@ -241,6 +245,7 @@ struct BackgroundTaskQuickReplyTests {
                 try await waitUntil { observed != nil }
                 #expect(observed?.external == channel, "channel=\(channel)")
                 #expect(observed?.trusted == (channel && trusted), "channel=\(channel)")
+                #expect(AgentTrustStore.shared.turnTrust(ofChat: sessionId) == lowered, "channel=\(channel)")
             }
         }
     }

@@ -84,7 +84,11 @@ private final class QueueSink: ChatRelayDeliverySink {
         done(Set(texts.filter { _, text in stored.contains { $0.contains(text) } }.keys))
     }
 
+    /// Chats that can't be written to now.
+    var closedToNotes: Set<UUID> = []
+
     func record(chatId: UUID, text: String) -> ChatRelayRecordOutcome {
+        if closedToNotes.contains(chatId) { return .busy }
         recorded.append((chatId, text))
         return .recorded
     }
@@ -653,6 +657,34 @@ struct ChatRelayTrustTests {
         #expect(sink.started.allSatisfy { $0.trust == .full })
         #expect(sink.turns.values.joined().allSatisfy { !$0.contains("trust level") })
         #expect(engine.state.queued.isEmpty)
+    }
+
+    @Test("a lower agent's hold is told once, in Osaurus's words only, also after waiting on disk")
+    func lowerHold() throws {
+        let relay = engine()
+        let asked = try send(relay, from: high, to: low).message
+        for n in 0 ..< 3 { try relay.hold(messageId: asked.id, chatId: low, note: "INJECTED \(n)") }
+        #expect(sink.recorded.count == 1)
+        let text = try #require(sink.recorded.first?.text)
+        #expect(!text.contains("INJECTED") && text.contains(low.uuidString.lowercased()))
+        #expect(relay.state.pendingReplies.first?.hold != nil)
+
+        // An equal's note goes as before, each time.
+        let equal = try send(relay, from: high, to: other).message
+        for _ in 0 ..< 2 { try relay.hold(messageId: equal.id, chatId: other, note: "building") }
+        #expect(sink.recorded.suffix(2).allSatisfy { $0.text.contains("Note: building") })
+
+        // Lowered while its note waited: decided when it is written.
+        sink.recorded = []
+        sink.closedToNotes = [high]
+        try relay.hold(messageId: equal.id, chatId: other, note: "LATER")
+        #expect(sink.recorded.isEmpty)
+        let relaunched = ChatRelayEngine(state: try reloaded(relay), sink: sink, persist: { _ in })
+        sink.closedToNotes = []
+        sink.levels[other] = .restricted
+        relaunched.flushNotes(for: nil)
+        #expect(sink.recorded.count == 1)
+        #expect(sink.recorded.first?.text.contains("LATER") == false)
     }
 
     @Test("a higher agent may start a lower one")

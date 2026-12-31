@@ -34,6 +34,11 @@ enum AgentStartPolicy {
             }
         }
 
+        var agentId: UUID? {
+            if case .agent(let id, _) = self { return id }
+            return nil
+        }
+
         /// The level an automation keeps from this caller; nil for the owner.
         var automationLevel: AgentTrustLevel? {
             switch self {
@@ -160,6 +165,8 @@ enum AgentStartPolicy {
     /// all its chats.
     @MainActor
     static func trust(ofAgent agentId: UUID) -> AgentTurnTrust {
+        // Which of its chats were lowered is not known any more.
+        guard !AgentTrustStore.shared.isRecovered else { return AgentTurnTrust(level: .restricted) }
         let level = AgentTrustStore.shared.level(asCaller: agentId)
         let turns = AgentTrustStore.shared.loweredChats().filter { Self.agentId(ofChat: $0.key) == agentId }.values
         return AgentTurnTrust(
@@ -191,10 +198,8 @@ enum AgentStartPolicy {
         case .allowed: return true
         case .refused: return false
         case .askOwner:
-            var callerId: UUID?
-            if case .agent(let id, _) = caller { callerId = id }
             return await ask(
-                callerAgent: callerId,
+                callerAgent: caller.agentId,
                 callerLevel: caller.trust?.level ?? .restricted,
                 targetAgent: agentId,
                 chatTitle: nil,

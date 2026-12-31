@@ -4627,6 +4627,7 @@ public enum SettingsSearchIndex {
                 keywords: [
                     "trust", "trust level", "restricted", "standard", "full", "agent trust", "agent level",
                     "start other agents", "message other agents", "agent permission", "less trusted agent",
+                    "automations this agent made", "limited chat",
                 ],
                 disambiguation:
                     "Custom agent → General → Trust. Restricted, Standard or Full: an agent starts and messages agents at its own level or below on its own; for a higher one a card on this Mac asks for each message. New and imported agents start at Restricted. Set only here, never by configuration, templates, bundles or sync. Not the same as Tool Approvals, which decides whether the agent's tools ask."

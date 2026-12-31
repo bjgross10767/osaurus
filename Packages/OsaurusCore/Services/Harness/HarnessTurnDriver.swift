@@ -40,11 +40,12 @@ enum HarnessTurnDriver {
             runtime.kind == .claudeCode ? await ClaudeCodeCLIFeatures.detect(runtime) : .none
 
         var claudeCode = manager.effectiveClaudeCodeConfig(for: agentId)
-        // Claude Code can't be made to ask, so a turn on an unchecked reply
+        // Claude Code can't be made to ask, so a chat with an unchecked reply
         // runs without what it would do unasked. Part of the fingerprint: the
-        // process is relaunched before and after such a turn.
+        // process is relaunched when the limit comes and goes.
         if AgentTrustStore.shared.turnTrust(ofChat: chatId)?.isLimited == true {
             claudeCode.allowShell = false
+            claudeCode.allowWrites = false
             claudeCode.allowOsaurusConfigWrites = false
         }
         var context = HarnessLaunchContext(

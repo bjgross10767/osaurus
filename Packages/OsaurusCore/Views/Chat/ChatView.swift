@@ -43,6 +43,8 @@ struct QueuedSend: Equatable {
     /// It only goes because something else came for the chat: nobody is known
     /// to be at this Mac for it.
     var isUnattended = false
+    /// Typed in the composer on this Mac (`ChatSession.send`).
+    var isTyped = false
     var id = UUID()
 }
 
@@ -914,6 +916,8 @@ final class ChatSession: ObservableObject {
     /// send; the stashed send resumes once compaction settles (success,
     /// failure, or the user dismissing the first-run dialog).
     private var resumeSendAfterCompaction = false
+    /// Whether the send that waits for the compaction was typed here.
+    private var compactingSendIsTyped = false
 
     /// One-shot latch so the resumed send doesn't immediately re-enter the
     /// auto-compaction gate.
@@ -3291,7 +3295,9 @@ final class ChatSession: ObservableObject {
         }
     }
 
-    func sendCurrent(directUserSend: Bool = false) {
+    /// `isTyped`: the composer's own send, nil where that is `directUserSend`.
+    func sendCurrent(directUserSend: Bool = false, isTyped typed: Bool? = nil) {
+        let isTyped = typed ?? directUserSend
         if handleClaudeCodeFastModeCommand(input, attachments: pendingAttachments) {
             input = ""
             return
@@ -3303,20 +3309,20 @@ final class ChatSession: ObservableObject {
         // queue instead of clearing it and dropping it behind the
         // retained handshake task.
         if preSendHandshakeTask != nil || waitingForFolder {
-            enqueueSend(input, attachments: pendingAttachments)
+            enqueueSend(input, attachments: pendingAttachments, isTyped: isTyped)
             return
         }
         guard !isStreaming else { return }
         // A run (often a message from another chat) has begun but doesn't
         // stream yet: `send` would refuse the draft after it was cleared.
         if activeRunId != nil {
-            enqueueSend(input, attachments: pendingAttachments)
+            enqueueSend(input, attachments: pendingAttachments, isTyped: isTyped)
             return
         }
         // The phone is replying in this chat: held until its turns are in
         // (`sendHeldForPhone`), so the two never interleave.
         if let sessionId, RemoteSessionContinuation.isPhoneReplying(sessionId) {
-            enqueueSend(input, attachments: pendingAttachments)
+            enqueueSend(input, attachments: pendingAttachments, isTyped: isTyped)
             return
         }
         // Another Mac answers: nothing runs here, so no compaction or local
@@ -3337,7 +3343,7 @@ final class ChatSession: ObservableObject {
         }
         // Messages left waiting by a stopped or failed reply were written first.
         if queuedSends.contains(where: { !$0.isHeld }) {
-            enqueueSend(input, attachments: pendingAttachments)
+            enqueueSend(input, attachments: pendingAttachments, isTyped: isTyped)
             if input.isEmpty { dispatchQueued() }
             return
         }
@@ -3349,6 +3355,7 @@ final class ChatSession: ObservableObject {
             !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !pendingAttachments.isEmpty
         if hasSendableContent, shouldAutoCompactBeforeSend {
+            compactingSendIsTyped = isTyped
             beginCompaction(resumeSend: true, showDialogWhileRunning: true)
             return
         }
@@ -3358,7 +3365,7 @@ final class ChatSession: ObservableObject {
         input = ""
         pendingAttachments = []
         ChatDraftStore.shared.forgetRestored(in: self)
-        send(text, attachments: attachments, directUserSend: directUserSend)
+        send(text, attachments: attachments, directUserSend: directUserSend, isTyped: isTyped)
     }
 
     /// Pre-send warm-up handshake: wait for an in-flight model switch
@@ -3492,7 +3499,7 @@ final class ChatSession: ObservableObject {
     /// the next loop iteration boundary (`injectQueuedSteerIfEligible`),
     /// while payloads carrying attachments or a one-off skill materialize
     /// when the run finishes (auto-flush) or via `sendNowInterrupting()`.
-    func enqueueSend(_ text: String, attachments: [Attachment]) {
+    func enqueueSend(_ text: String, attachments: [Attachment], isTyped: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasContent = !trimmed.isEmpty || !attachments.isEmpty
         guard hasContent else { return }
@@ -3509,7 +3516,8 @@ final class ChatSession: ObservableObject {
                 attachments: attachments,
                 oneOffSkillId: pendingOneOffSkillId,
                 inferenceSourceOverride: ChatExecutionContext.inferenceSourceOverride,
-                generationControls: captureGenerationControls()
+                generationControls: captureGenerationControls(),
+                isTyped: isTyped
             )
         )
         nextTurnOverrides = ChatTurnOverrides()
@@ -3543,7 +3551,8 @@ final class ChatSession: ObservableObject {
                 pending.text,
                 attachments: pending.attachments,
                 taskIntent: pending.taskIntent,
-                generationControls: pending.generationControls
+                generationControls: pending.generationControls,
+                isTyped: pending.isTyped
             )
         }
         if !hasRunUnderWay, turns.count == turnCount {
@@ -3594,6 +3603,9 @@ final class ChatSession: ObservableObject {
         // active snapshot instead of re-reading changed defaults on retry.
         turn.generationControls = activeControls
         appendMidRunUserTurn(turn)
+        if let sessionId, joined.contains(where: \.isTyped) {
+            AgentTrustStore.shared.notePersonTurn(inChat: sessionId)
+        }
         steersUnderWay.append((turnId: turn.id, remote: remote, sends: joined))
         isDirty = true
         rebuildVisibleBlocks()
@@ -4333,7 +4345,7 @@ final class ChatSession: ObservableObject {
         if resumeSendAfterCompaction {
             resumeSendAfterCompaction = false
             skipAutoCompactionForNextSend = true
-            sendCurrent()
+            sendCurrent(isTyped: compactingSendIsTyped)
         }
     }
 
@@ -4448,7 +4460,7 @@ final class ChatSession: ObservableObject {
                 guard let self else { return }
                 self.showCompactionDialog = false
                 self.skipAutoCompactionForNextSend = true
-                self.sendCurrent()
+                self.sendCurrent(isTyped: self.compactingSendIsTyped)
             }
         }
         // Settle transient completed/failed badges back to idle so the
@@ -7974,6 +7986,9 @@ final class ChatSession: ObservableObject {
         return (injected ?? "") + state + "\n\n"
     }
 
+    /// `isTyped`: the person wrote it in the composer on this Mac, which is
+    /// the only thing that lifts a chat's lowered trust. Everything else that
+    /// sends (a channel, the phone, a button, a hook) leaves it.
     func send(
         _ text: String,
         attachments: [Attachment] = [],
@@ -7981,7 +7996,8 @@ final class ChatSession: ObservableObject {
         taskIntent: ChatTaskIntent? = nil,
         generationControls: ChatTurnGenerationControls? = nil,
         turnOverrides: ChatTurnOverrides? = nil,
-        hostTurnId: UUID? = nil
+        hostTurnId: UUID? = nil,
+        isTyped: Bool = false
     ) {
         let alignmentRepairModel = directUserSend && source == .chat && !isRemoteAgentTarget
             ? selectedModel.flatMap { ModelManager.findInstalledModel(named: $0)?.id } : nil
@@ -8052,7 +8068,12 @@ final class ChatSession: ObservableObject {
             // slot is the person's.
             if hasContent, hostTurnId == nil {
                 queuedSends.append(
-                    QueuedSend(text: trimmed, attachments: attachments, oneOffSkillId: pendingOneOffSkillId)
+                    QueuedSend(
+                        text: trimmed,
+                        attachments: attachments,
+                        oneOffSkillId: pendingOneOffSkillId,
+                        isTyped: isTyped
+                    )
                 )
             }
             restoreTurnsRollbackAfterAbortedRegeneration()
@@ -8166,7 +8187,8 @@ final class ChatSession: ObservableObject {
                 author: author,
                 generationControls: controls,
                 storedTurnOptions: storedTurnOptions,
-                hostTurnId: hostTurnId
+                hostTurnId: hostTurnId,
+                isTyped: isTyped
             )
             return
         }
@@ -8247,7 +8269,8 @@ final class ChatSession: ObservableObject {
                 alignmentRepairModel: alignmentRepairModel,
                 generationControls: controls,
                 storedTurnOptions: storedTurnOptions,
-                hostTurnId: hostTurnId
+                hostTurnId: hostTurnId,
+                isTyped: isTyped
             )
         }
     }
@@ -8541,15 +8564,16 @@ final class ChatSession: ObservableObject {
     }
 
     /// Records what the run about to begin acts with. A host turn's is noted
-    /// where the chat takes it (`take`), and a continuation keeps the chat's.
-    private func noteTurnTrust(taskIntent: ChatTaskIntent, hasContent: Bool) {
+    /// where the chat takes it (`take`). Anything the person did not type
+    /// keeps the chat's.
+    private func noteTurnTrust(taskIntent: ChatTaskIntent, hasContent: Bool, isTyped: Bool) {
         let dispatched = nextTurnTrust
         nextTurnTrust = nil
         guard let sessionId else { return }
         if let dispatched {
             AgentTrustStore.shared.noteTurn(inChat: sessionId, startedWith: dispatched)
         } else if hasContent {
-            if taskIntent != .hostContinuation { AgentTrustStore.shared.notePersonTurn(inChat: sessionId) }
+            if isTyped { AgentTrustStore.shared.notePersonTurn(inChat: sessionId) }
         } else if taskIntent != .hostContinuation,
             let asked = turns.last(where: { $0.role == .user }),
             let trust = ChatRelayFormatter.trust(inTurn: asked.content)
@@ -8577,7 +8601,8 @@ final class ChatSession: ObservableObject {
         generationControls: ChatTurnGenerationControls,
         storedTurnOptions: [String: ModelOptionValue]?,
         hostTurnId: UUID? = nil,
-        ownTurn: HarnessOwnTurn? = nil
+        ownTurn: HarnessOwnTurn? = nil,
+        isTyped: Bool = false
     ) {
         // The pre-send task already checks this after its await. Keep the same
         // guard at the dispatch boundary so future refactors cannot restore
@@ -8612,7 +8637,12 @@ final class ChatSession: ObservableObject {
             turnsRollbackOnCancel = nil
         }
 
-        noteTurnTrust(taskIntent: taskIntent, hasContent: hasContent)
+        let store = AgentTrustStore.shared
+        let isNewChat =
+            store.isRecovered && hasContent
+            && (preAppendedUserTurn != nil ? preAppendIntroducedFirstTurn : turns.isEmpty && !isChatStored)
+        if isNewChat, let sessionId { store.noteNewChat(sessionId) }
+        noteTurnTrust(taskIntent: taskIntent, hasContent: hasContent, isTyped: isTyped)
 
         // Fresh run: a previous stop() may have left the flag true. The
         // auto-flush in completeRunCleanup keys off this, so clear it
@@ -8690,6 +8720,8 @@ final class ChatSession: ObservableObject {
             // save the assistant turn, but the user's text/attachments must
             // survive a crash, quit, or long-running stream too.
             save()
+            // The first save gave the chat its id.
+            if isNewChat, let sessionId { store.noteNewChat(sessionId) }
             if hostTurnId == nil { unsavedQueuedSend = nil }
             if sendIntroducesFirstTurn {
                 transientSessionIdForCurrentRun = sessionId
@@ -13154,6 +13186,14 @@ struct ChatView: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .readableColumnRow()
                                 }
+                                                if let notice = observedSession.trustNotice {
+                                                    Text(notice).textStyle(.caption).foregroundStyle(
+                                                        theme.status.warning.foreground
+                                                    )
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                    .readableColumnRow()
+                                                    .accessibilityIdentifier("composer.trustNotice")
+                                                }
                                 HistoryHandoffNotice(session: observedSession)
                                     .readableColumnRow()
                                 FloatingInputCard(
@@ -13207,7 +13247,8 @@ struct ChatView: View {
                                         if observedSession.isSendActiveForComposer {
                                             observedSession.enqueueSend(
                                                 observedSession.input,
-                                                attachments: observedSession.pendingAttachments
+                                                                attachments: observedSession.pendingAttachments,
+                                                                isTyped: true
                                             )
                                         } else {
                                             observedSession.sendCurrent(directUserSend: true)

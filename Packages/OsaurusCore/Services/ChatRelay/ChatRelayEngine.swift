@@ -707,12 +707,18 @@ final class ChatRelayEngine {
         guard state.pendingReplies[index].replyNeeded else { throw ChatRelayHoldError.noReplyNeeded(messageId) }
         let heldAt = now()
         let holdNote = trimmed.isEmpty ? nil : trimmed
+        // A lower agent's hold is told once, not each time it is renewed.
+        let isRepeat = state.pendingReplies[index].hold != nil
         state.pendingReplies[index].hold = ChatRelayHold(
             heldAt: heldAt,
             note: holdNote,
             deadline: heldAt.addingTimeInterval(Self.holdDuration)
         )
         let held = state.pendingReplies[index]
+        if isRepeat, isLower(chatId, than: held.fromChatId) {
+            persist(state)
+            return held
+        }
         recordNote(
             ChatRelayMessage(
                 fromChatId: chatId,
@@ -756,9 +762,27 @@ final class ChatRelayEngine {
     /// Writes `note` into its chat without waking it, or keeps it for the
     /// chat's next turn end when the chat is busy.
     private func recordNote(_ note: ChatRelayMessage) {
-        if sink.record(chatId: note.toChatId, text: ChatRelayFormatter.render(note)) == .busy {
+        if sink.record(chatId: note.toChatId, text: text(ofNote: note)) == .busy {
             state.unrecordedNotes.append(note)
         }
+    }
+
+    /// Whether what `chatId` writes may not reach `receiver` unmarked.
+    private func isLower(_ chatId: UUID, than receiver: UUID) -> Bool {
+        let level = sink.sender(chatId)?.level ?? .restricted
+        return AgentStartPolicy.mayStart(caller: level, target: sink.receiver(receiver).level) != .allowed
+    }
+
+    /// A note reads as Osaurus's own words, so one about a lower agent's chat
+    /// carries nothing that agent wrote: not its note, not its title. Decided
+    /// when the note is written, as it may have waited on disk. A returned
+    /// message holds the receiver's own text.
+    private func text(ofNote note: ChatRelayMessage) -> String {
+        let isReturned = note.notice == .undeliverable || note.notice == .declined
+        return ChatRelayFormatter.render(
+            note,
+            leavesOutSenderText: !isReturned && isLower(note.fromChatId, than: note.toChatId)
+        )
     }
 
     // MARK: - Turns
@@ -818,7 +842,7 @@ final class ChatRelayEngine {
                 kept.append(note)
                 continue
             }
-            if sink.record(chatId: note.toChatId, text: ChatRelayFormatter.render(note)) == .busy {
+            if sink.record(chatId: note.toChatId, text: text(ofNote: note)) == .busy {
                 kept.append(note)
             } else {
                 changed = true

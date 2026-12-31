@@ -85,18 +85,47 @@ enum ToolPermissionPromptService {
         /// Shown in full on the card, never behind a disclosure of arguments.
         let detail: String
 
+        /// `text` with each character that shows nothing, or changes the
+        /// order of the ones around it, written out as its code: what the
+        /// owner reads is what is there.
+        static func visible(_ text: String) -> String {
+            var shown = String.UnicodeScalarView()
+            var previous: Unicode.Scalar?
+            for scalar in text.unicodeScalars {
+                let properties = scalar.properties
+                let isHidden: Bool
+                switch properties.generalCategory {
+                case .control: isHidden = scalar != "\n" && scalar != "\t"
+                case .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned: isHidden = true
+                default:
+                    // Blank letters, and variation selectors except the one
+                    // that makes an emoji of the character before it.
+                    let isEmojiStyle = scalar == "\u{FE0F}" && previous?.properties.isEmoji == true
+                    isHidden =
+                        scalar == "\u{2800}" || (properties.isDefaultIgnorableCodePoint && !isEmojiStyle)
+                }
+                if isHidden {
+                    shown.append(contentsOf: "⟨U+\(String(format: "%04X", scalar.value))⟩".unicodeScalars)
+                } else {
+                    shown.append(scalar)
+                }
+                previous = scalar
+            }
+            return String(shown)
+        }
+
         func presentation(toolName: String) -> ToolApprovalPresentation {
             ToolApprovalPresentation(
                 toolName: toolName,
-                title: title,
+                title: Self.visible(title),
                 icon: "person.badge.shield.checkmark",
-                subtitle: subtitle,
+                subtitle: Self.visible(subtitle),
                 reason: nil,
-                summary: summary,
+                summary: Self.visible(summary),
                 preview: nil,
                 rawPath: nil,
                 targets: [],
-                fullDetail: detail,
+                fullDetail: Self.visible(detail),
                 isShell: false,
                 guarantees: [],
                 risk: nil,

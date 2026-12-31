@@ -45,6 +45,21 @@ struct OwnerCardTests {
         try await body()
     }
 
+    @Test func hiddenCharactersAreWrittenOut() {
+        let shown = ToolPermissionPromptService.OwnerCard(
+            title: "a\u{200B}b",
+            subtitle: "s",
+            summary: "x\u{00A0}\u{2066}y",
+            detail: "rm \u{202E}txt.exe\u{E0041}\r\n\tline\u{3164}\u{FE0F} é 日本 ❤️"
+        ).presentation(toolName: "t")
+        #expect(shown.title == "a⟨U+200B⟩b")
+        #expect(shown.summary == "x\u{00A0}⟨U+2066⟩y")
+        #expect(
+            shown.fullDetail
+                == "rm ⟨U+202E⟩txt.exe⟨U+E0041⟩⟨U+000D⟩\n\tline⟨U+3164⟩⟨U+FE0F⟩ é 日本 ❤️"
+        )
+    }
+
     @Test func thePanelAnswers() async throws {
         try await isolated {
             let allowed = try await raise()

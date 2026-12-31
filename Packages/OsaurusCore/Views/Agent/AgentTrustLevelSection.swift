@@ -35,6 +35,13 @@ struct AgentTrustLevelSection: View {
                         )
                         .foregroundStyle(theme.status.warning.foreground)
                     }
+                    if AgentTrustStore.shared.isLevelLost(of: agentId) {
+                        Text(
+                            "The saved trust level was lost. Until you choose one, this agent acts as Restricted and others need your approval to start it.",
+                            bundle: .module
+                        )
+                        .foregroundStyle(theme.status.warning.foreground)
+                    }
                     if saveFailed {
                         Text("The level could not be saved. It is unchanged.", bundle: .module)
                             .foregroundStyle(theme.status.warning.foreground)
@@ -47,7 +54,29 @@ struct AgentTrustLevelSection: View {
                 )
                 .accessibilityLabel(Text("Trust Level", bundle: .module))
             }
+            if current != .full, !madeAutomations.isEmpty {
+                SettingsLinkRow(
+                    title: "Automations This Agent Made",
+                    description: Self.automationsNote(names: madeAutomations.map(\.name)),
+                    actionTitle: "Open"
+                ) {
+                    ManagementStateManager.shared.selectedTab = .automations
+                }
+            }
         }
+    }
+
+    private var madeAutomations: [OsaurusEvent] {
+        let ids = AgentTrustStore.shared.automations(madeBy: agentId)
+        return EventManager.shared.events.filter { ids.contains($0.id) }
+    }
+
+    /// Lowering an agent leaves its automations alone, so this names them.
+    static func automationsNote(names: [String]) -> String {
+        let list = names.prefix(5).map(ChatRelayFormatter.displayTitle).joined(separator: ", ")
+        return L(
+            "This agent made or changed \(names.count): \(list). They keep the trust level they were made with, so check whether you still want them."
+        )
     }
 
     static func explanation(of level: AgentTrustLevel) -> String {
@@ -65,7 +94,7 @@ struct AgentTrustLevelSection: View {
     }
 
     private func set(_ new: AgentTrustLevel) {
-        guard new != current else { return }
+        guard new != current || AgentTrustStore.shared.isLevelLost(of: agentId) else { return }
         saveFailed = !AgentTrustStore.shared.setLevel(new, for: agentId)
         level = AgentTrustStore.shared.level(asCaller: agentId)
         if !saveFailed { onSave() }

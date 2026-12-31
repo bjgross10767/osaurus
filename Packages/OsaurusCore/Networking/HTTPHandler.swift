@@ -2555,6 +2555,26 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                         )
                         return
                     }
+                    // The settings may have changed while the card was up:
+                    // the Allow covers what it showed.
+                    let current = try? await MainActor.run { [document] in
+                        try ConfigPlanner.plan(document: document, prune: prune)
+                    }
+                    guard let current, current.reads(like: plan) else {
+                        respond(
+                            status: .conflict,
+                            body: Self.configAdminBody([
+                                "status": "plan_changed",
+                                "error": [
+                                    "message":
+                                        "The settings changed while the approval was open, so the document would now "
+                                        + "do something else than was allowed. Nothing was applied. Send it again.",
+                                    "type": "invalid_request_error",
+                                ],
+                            ])
+                        )
+                        return
+                    }
                 }
 
                 let results = await ConfigApplier.apply(document: document, prune: prune, caller: .adminAPI)

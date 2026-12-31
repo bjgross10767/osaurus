@@ -129,10 +129,12 @@ struct AgentStartPathsTests {
             _ = await asAgent(agents.low) { manager.create(event).id }
             defer { _ = manager.delete(id: event.id) }
             #expect(AgentTrustStore.shared.level(ofAutomation: event.id) == .restricted)
+            #expect(AgentTrustStore.shared.automations(madeBy: agents.low) == [event.id])
 
             // The owner's agent changing it later does not raise it, and the
             // task it fires from does not count.
             await asAgent(agents.high) { manager.update(event) }
+            #expect(AgentTrustStore.shared.automations(madeBy: agents.high) == [event.id])
             let caller = try #require(
                 await asAgent(agents.high) {
                     AgentStartPolicy.caller(of: self.request(to: agents.high, subscription: event.id))

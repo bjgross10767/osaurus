@@ -625,6 +625,7 @@ public final class AgentManager: ObservableObject {
     /// Save a pre-built agent, refresh the list, and assign a cryptographic address.
     public func add(_ agent: Agent, telemetryOrigin: String? = nil) {
         AgentStore.save(agent)
+        AgentTrustStore.shared.noteNewAgent(agent.id)
         refresh()
         registerInDefaultSpawnPool(agent)
         // KPI: a user-created agent, plus how many agents the install now

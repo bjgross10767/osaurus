@@ -886,6 +886,7 @@ struct AgentsView: View {
         let duplicated = AgentManager.duplicateRecord(from: agent, name: newName)
 
         AgentStore.save(duplicated)
+        AgentTrustStore.shared.noteNewAgent(duplicated.id)
         agentManager.refresh()
         agentManager.registerInDefaultSpawnPool(duplicated)
         showSuccess("Duplicated as \"\(newName)\"")
