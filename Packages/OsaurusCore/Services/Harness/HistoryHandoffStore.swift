@@ -173,6 +173,13 @@ final class HistoryHandoffStore: ObservableObject {
         return choice.mode
     }
 
+    /// True for a message the owner was sent, never took, and has not had
+    /// with a later one.
+    func neverTook(_ turnId: UUID, chatId: UUID, owner: HistoryOwner) -> Bool {
+        record(chatId).untaken[owner.key]?.contains(turnId) == true
+            && seen(chatId, owner)?.turns[turnId.uuidString] == nil
+    }
+
     func isReplying(_ chatId: UUID, owner: HistoryOwner) -> Bool { runs[chatId]?.last?.owner == owner.key }
 
     private func seen(_ chatId: UUID, _ owner: HistoryOwner) -> Seen? {

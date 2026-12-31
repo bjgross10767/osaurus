@@ -203,6 +203,50 @@ struct HistoryHandoffTests {
         }
     }
 
+    @Test("Start Fresh keeps the carried history back, on that message and later ones")
+    func freshLeavesCarriedHistory() async throws {
+        try await withBench { bench in
+            let block = "<earlier_conversation form=\"full\">\nCARRIED\n</earlier_conversation>\n\n"
+            bench.chat.turns[0].injectedContextPrefix = block
+            bench.move(to: bench.work)
+            let work = HistoryOwner(bench.work.runtime)
+            HistoryHandoffStore.shared.choose(.fresh, chatId: bench.chatId, owner: work)
+            #expect(try await bench.exchange("W1", "R1", on: bench.work) == ["W1"])
+            #expect(try await bench.exchange("W2", "R2", on: bench.work, message: 2) == ["W2"])
+
+            // Osaurus's own loop sends the whole chat, the carrying turn too.
+            bench.move(to: nil)
+            let native = bench.chat.buildWarmupMessages(systemPrompt: "sys")
+            #expect(native.contains { $0.content?.hasPrefix(block) == true })
+
+            // A later switch with history takes it, as it takes those turns.
+            bench.move(to: bench.personal)
+            let switched = try await bench.exchange("P1", "R3", on: bench.personal)
+            #expect(switched.first?.contains("CARRIED") == true)
+            #expect(switched.first?.contains("OLD-ANSWER") == true)
+        }
+    }
+
+    @Test("a continued chat whose first message failed sends the history with the next one")
+    func failedFirstMessageKeepsCarriedHistory() async throws {
+        try await withBench { bench in
+            ChatSession.resendDelays = []
+            bench.move(to: bench.work)
+            bench.chat.turns = []
+            bench.chat.carriedHistory = CarriedHistory(
+                turns: [HistoryTurn(id: UUID(), isUser: true, text: "ORIGINAL-ASK")],
+                mode: .full
+            )
+            bench.chat.send("LOST")
+            _ = try await bench.work.message()
+            try bench.work.emit(Frame.exit)
+            try await bench.idle()
+            let texts = try await bench.exchange("NEXT", "FINE", on: bench.work, process: 2)
+            #expect(texts.first?.contains("ORIGINAL-ASK") == true)
+            #expect(try await bench.exchange("MORE", "YES", on: bench.work, message: 2, process: 2) == ["MORE"])
+        }
+    }
+
     @Test(
         "Claude Code keeps the first original through two continuations and a switch",
         arguments: [HistoryHandoffMode.summary, .full]
