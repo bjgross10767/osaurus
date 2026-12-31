@@ -105,27 +105,7 @@ final class ChatSessionsManager: ObservableObject {
                 }
                 .store(in: &cancellables)
 
-            SyncInboundApplier.shared.start()
-            SyncLegacyImporter.shared.startIfNeeded()
-            SyncStatusModel.shared.start()
-            SyncAccountModel.shared.start()
-            SyncWalletLink.start()
-            SyncRouterLink.shared.start()
-            SyncAgentDirectory.shared.start()
-            SyncHostRunner.shared.start()
-            if ChatMessagesAPI.isAvailable { ChatMessageQueue.shared.start() }
-            HostContinuationInbox.shared.start()
-            ChatRelayService.shared.start()
-            // Chats flagged "failed, needs your attention" before the relaunch.
-            SessionActivityMonitor.shared.restoreFailures()
-            // Chats flagged to notify, and their unread replies.
-            ChatNotifyStore.shared.restore()
-            SyncAttentionFeed.shared.start()
-            SyncManageFeed.shared.start()
-            SyncManageDetail.shared.start()
-            SyncWorkflowDrafts.shared.start()
-            SyncServedChats.shared.start()
-            SyncHostedRunMonitor.shared.start()
+            Task { @MainActor in Self.startServices() }
 
             // Pairing, recovery, rotation or sign-out replaced what's stored.
             NotificationCenter.default.publisher(for: SyncService.didReplaceIdentityNotification)
@@ -148,6 +128,34 @@ final class ChatSessionsManager: ObservableObject {
                 }
                 .store(in: &cancellables)
         }
+    }
+
+    /// Starts what works on the saved chats. Never from `init`: some of these
+    /// ask for `shared` at once when something was left over from the last
+    /// launch (an expired hold, a waiting continuation), and asking for it
+    /// while it is being created ends the app.
+    private static func startServices() {
+        SyncInboundApplier.shared.start()
+        SyncLegacyImporter.shared.startIfNeeded()
+        SyncStatusModel.shared.start()
+        SyncAccountModel.shared.start()
+        SyncWalletLink.start()
+        SyncRouterLink.shared.start()
+        SyncAgentDirectory.shared.start()
+        SyncHostRunner.shared.start()
+        if ChatMessagesAPI.isAvailable { ChatMessageQueue.shared.start() }
+        HostContinuationInbox.shared.start()
+        ChatRelayService.shared.start()
+        // Chats flagged "failed, needs your attention" before the relaunch.
+        SessionActivityMonitor.shared.restoreFailures()
+        // Chats flagged to notify, and their unread replies.
+        ChatNotifyStore.shared.restore()
+        SyncAttentionFeed.shared.start()
+        SyncManageFeed.shared.start()
+        SyncManageDetail.shared.start()
+        SyncWorkflowDrafts.shared.start()
+        SyncServedChats.shared.start()
+        SyncHostedRunMonitor.shared.start()
     }
 
     // MARK: - Public API
