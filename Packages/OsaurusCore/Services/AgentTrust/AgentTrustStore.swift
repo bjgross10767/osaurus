@@ -107,6 +107,10 @@ final class AgentTrustStore: @unchecked Sendable {
         }
     }
 
+    func loweredChats() -> [UUID: AgentTurnTrust] {
+        lock.withLock { current()?.chats ?? [:] }
+    }
+
     /// Another agent started a turn in `chatId`. The level only goes down
     /// until a person types there: what a lower agent wrote stays in the
     /// transcript and could act through any later turn.

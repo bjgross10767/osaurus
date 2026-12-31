@@ -201,7 +201,7 @@ final class WorkflowSelfHealMonitor {
     static func dispatchArchitect(workflow: InstalledWorkflow, run: WorkflowRun, repeats: Int) async -> Bool {
         let key = sessionKeyPrefix + run.id.uuidString
         WorkflowDraftStore.shared.registerSeed(.init(template: workflow.template, repairRunID: run.id), key: key)
-        let request = DispatchRequest(
+        var request = DispatchRequest(
             prompt: WorkflowRepairBrief.unattendedPrompt(run, workflow: workflow, repeats: repeats),
             agentId: Agent.architectId,
             title: L("Fix “\(workflow.name)”"),
@@ -210,6 +210,7 @@ final class WorkflowSelfHealMonitor {
             externalSessionKey: key,
             reattachSession: false,
             loadIntent: .background)
+        request.isAppAuthored = true
         guard let handle = await BackgroundTaskManager.shared.dispatchChat(request) else { return false }
         NotificationService.shared.postWorkflowSelfHeal(
             workflowName: workflow.name, repeats: repeats, backgroundTaskID: handle.id)

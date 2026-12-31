@@ -16524,6 +16524,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         let harnessGrant = resolvedHarnessGrant(head: head)
         let harnessToolCallId = HarnessBridgeCall.toolCallId(
             fromHeader: head.headers.first(name: HarnessBridgeCall.toolCallIdHeader))
+        let keyAudience = stateRef.value.authedScopeIsMaster ? nil : stateRef.value.authedAudience
         // Capture for logging
         let logStartTime = startTime
         let logUserAgent = userAgent
@@ -16713,7 +16714,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                             argumentsJSON: argsJSON,
                             grant: bridgeGrant,
                             attended: attended,
-                            toolCallId: harnessToolCallId
+                            toolCallId: harnessToolCallId,
+                            keyTrust: AgentStartPolicy.trust(ofKeyFor: keyAudience)
                         )
                     }
                 }
@@ -16808,7 +16810,8 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         argumentsJSON: String,
         grant: HarnessGrant?,
         attended: HarnessBridgeCall.AttendedScope?,
-        toolCallId: String?
+        toolCallId: String?,
+        keyTrust: AgentTurnTrust? = nil
     ) async throws -> String {
         let chatId = grant?.chatId
         if toolName == HarnessClarifyBridge.toolName, let chatId, grant?.agentId == Agent.architectId {
@@ -16836,7 +16839,10 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
         guard let attended else {
             return try await ChatExecutionContext.$isExternalSurface.withValue(true) {
                 try await ChatExecutionContext.$denyUnapprovedToolPrompts.withValue(true) {
-                    try await execute()
+                    // Without a harness token the caller is whoever holds the key.
+                    try await ChatExecutionContext.$startTrust.withValue(grant == nil ? keyTrust : nil) {
+                        try await execute()
+                    }
                 }
             }
         }

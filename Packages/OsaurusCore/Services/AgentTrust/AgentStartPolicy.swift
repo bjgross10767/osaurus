@@ -33,6 +33,15 @@ enum AgentStartPolicy {
             case .unknown: return nil
             }
         }
+
+        /// The level an automation keeps from this caller; nil for the owner.
+        var automationLevel: AgentTrustLevel? {
+            switch self {
+            case .owner: return nil
+            case .agent(_, let trust): return trust.level
+            case .unknown: return .restricted
+            }
+        }
     }
 
     /// The level `chatId` acts with: its agent's, or lower while a lower
@@ -75,6 +84,81 @@ enum AgentStartPolicy {
             trust.isLimited = trust.isLimited || declared.isLimited
         }
         return .agent(id: caller, trust: trust)
+    }
+
+    /// Who a dispatch acts for. Nil: there is nothing to check here.
+    @MainActor
+    static func caller(of request: DispatchRequest) -> Caller? {
+        // The relay checked its message, the owner's device is the owner, and
+        // the rest of a host turn only goes on in its own chat.
+        guard request.hostTurn == nil, request.syncReviewerScope == nil, !request.isAppAuthored else { return nil }
+        // The scheduler may start it from anybody's task, so an automation
+        // answers only for the agents that made or changed it.
+        if let automation = request.subscriptionId {
+            guard let level = AgentTrustStore.shared.level(ofAutomation: automation) else { return .owner }
+            return .agent(id: nil, trust: AgentTurnTrust(level: level))
+        }
+        switch request.source {
+        case .http:
+            // The key decided the agent: the owner's reaches any, an agent's
+            // own key only that agent (`agentScopeRejection`).
+            return .owner
+        case .plugin:
+            // A plugin and sandbox code start only the agent they run for,
+            // and name no chat.
+            return request.agentId.map { .agent(id: $0, trust: trust(ofAgent: $0)) } ?? .unknown
+        case .channel:
+            // The owner chose which agent answers the channel.
+            return .owner
+        default:
+            return currentCaller()
+        }
+    }
+
+    /// Whether a workflow step may use `agentId`'s own permission. Nothing
+    /// starts that agent, so there is no message to put on a card.
+    @MainActor
+    static func mayBorrowPermission(of agentId: UUID) -> Bool {
+        mayStart(caller: currentCaller().trust?.level, target: AgentTrustStore.shared.level(asTarget: agentId)) == .allowed
+    }
+
+    /// What a workflow run's steps act with at most: an automation's level, or
+    /// that of the agent starting it now, never above what it carries already.
+    @MainActor
+    static func startTrust(of caller: WorkflowCaller) -> AgentTurnTrust? {
+        let now: AgentTurnTrust?
+        if let event = caller.eventID {
+            now = AgentTrustStore.shared.level(ofAutomation: event).map { AgentTurnTrust(level: $0) }
+        } else if case .agent(_, let trust) = currentCaller() {
+            now = trust
+        } else if let agent = caller.agentID, caller.kind == .agent || caller.kind == .orchestrator {
+            // Started from a task that no longer carries the agent.
+            now = lowered(
+                AgentTrustStore.shared.level(asCaller: agent), inChat: caller.sessionID.flatMap(UUID.init(uuidString:)))
+        } else {
+            now = nil
+        }
+        guard let before = caller.startTrust, let now else { return caller.startTrust ?? now }
+        return AgentTurnTrust(
+            level: min(before.level, now.level), isLimited: before.isLimited || now.isLimited)
+    }
+
+    /// What the holder of an API key acts with: the owner's keys anything, an
+    /// agent's own key what that agent may.
+    static func trust(ofKeyFor audience: String?) -> AgentTurnTrust {
+        guard let audience else { return .full }
+        let agent = AgentIdentityRegistry.shared.agentId(forAddress: audience)
+        return AgentTurnTrust(level: AgentTrustStore.shared.level(asCaller: agent))
+    }
+
+    /// What `agentId` may act with when its call names no chat: the lowest of
+    /// all its chats.
+    @MainActor
+    static func trust(ofAgent agentId: UUID) -> AgentTurnTrust {
+        let level = AgentTrustStore.shared.level(asCaller: agentId)
+        let turns = AgentTrustStore.shared.loweredChats().filter { Self.agentId(ofChat: $0.key) == agentId }.values
+        return AgentTurnTrust(
+            level: min(level, turns.map(\.level).min() ?? .full), isLimited: turns.contains(where: \.isLimited))
     }
 
     /// Whether the running turn answers a reply nobody approved, so that

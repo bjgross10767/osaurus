@@ -79,6 +79,9 @@ public struct DispatchRequest: Sendable {
     /// in) one of the user's own chats, and answers here whether the chat
     /// took it.
     var hostTurn: HostTurnTicket? = nil
+    /// App-authored work whose text no agent chose to send (self-heal): the
+    /// chat it starts is the app's own, whatever task it is dispatched from.
+    var isAppAuthored = false
     /// Who runs this: an agent hosted here, or a teammate's shared workspace
     /// agent (run on their Mac over the relay). nil = anonymous, which every
     /// non-Chat surface refuses (`Agent.rejectBuiltInForExternalSurface`).

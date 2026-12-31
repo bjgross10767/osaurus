@@ -102,6 +102,12 @@ enum ToolNodeExecutor {
                     tool: name, kind: "agent_missing", message: WorkflowStepAgent.missingMessage(reference),
                     retryable: false)
             }
+            guard await AgentStartPolicy.mayBorrowPermission(of: match.id) else {
+                throw WorkflowNodeError.toolFailed(
+                    tool: name, kind: "rejected",
+                    message: L("“\(match.name)” is more trusted than the agent that started this workflow, so the step can't use its permission."),
+                    retryable: false)
+            }
             stepAgent = match
         }
         let arguments = context.input.isEmptyObject ? "{}" : context.input.compactJSONString

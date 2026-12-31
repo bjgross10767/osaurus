@@ -1200,6 +1200,20 @@ public final class BackgroundTaskManager: ObservableObject {
 
         guard isDispatchRequestValid(source: request.source, agentId: request.agentId) else { return nil }
 
+        // One rule for every way an agent starts another
+        // (`AgentStartPolicy`). Waits for the owner's card when it must.
+        let startCaller = AgentStartPolicy.caller(of: request)
+        if let startCaller {
+            guard
+                await AgentStartPolicy.permits(
+                    caller: startCaller, target: request.workspaceTarget == nil ? request.agentId : nil,
+                    text: request.prompt)
+            else {
+                print("[BackgroundTaskManager] Refusing to start a more trusted agent without the owner's approval")
+                return nil
+            }
+        }
+
         // KPI: an agent run accepted via background dispatch (HTTP dispatch
         // endpoint, plugin, or schedule).
         FeatureTelemetry.agentRun(source: "dispatch")
@@ -1259,6 +1273,9 @@ public final class BackgroundTaskManager: ObservableObject {
         }
         context.followsAgentModel = request.syncReviewerScope != nil
         context.hostTurn = request.hostTurn
+        // The run acts no higher than whoever started it, and nobody typed it
+        // in the chat, so a level lowered there stays.
+        context.chatSession.nextTurnTrust = startCaller?.trust
         if let hosted = request.hostedRun {
             context.pinnedModel = hosted.model
             context.chatSession.pendingRunInstructions = hosted.instructions

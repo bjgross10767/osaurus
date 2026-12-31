@@ -63,7 +63,7 @@ Agents are the core of Osaurus. Each agent has its own system prompt, default mo
 
 - **Trust Level** decides which other agents an agent may start or message by itself: **Restricted**, **Standard** or **Full**. At its own level or below it goes ahead. For a more trusted agent, a card on this Mac shows who wants to start whom and the whole message, and asks you for each message. Agents you had before this setting are at Full; a new or imported agent starts at Restricted, so it asks before it reaches your Full agents.
 - The card can be answered only by clicking it on this Mac. The phone, the command line, the API, **Never Ask** and **Auto-Allow All Tool Calls** don't answer it, and there is no Always Allow.
-- This covers messages between chats, tasks handed to another agent, workflows, and schedules an agent sets up. A chat that a less trusted agent wrote to acts at that lower level until you type in it yourself.
+- This covers messages between chats, tasks handed to another agent, workflows, and schedules an agent sets up. A chat that a less trusted agent wrote to acts at that lower level until you type in it yourself in Osaurus on a Mac (a message from the phone or the API leaves it).
 - A message that waits for you is kept, also when Osaurus restarts. If you decline it, it goes back to the sender. A less trusted agent's first answer to a question your agent asked it arrives without a card, but in that turn the tools ask first and Claude Code has no shell.
 - An agent that can run commands as you on this Mac (Claude Code with **Allow shell commands**, Pi) can get around a low level. Turn the shell off when you lower the level.
 - The level is set only here. Configuration files, templates, bundles, imports and sync never carry it.

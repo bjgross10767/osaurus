@@ -341,6 +341,9 @@ public struct WorkflowCaller: Codable, Sendable, Equatable {
     /// the run started (steps that may fail). A step that needs one fails
     /// at once instead of asking again.
     public var skippedPermissions: [String] = []
+    /// What the agent that started the run acted with then. Its steps never
+    /// act above it, also after a relaunch. Nil when the owner started it.
+    var startTrust: AgentTurnTrust?
 
     public init(
         kind: Kind, agentID: UUID? = nil, agentName: String? = nil, sessionID: String? = nil,
@@ -415,6 +418,7 @@ public struct WorkflowCaller: Codable, Sendable, Equatable {
         case fromPhone = "from_phone"
         case widgetInstanceID = "widget_instance_id"
         case skippedPermissions = "skipped_permissions"
+        case startTrust = "start_trust"
     }
 
     public init(from decoder: Decoder) throws {
@@ -442,6 +446,7 @@ public struct WorkflowCaller: Codable, Sendable, Equatable {
         fromPhone = try c.decodeIfPresent(Bool.self, forKey: .fromPhone) ?? false
         widgetInstanceID = try c.decodeIfPresent(UUID.self, forKey: .widgetInstanceID)
         skippedPermissions = try c.decodeIfPresent([String].self, forKey: .skippedPermissions) ?? []
+        startTrust = try c.decodeIfPresent(AgentTurnTrust.self, forKey: .startTrust)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -469,6 +474,7 @@ public struct WorkflowCaller: Codable, Sendable, Equatable {
         if fromPhone { try c.encode(fromPhone, forKey: .fromPhone) }
         try c.encodeIfPresent(widgetInstanceID, forKey: .widgetInstanceID)
         if !skippedPermissions.isEmpty { try c.encode(skippedPermissions, forKey: .skippedPermissions) }
+        try c.encodeIfPresent(startTrust, forKey: .startTrust)
     }
 }
 
