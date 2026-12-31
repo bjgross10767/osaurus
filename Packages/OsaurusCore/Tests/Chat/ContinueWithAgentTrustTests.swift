@@ -310,6 +310,102 @@ struct ContinueWithAgentTrustTests {
         }
     }
 
+    /// Types `text` and says whether the agent's tools had to ask.
+    private func isLimited(_ text: String, in chat: ChatSession, _ bench: Bench) async throws -> Bool {
+        var asked: [Bool] = []
+        chat.chatEngineFactory = { _ in
+            asked.append(self.mustAsk(chat))
+            return MockChatEngine(deltas: ["OK"])
+        }
+        bench.type(text, in: chat)
+        try await bench.idle(chat)
+        return try #require(asked.first)
+    }
+
+    /// The chat as a relaunch opens it.
+    private func reopened(_ chat: ChatSession) async throws -> ChatSession {
+        let id = try #require(chat.sessionId)
+        guard case .found(let data) = await HostTurnDelivery.stored(id) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        AgentTrustStore.shared._reloadForTesting()
+        HistoryHandoffStore.shared.reloadForTesting()
+        let opened = ChatSession()
+        opened.forceChatEngineRouteForTests = true
+        opened.load(from: data)
+        try await waitUntil { !opened.isHydratingTranscript }
+        #expect(opened.sessionId == id && opened.carriedHistory == nil && opened.lastStreamError == nil)
+        #expect(opened.carriedBlock != nil)
+        return opened
+    }
+
+    @Test("native messages that failed never use up the limit", arguments: [1, 2, 3])
+    func nativeFailures(count: Int) async throws {
+        try await withBench { bench in
+            let chat = try bench.continuing(bench.original(bench.native, trust: Self.limited), with: bench.native)
+            for n in 1 ... count {
+                chat.chatEngineFactory = { _ in FailingEngine() }
+                bench.type("fail \(n)", in: chat)
+                try await bench.idle(chat)
+                #expect(chat.lastStreamError != nil)
+                #expect(trust(chat) == Self.limited, "after failure \(n)")
+            }
+            #expect(try await isLimited("works", in: chat, bench))
+            #expect(trust(chat) == Self.limited)
+            #expect(try await !isLimited("next", in: chat, bench))
+            #expect(trust(chat) == nil)
+        }
+    }
+
+    @Test("a failed native message still leaves the limit after a relaunch, and an answer counts after one")
+    func nativeFailureThenRelaunch() async throws {
+        try await withBench { bench in
+            let first = try bench.continuing(bench.original(bench.native, trust: Self.limited), with: bench.native)
+            first.chatEngineFactory = { _ in FailingEngine() }
+            bench.type("fail", in: first)
+            try await bench.idle(first)
+
+            let second = try await reopened(first)
+            #expect(second.trustNotice?.contains("does not lift this") == true)
+            #expect(try await isLimited("works", in: second, bench))
+
+            let third = try await reopened(second)
+            #expect(try await !isLimited("next", in: third, bench))
+        }
+    }
+
+    @Test("a stopped native answer does not count as read, though part of it is there")
+    func nativeStopped() async throws {
+        try await withBench { bench in
+            let chat = try bench.continuing(bench.original(bench.native, trust: Self.limited), with: bench.native)
+            chat.chatEngineFactory = { _ in EndlessEngine() }
+            bench.type("B1", in: chat)
+            try await waitUntil { chat.turns.last?.content.contains("PART") == true }
+            chat.stop()
+            try await bench.idle(chat)
+            #expect(chat.turns.last?.content.contains("PART") == true)
+            #expect(try await isLimited("B2", in: chat, bench))
+            #expect(try await !isLimited("B3", in: chat, bench))
+        }
+    }
+
+    @Test("when the record of what was read is damaged, the limit stays for one more message")
+    func nativeRecordDamaged() async throws {
+        try await withBench { bench in
+            let chat = try bench.continuing(bench.original(bench.native, trust: Self.limited), with: bench.native)
+            #expect(try await isLimited("B1", in: chat, bench))
+            let id = try #require(chat.sessionId)
+            let file = OsaurusPaths.config().appendingPathComponent(
+                "harness-history/\(id.uuidString.lowercased()).json"
+            )
+            #expect(FileManager.default.fileExists(atPath: file.path))
+            try Data("{".utf8).write(to: file)
+            HistoryHandoffStore.shared.reloadForTesting()
+            #expect(try await isLimited("B2", in: chat, bench))
+            #expect(try await !isLimited("B3", in: chat, bench))
+        }
+    }
+
     // MARK: - Agents that can't be limited
 
     @Test("an agent that can't be limited is offered and sent only text that needs no limit")
@@ -335,6 +431,32 @@ struct ContinueWithAgentTrustTests {
             #expect(chat.input == "B1")
             #expect(chat.composerNotice == ContinueWithAgent.Failure.unlimitable.message)
         }
+    }
+}
+
+private struct FailingEngine: ChatEngineProtocol {
+    struct Down: LocalizedError { var errorDescription: String? { "the model is down" } }
+
+    func streamChat(request: ChatCompletionRequest) async throws -> AsyncThrowingStream<String, Error> { throw Down() }
+
+    func completeChat(request: ChatCompletionRequest) async throws -> ChatCompletionResponse { throw Down() }
+}
+
+/// Starts an answer and never ends it.
+private struct EndlessEngine: ChatEngineProtocol {
+    func streamChat(request: ChatCompletionRequest) async throws -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield("PART of an answer")
+            let task = Task {
+                try? await Task.sleep(for: .seconds(600))
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func completeChat(request: ChatCompletionRequest) async throws -> ChatCompletionResponse {
+        throw CancellationError()
     }
 }
 

@@ -1041,19 +1041,30 @@ final class ChatSession: ObservableObject {
             return AgentStartPolicy.limit(from: carried.trust, on: agentId)
         }
         guard let sessionId, let trust = AgentTrustStore.shared.turnTrust(ofChat: sessionId), trust.isLimited,
-            let carrier = turns.first(where: { CarriedHistory.block(in: $0.injectedContextPrefix) != nil }),
-            !hasRead(carrier, in: sessionId)
+            let carrier = carryingTurn, !HistoryHandoffStore.shared.wasTaken(carrier.id, chatId: sessionId)
         else { return nil }
         return trust
     }
 
-    /// Whether an agent got the chat's first message with the carried text:
-    /// not when it failed or was stopped, nor when a harness command went alone.
-    private func hasRead(_ carrier: ChatTurn, in chatId: UUID) -> Bool {
-        if harnessSelection != nil { return HistoryHandoffStore.shared.wasTaken(carrier.id, chatId: chatId) }
-        let answers = turns.filter { $0.role == .assistant && !$0.contentIsBlank && Self.isModelVisible($0) }
-        // The last one is only an error then.
-        return answers.count > (lastStreamError == nil ? 0 : 1)
+    /// The message that took the carried text along.
+    private var carryingTurn: ChatTurn? {
+        turns.first { CarriedHistory.block(in: $0.injectedContextPrefix) != nil }
+    }
+
+    /// Osaurus's own loop finished an answer, so it has read the carried text.
+    /// Not after a failure, a Stop (also with part of an answer there), or a
+    /// run that ended on one of the loop's own texts.
+    private func noteCarriedTextRead(_ result: AgentToolLoop.RunResult, answer: ChatTurn) {
+        guard let sessionId, let carrier = carryingTurn, !stopRequested, lastStreamError == nil,
+            result.wrapUpNotice == nil
+        else { return }
+        switch result.exit {
+        case .endedBySurface: break
+        case .finalResponse:
+            guard !answer.contentIsBlank, !answer.content.contains(AgentToolLoop.emptyTurnFallback) else { return }
+        default: return
+        }
+        HistoryHandoffStore.shared.noteAnswered(carrier.id, chatId: sessionId)
     }
 
     /// A reply is under way here, or being written from another device.
@@ -11381,6 +11392,7 @@ final class ChatSession: ObservableObject {
                             failurePrefix: "The run stopped before the work was complete, and its final status call failed: "
                         )
                     }
+                    if isRunActive(runId) { noteCarriedTextRead(runResult, answer: assistantTurn) }
                 } catch is CancellationError {
                     // Two distinct cancel sources land here and they need
                     // OPPOSITE turn-history outcomes:
