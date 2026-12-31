@@ -4620,6 +4620,18 @@ public enum SettingsSearchIndex {
             declarativeSection: "agents"
         ),
         .init(
+            id: "agents.trustLevel",
+            tab: .agents,
+            section: "Trust",
+            title: "Trust Level",
+            keywords: [
+                "trust", "trust level", "restricted", "standard", "full", "agent trust", "agent level",
+                "start other agents", "message other agents", "agent permission", "less trusted agent",
+            ],
+            disambiguation:
+                "Custom agent → General → Trust. Restricted, Standard or Full: an agent starts and messages agents at its own level or below on its own; for a higher one a card on this Mac asks for each message. New and imported agents start at Restricted. Set only here, never by configuration, templates, bundles or sync. Not the same as Tool Approvals, which decides whether the agent's tools ask."
+        ),
+        .init(
             id: "agents.claudeCode.model",
             tab: .agents,
             section: "Claude Code Options",

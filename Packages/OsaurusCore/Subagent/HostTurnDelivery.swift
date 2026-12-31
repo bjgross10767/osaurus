@@ -60,6 +60,10 @@ final class HostTurnTicket {
 
     /// The run shows this turn of the chat's harness instead of sending text.
     var ownTurn: HarnessOwnTurn?
+
+    /// What an agent's message starts the turn with (`AgentTrustStore`). Nil
+    /// for the host's own text, which leaves the chat as it is.
+    var trust: AgentTurnTrust?
 }
 
 /// What came of offering a host turn to a chat.
@@ -108,11 +112,14 @@ enum HostTurnDelivery {
         _ text: String,
         turnId: UUID,
         to sessionId: UUID,
+        trust: AgentTurnTrust? = nil,
         done: @escaping @MainActor (HostTurnOutcome) -> Void
     ) {
         // The owner's own messages from the phone go ahead of host text.
         guard !ChatMessageQueue.shared.goesFirst(in: sessionId) else { return done(.busy) }
-        offer(HostTurnTicket(turnId: turnId), text: text, to: sessionId, done: done)
+        let ticket = HostTurnTicket(turnId: turnId)
+        ticket.trust = trust
+        offer(ticket, text: text, to: sessionId, done: done)
     }
 
     /// The same for a turn with a ticket of its caller's.
@@ -207,7 +214,7 @@ enum HostTurnDelivery {
             return answer(copy.takeHostTurn(text, turnId: turnId) == .taken, from: sessionId)
         }
         if ticket.owner != nil { return await continueStored(session, text: text, as: ticket) }
-        return await continueStored(session, text: text, turnId: turnId)
+        return await continueStored(session, text: text, turnId: turnId, trust: ticket.trust)
     }
 
     /// Continues a closed chat: as a hosted run when other devices see it,
@@ -217,11 +224,13 @@ enum HostTurnDelivery {
         _ session: ChatSessionData,
         text: String,
         turnId: UUID?,
-        ownTurn: HarnessOwnTurn? = nil
+        ownTurn: HarnessOwnTurn? = nil,
+        trust: AgentTurnTrust? = nil
     ) async -> HostTurnOutcome {
         guard !isResting(session.id) else { return .busy }
         let ticket = HostTurnTicket(turnId: turnId)
         ticket.ownTurn = ownTurn
+        ticket.trust = trust
         switch await SyncHostRunner.shared.continueWithHostText(text, sessionId: session.id, hostTurn: ticket) {
         case .started:
             let taken = await ticket.wasTaken()

@@ -87,7 +87,7 @@ enum ChatArchiveToggle {
         }
 
         // Only a chat may change chats; the caller comes from the context.
-        guard ChatRelayCaller.chatId() != nil else {
+        guard let callerId = ChatRelayCaller.chatId() else {
             return ToolEnvelope.failure(
                 kind: .rejected,
                 message: ChatRelayCaller.noChatContextMessage,
@@ -104,6 +104,11 @@ enum ChatArchiveToggle {
             let unchanged = all.filter { $0.isArchived == archive }.map(\.addressCandidate)
             switch ChatAddressResolver.resolve(toRaw, among: toChange, senderId: nil) {
             case .resolved(let target):
+                if let refusal = ChatRelayToolResults.trustRefusal(
+                    chatId: target.id, caller: callerId, backend: backend, tool: tool)
+                {
+                    return refusal
+                }
                 backend.setArchived(chatId: target.id, archived: archive)
                 return success(target, archived: archive, changed: true, tool: tool)
             case .ambiguous(let matches):

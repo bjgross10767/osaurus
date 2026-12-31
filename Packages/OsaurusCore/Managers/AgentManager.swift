@@ -204,6 +204,7 @@ public final class AgentManager: ObservableObject {
 
     private init() {
         refresh()
+        AgentTrustStore.shared.seedIfNeeded(agentIds: AgentStore.storedIds().map { $0.union(agents.map(\.id)) })
         // Not inline: the migration's saves notify observers and schedule
         // work that read `AgentManager.shared`, which is still mid-
         // initialization here (a recursive dispatch_once traps).
@@ -655,6 +656,7 @@ public final class AgentManager: ObservableObject {
     @discardableResult
     public func restoreRecoverableAgentBackup(at url: URL) throws -> Agent {
         let agent = try AgentStore.restoreRecoverableBackup(at: url)
+        AgentTrustStore.shared.forget(agent.id)
         refresh()
         if !agent.isBuiltIn {
             try? assignAddress(to: agent)
@@ -1212,6 +1214,7 @@ public final class AgentManager: ObservableObject {
             config.spawnableAgentIDs.removeAll { $0 == id }
         }
         SetupStateStore.shared.clear(id)
+        AgentTrustStore.shared.forget(id)
         // …and from every remaining custom agent's own allow-list, so no
         // launcher anywhere keeps advertising a target that no longer exists.
         pruneSpawnableAgentID(id)

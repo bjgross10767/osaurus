@@ -169,6 +169,19 @@ public final class ChatCreateTool: OsaurusTool, PermissionedTool, @unchecked Sen
             case .refused(let envelope):
                 return envelope
             }
+            // With a message, the chat is made and the message held for the
+            // owner. An empty one would only leave a trusted chat lying open.
+            if messageRaw == nil, !backend.mayStart(agentId: agent.id, by: callerId) {
+                return ToolEnvelope.failure(
+                    kind: .rejected,
+                    message: "\(agent.name) has a higher trust level than this chat's agent, so it can only be "
+                        + "started with a `message`, which the owner of this Mac is asked to allow. "
+                        + "No chat was created.",
+                    field: "message",
+                    tool: tool,
+                    retryable: false
+                )
+            }
             // Every refusal comes before anything exists: the hourly limit
             // here, an unknown or ambiguous project below.
             do {

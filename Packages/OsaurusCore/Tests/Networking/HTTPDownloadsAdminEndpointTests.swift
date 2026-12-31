@@ -325,7 +325,8 @@ struct HTTPDownloadsAdminEndpointTests {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(
                 withJSONObject: ["yaml": yaml, "confirm_high_risk": confirm])
-            let (_, response) = try await URLSession.shared.dataAsOsaurusApp(for: request)
+            request.presentOsaurusAppToken()
+            let (_, response) = try await URLSession.shared.data(for: request)
             #expect((response as? HTTPURLResponse)?.statusCode == status)
         }
         #expect(await !MCPProviderManager.shared.configuration.providers.contains { $0.name == name })

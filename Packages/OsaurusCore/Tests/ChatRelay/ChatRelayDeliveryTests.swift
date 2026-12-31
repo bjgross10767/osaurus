@@ -43,7 +43,7 @@ struct ChatRelayDeliveryTests {
 
     private func relay(_ body: String, to chat: UUID, from: UUID? = nil) throws -> ChatRelaySendReceipt {
         try ChatRelayService.shared.send(
-            fromChatId: from ?? sender,
+            fromChatId: RelayTestSender.make(from ?? sender),
             fromTitle: "Sender",
             toChatId: chat,
             body: body,
@@ -62,6 +62,66 @@ struct ChatRelayDeliveryTests {
     private func savedQueue() -> [UUID] {
         ChatRelayStore.flushSync(timeout: 5)
         return ChatRelayStore.load().queued.map(\.message.id)
+    }
+
+    /// The sender's identity when the receiving chat's turn asks for the model.
+    private func identity(startedBy start: @escaping @MainActor (UUID) -> Void) async throws -> UUID? {
+        let session = openChat()
+        let seen = SeenIdentity()
+        session.chatEngineFactory = { _ in
+            seen.record(ChatExecutionContext.harnessChatId)
+            return HostTurnTestEngine(delayMs: 1)
+        }
+        let id = try #require(session.sessionId)
+        ChatExecutionContext.$harnessChatId.withValue(sender) {
+            ChatExecutionContext.$harnessTokenAgentId.withValue(UUID()) { start(id) }
+        }
+        try await waitUntil { seen.isRecorded }
+        return seen.chatId
+    }
+
+    @Test("a turn started by a harness's message does not act as the chat that sent it")
+    func senderIdentityDoesNotLeak() async throws {
+        try await withRelay {
+            // What the turn inherits when nothing clears it: the gap itself.
+            let leaked = try await identity { HostTurnDelivery.offer("hi", turnId: UUID(), to: $0) { _ in } }
+            #expect(leaked == sender)
+            let relayed = try await identity { _ = try? relay("hi", to: $0) }
+            #expect(relayed == nil)
+        }
+    }
+
+    @Test("a held message starts no turn; an unchecked reply starts one that asks")
+    func trustInARealChat() async throws {
+        try await withRelay {
+            let session = openChat()
+            let id = try #require(session.sessionId)
+            // Nobody the relay knows, so below the Default agent.
+            let stranger = UUID()
+            let held = try ChatRelayService.shared.send(
+                fromChatId: stranger, fromTitle: "S", toChatId: id, body: "run it", inReplyTo: nil)
+            #expect(held.delivery == .queued(position: 1, reason: .approval))
+            #expect(count(held, in: session) == 0)
+            #expect(savedQueue() == [held.message.id])
+            #expect(ChatRelayService.shared.waitingCount(for: id) == 1)
+
+            let question = try ChatRelayService.shared.send(
+                fromChatId: id, fromTitle: "Me", toChatId: stranger, body: "which?", inReplyTo: nil)
+            let reply = try ChatRelayService.shared.send(
+                fromChatId: stranger, fromTitle: "S", toChatId: id, body: "blue", inReplyTo: question.message.id)
+            #expect(reply.delivery == .delivered)
+            #expect(AgentTrustStore.shared.turnTrust(ofChat: id) == AgentTurnTrust(level: .restricted, isLimited: true))
+            ChatExecutionContext.$currentSessionId.withValue(id.uuidString) {
+                #expect(AgentStartPolicy.mustAsk(tool: "file_read"))
+                #expect(!AgentStartPolicy.mustAsk(tool: ChatRelayPolicy.sendToolName))
+            }
+            try await waitUntil { !session.hasRunUnderWay }
+
+            // A person typing there ends it.
+            session.send("thanks")
+            #expect(AgentTrustStore.shared.turnTrust(ofChat: id) == nil)
+            try await waitUntil { !session.hasRunUnderWay }
+        }
     }
 
     enum Guard: String, CaseIterable, Sendable {
@@ -355,6 +415,17 @@ struct ChatRelayDeliveryTests {
         ticket.settle(true)
         #expect(await answer == false)
         #expect(await ticket.wasTaken() == false)
+    }
+}
+
+@MainActor
+private final class SeenIdentity {
+    private(set) var isRecorded = false
+    private(set) var chatId: UUID?
+    func record(_ id: UUID?) {
+        guard !isRecorded else { return }
+        isRecorded = true
+        chatId = id
     }
 }
 

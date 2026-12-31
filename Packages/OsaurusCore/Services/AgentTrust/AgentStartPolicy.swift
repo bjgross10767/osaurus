@@ -1,0 +1,139 @@
+// Copyright © 2026 osaurus.
+
+import Foundation
+
+/// The one rule for an agent starting work on another agent, whichever way it
+/// goes about it: the relay, a workflow, a schedule, a dispatch.
+enum AgentStartPolicy {
+    enum Decision: Equatable, Sendable {
+        case allowed
+        /// The owner decides, for this one message.
+        case askOwner
+        /// The caller can't be told: nothing to ask about.
+        case refused
+    }
+
+    static func mayStart(caller: AgentTrustLevel?, target: AgentTrustLevel) -> Decision {
+        guard let caller else { return .refused }
+        return target <= caller ? .allowed : .askOwner
+    }
+
+    /// Who is starting something now.
+    enum Caller: Equatable, Sendable {
+        /// The owner, in the app: no agent is behind the call.
+        case owner
+        case agent(id: UUID?, trust: AgentTurnTrust)
+        /// A call from outside that names nobody.
+        case unknown
+
+        var trust: AgentTurnTrust? {
+            switch self {
+            case .owner: return .full
+            case .agent(_, let trust): return trust
+            case .unknown: return nil
+            }
+        }
+    }
+
+    /// The level `chatId` acts with: its agent's, or lower while a lower
+    /// agent is behind its turn. Nil when the chat is unknown.
+    @MainActor
+    static func trust(ofChat chatId: UUID) -> AgentTurnTrust? {
+        guard let agentId = agentId(ofChat: chatId) else { return nil }
+        return lowered(AgentTrustStore.shared.level(asCaller: agentId), inChat: chatId)
+    }
+
+    /// The agent of a chat this Mac knows; a chat without one is the Default
+    /// agent's.
+    @MainActor
+    static func agentId(ofChat chatId: UUID) -> UUID? {
+        ChatRelayLiveSink.agentId(of: chatId)
+            ?? (ChatRelayLiveSink.isKnown(chatId) ? Agent.defaultId : nil)
+    }
+
+    private static func lowered(_ level: AgentTrustLevel, inChat chatId: UUID?) -> AgentTurnTrust {
+        let turn = chatId.flatMap { AgentTrustStore.shared.turnTrust(ofChat: $0) }
+        return AgentTurnTrust(level: min(level, turn?.level ?? .full), isLimited: turn?.isLimited ?? false)
+    }
+
+    /// The caller of the running task, only from what the app itself bound.
+    /// Nothing an agent passes as an argument can name it.
+    @MainActor
+    static func currentCaller() -> Caller {
+        let declared = ChatExecutionContext.startTrust
+        let chatId =
+            ChatExecutionContext.harnessChatId ?? ChatExecutionContext.currentSessionId.flatMap(UUID.init(uuidString:))
+        let agentId = ChatExecutionContext.harnessTokenAgentId ?? ChatExecutionContext.currentAgentId
+        guard chatId != nil || agentId != nil else {
+            if let declared { return .agent(id: nil, trust: declared) }
+            return ChatExecutionContext.isExternalSurface ? .unknown : .owner
+        }
+        let caller = agentId ?? chatId.flatMap { Self.agentId(ofChat: $0) }
+        var trust = lowered(AgentTrustStore.shared.level(asCaller: caller), inChat: chatId)
+        if let declared {
+            trust.level = min(trust.level, declared.level)
+            trust.isLimited = trust.isLimited || declared.isLimited
+        }
+        return .agent(id: caller, trust: trust)
+    }
+
+    /// Whether the running turn answers a reply nobody approved, so that
+    /// `tool` has to ask. The relay's own tools check levels themselves.
+    @MainActor
+    static func mustAsk(tool: String) -> Bool {
+        guard !ChatRelayPolicy.toolNames.contains(tool), case .agent(_, let trust) = currentCaller() else {
+            return false
+        }
+        return trust.isLimited
+    }
+
+    // MARK: - Asking
+
+    /// How long a start that a caller is waiting on waits for the owner. A
+    /// relay message waits without limit instead (`ChatRelayEngine`).
+    static let cardTimeout: Duration = .seconds(300)
+
+    /// Asks when the rule says so. True: the start may go ahead.
+    @MainActor
+    static func permits(caller: Caller, target agentId: UUID?, text: String) async -> Bool {
+        switch mayStart(caller: caller.trust?.level, target: AgentTrustStore.shared.level(asTarget: agentId)) {
+        case .allowed: return true
+        case .refused: return false
+        case .askOwner:
+            var callerId: UUID?
+            if case .agent(let id, _) = caller { callerId = id }
+            return await ask(
+                callerAgent: callerId, callerLevel: caller.trust?.level ?? .restricted, targetAgent: agentId,
+                chatTitle: nil, text: text, timeout: cardTimeout) == .allowed
+        }
+    }
+
+    /// The card: who wants to start whom, and the whole text.
+    @MainActor
+    static func ask(
+        callerAgent: UUID?, callerLevel: AgentTrustLevel, targetAgent: UUID?, chatTitle: String?, text: String,
+        timeout: Duration?
+    ) async -> ToolPermissionPromptService.OwnerCardAnswer {
+        let caller = name(callerAgent) ?? L("An unknown agent")
+        let target = name(targetAgent) ?? L("An unknown agent")
+        let targetLevel = AgentTrustStore.shared.level(asTarget: targetAgent)
+        var summary = L("Trust level of \(caller) for this message: \(callerLevel.displayName).")
+        summary += "\n" + L("Trust level of \(target): \(targetLevel.displayName).")
+        if let chatTitle { summary += "\n" + L("Chat: \(ChatRelayFormatter.displayTitle(chatTitle))") }
+        summary += "\n\n" + L("Allow covers this one message. It then runs with all of \(target)'s rights.")
+        return await ToolPermissionPromptService.requestOwnerCard(
+            .init(
+                title: L("Let \(caller) start \(target)?"),
+                subtitle: L("A less trusted agent wants to start a more trusted one."),
+                summary: summary,
+                detail: text),
+            toolName: "agent_start",
+            timeout: timeout)
+    }
+
+    /// Names are the agents' own, so they are kept to one line on the card.
+    @MainActor
+    private static func name(_ agentId: UUID?) -> String? {
+        agentId.flatMap { AgentManager.shared.agent(for: $0)?.name }.map(ChatRelayFormatter.displayTitle)
+    }
+}

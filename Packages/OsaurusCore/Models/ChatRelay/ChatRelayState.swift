@@ -22,12 +22,27 @@ public struct ChatRelayRoute: Codable, Equatable, Sendable {
     public let fromChatId: UUID
     public let toChatId: UUID
     public let createdAt: Date
+    /// Whether the message's one reply that needs no card is still to come:
+    /// its sender asked for a reply and has had none. Counts only when the
+    /// replying agent has a lower trust level.
+    var expectsReply: Bool
 
-    public init(messageId: UUID, fromChatId: UUID, toChatId: UUID, createdAt: Date) {
+    init(messageId: UUID, fromChatId: UUID, toChatId: UUID, createdAt: Date, expectsReply: Bool = false) {
         self.messageId = messageId
         self.fromChatId = fromChatId
         self.toChatId = toChatId
         self.createdAt = createdAt
+        self.expectsReply = expectsReply
+    }
+
+    /// Routes saved before replies were counted expect none.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        messageId = try container.decode(UUID.self, forKey: .messageId)
+        fromChatId = try container.decode(UUID.self, forKey: .fromChatId)
+        toChatId = try container.decode(UUID.self, forKey: .toChatId)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        expectsReply = try container.decodeIfPresent(Bool.self, forKey: .expectsReply) ?? false
     }
 }
 
@@ -42,15 +57,33 @@ public enum ChatRelayQueueReason: String, Codable, Sendable, Equatable {
     case paced
     /// The receiver is closed and being resumed to take the message.
     case starting
+    /// The receiver's agent has a higher trust level: the owner has to allow
+    /// this one message first.
+    case approval
+}
+
+/// The owner's Allow for one message.
+struct ChatRelayConsent: Codable, Equatable, Sendable {
+    /// The receiving chat's agent the card named, and its level then. A chat
+    /// moved to another agent, or one raised since, asks again.
+    let agentId: UUID?
+    let level: AgentTrustLevel
+}
+
+/// Who sent a queued message, as the app knew it when it was sent.
+struct ChatRelaySender: Codable, Equatable, Sendable {
+    let agentId: UUID?
+    /// The lowest level behind the turn that sent it.
+    let level: AgentTrustLevel
 }
 
 /// A message `chat_send` accepted that is not in the receiving chat's stored
 /// transcript yet. Kept in send order in `ChatRelayState.queued`.
 public struct ChatRelayQueuedMessage: Codable, Equatable, Sendable {
-    public let message: ChatRelayMessage
+    public private(set) var message: ChatRelayMessage
     /// What the receiver reads, rendered when the message was accepted. It
     /// has the message's id, so it is recognized in the transcript.
-    public let text: String
+    public private(set) var text: String
     public let queuedAt: Date
     /// Why the message could not go the last time it was first in line.
     public var reason: ChatRelayQueueReason?
@@ -60,6 +93,13 @@ public struct ChatRelayQueuedMessage: Codable, Equatable, Sendable {
     /// Deliveries the receiver began and lost. Waiting for a busy chat does
     /// not count.
     public var failedAttempts: Int
+    /// Nil for one saved before levels were kept.
+    var sender: ChatRelaySender?
+    /// The reply its receiver asked for, the first one.
+    var isExpectedReply = false
+    var consent: ChatRelayConsent?
+    /// Waits for the owner's card, and holds nothing else back.
+    var awaitsOwner = false
 
     public init(
         message: ChatRelayMessage,
@@ -90,6 +130,18 @@ public struct ChatRelayQueuedMessage: Codable, Equatable, Sendable {
             .flatMap { $0 }.flatMap(ChatRelayQueueReason.init(rawValue:))
         handedOver = try container.decodeIfPresent(Bool.self, forKey: .handedOver) ?? false
         failedAttempts = try container.decodeIfPresent(Int.self, forKey: .failedAttempts) ?? 0
+        sender = try container.decodeIfPresent(ChatRelaySender.self, forKey: .sender)
+        isExpectedReply = try container.decodeIfPresent(Bool.self, forKey: .isExpectedReply) ?? false
+        consent = try container.decodeIfPresent(ChatRelayConsent.self, forKey: .consent)
+        awaitsOwner = try container.decodeIfPresent(Bool.self, forKey: .awaitsOwner) ?? false
+    }
+
+    /// Marks the sender as below the receiver, and fences the text. Only for
+    /// a message no turn has carried yet: the text finds it in a transcript.
+    mutating func markLower(_ level: AgentTrustLevel) {
+        guard message.lowerSender != level else { return }
+        message.lowerSender = level
+        text = ChatRelayFormatter.render(message)
     }
 
     func isHandedOver(to chatId: UUID) -> Bool { handedOver && message.toChatId == chatId }

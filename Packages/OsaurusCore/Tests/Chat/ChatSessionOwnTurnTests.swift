@@ -220,7 +220,7 @@ struct ChatSessionOwnTurnTests {
     func relayedMessage() async throws {
         try await withBench { bench in
             let sent = try ChatRelayService.shared.send(
-                fromChatId: UUID(),
+                fromChatId: RelayTestSender.make(),
                 fromTitle: "Sender",
                 toChatId: bench.chatId,
                 body: "please check",
@@ -242,7 +242,7 @@ struct ChatSessionOwnTurnTests {
 
     private func relay(_ body: String, to bench: Bench) throws -> UUID {
         try ChatRelayService.shared.send(
-            fromChatId: UUID(),
+            fromChatId: RelayTestSender.make(),
             fromTitle: "Sender",
             toChatId: bench.chatId,
             body: body,

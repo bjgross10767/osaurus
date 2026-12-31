@@ -173,6 +173,31 @@ public enum ChatExecutionContext {
     /// the chat it belongs to may be open in a window.
     @TaskLocal static var harnessChatId: UUID?
 
+    /// The trust of whoever started the current work, when the app recorded
+    /// it earlier (a workflow run, an automation): `AgentStartPolicy` never
+    /// lets the work act above it.
+    @TaskLocal static var startTrust: AgentTurnTrust?
+
+    /// Runs `body`, which starts a turn in another chat, without what proves
+    /// or grants something to the calling one. A turn started from a harness
+    /// call would otherwise act as the chat that sent the message.
+    @MainActor
+    static func withoutCallerIdentity(_ body: @MainActor () -> Void) {
+        $harnessChatId.withValue(nil) {
+            $harnessTokenAgentId.withValue(nil) {
+                $toolPermissionRunScope.withValue(nil) {
+                    $workflowGrantedToolNames.withValue(nil) {
+                        $workflowGrantedPaths.withValue(nil) {
+                            $workflowWritableRoots.withValue(nil) {
+                                $startTrust.withValue(nil) { body() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Insights attribution: which surface owns the current unit of work.
     /// Bound by `HTTPHandler` around media / embedding / transcription
     /// handlers so the in-process emitters (`MediaActivityLogger`) skip

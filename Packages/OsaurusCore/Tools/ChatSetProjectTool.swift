@@ -95,7 +95,7 @@ public final class ChatSetProjectTool: OsaurusTool, PermissionedTool, @unchecked
             return ""
         }
 
-        guard ChatRelayCaller.chatId() != nil else {
+        guard let callerId = ChatRelayCaller.chatId() else {
             return ToolEnvelope.failure(
                 kind: .rejected,
                 message: ChatRelayCaller.noChatContextMessage,
@@ -119,6 +119,11 @@ public final class ChatSetProjectTool: OsaurusTool, PermissionedTool, @unchecked
                 return ChatRelayToolResults.ambiguous(matches, address: toRaw, outcome: "changed", tool: tool)
             case .notFound, .isSender:
                 return Self.notFound(toRaw, tool)
+            }
+            if let refusal = ChatRelayToolResults.trustRefusal(
+                chatId: target.id, caller: callerId, backend: backend, tool: tool)
+            {
+                return refusal
             }
 
             var project: ChatRelayProjectInfo?

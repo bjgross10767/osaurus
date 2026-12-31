@@ -558,6 +558,8 @@ final class ChatSession: ObservableObject {
     /// person at this Mac (a channel sender, the owner speaking in a hosted
     /// chat). One-shot: consumed by that turn.
     var nextSendAuthor: ParticipantRef?
+    /// What a dispatched run's next send starts with, when an agent is behind it.
+    var nextTurnTrust: AgentTurnTrust?
 
     // MARK: - Persistence Properties
     /// Goes up each time the session is reset to a new chat, even one that
@@ -8292,13 +8294,22 @@ final class ChatSession: ObservableObject {
     /// does, a message from the owner's phone as one typed here would be.
     func take(_ ticket: HostTurnTicket, text: String) -> HostTurnAnswer {
         guard let turnId = ticket.turnId, !ticket.isWithdrawn else { return .refused }
+        // Before the turn begins: its first tool call and the harness launch
+        // already read it.
+        let store = AgentTrustStore.shared
+        let trustBefore = sessionId.flatMap(store.turnTrust(ofChat:))
+        if let sessionId, let trust = ticket.trust { store.noteTurn(inChat: sessionId, startedWith: trust) }
         let answer =
             if let owner = ticket.owner {
                 takeOwnerTurn(owner, text: text, turnId: turnId, ticket: ticket)
             } else {
                 takeHostTurn(text, turnId: turnId)
             }
-        if answer != .refused { ticket.claim() }
+        if answer != .refused {
+            ticket.claim()
+        } else if let sessionId, ticket.trust != nil {
+            store.restore(trustBefore, ofChat: sessionId)
+        }
         return answer
     }
 
@@ -8529,6 +8540,24 @@ final class ChatSession: ObservableObject {
         return activeRunId != nil
     }
 
+    /// Records what the run about to begin acts with. A host turn's is noted
+    /// where the chat takes it (`take`), and a continuation keeps the chat's.
+    private func noteTurnTrust(taskIntent: ChatTaskIntent, hasContent: Bool) {
+        let dispatched = nextTurnTrust
+        nextTurnTrust = nil
+        guard let sessionId else { return }
+        if let dispatched {
+            AgentTrustStore.shared.noteTurn(inChat: sessionId, startedWith: dispatched)
+        } else if hasContent {
+            if taskIntent != .hostContinuation { AgentTrustStore.shared.notePersonTurn(inChat: sessionId) }
+        } else if taskIntent != .hostContinuation,
+            let trust = turns.last(where: { $0.role == .user }).flatMap({ ChatRelayFormatter.trust(inTurn: $0.content) })
+        {
+            // Answering a lower agent's message again is still that turn.
+            AgentTrustStore.shared.noteTurn(inChat: sessionId, startedWith: trust)
+        }
+    }
+
     /// Continuation of `send(_:attachments:)` after the pre-send warm-up
     /// handshake. Re-checks the run/busy guards because the handshake
     /// yielded the MainActor.
@@ -8581,6 +8610,8 @@ final class ChatSession: ObservableObject {
         if hasContent {
             turnsRollbackOnCancel = nil
         }
+
+        noteTurnTrust(taskIntent: taskIntent, hasContent: hasContent)
 
         // Fresh run: a previous stop() may have left the flag true. The
         // auto-flush in completeRunCleanup keys off this, so clear it

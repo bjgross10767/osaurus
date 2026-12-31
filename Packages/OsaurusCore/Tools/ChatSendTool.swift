@@ -24,7 +24,8 @@ public final class ChatSendTool: OsaurusTool, PermissionedTool, @unchecked Senda
         + "update, a result): the other chat is told no reply is needed and no automatic "
         + "acknowledgement comes back, though a reply it sends anyway still arrives. A valid message is never "
         + "refused or lost: when the other chat can't take it yet, the result says `status: \"queued\"` with its "
-        + "place in line and the reason (`busy`, `starting`, or `paced` when two chats keep messaging each other), "
+        + "place in line and the reason (`busy`, `starting`, `paced` when two chats keep messaging each other, or `approval` while the "
+        + "owner decides about a message to a more trusted agent), "
         + "and it arrives by itself, in the order sent. Do not send it again; end your turn."
 
     public let parameters: JSONValue? = .object([

@@ -27,7 +27,7 @@ The same applies to a send that goes to someone other than the message's sender 
 
 ## Queue
 
-Messages between chats are never refused, dropped or held until someone acts. Each chat gets the messages sent to it in the order they were sent, whoever sent them.
+Messages between chats are never refused or dropped, and only one to a more trusted agent waits for someone to act ([Trust levels](#trust-levels)). Each chat gets the messages sent to it in the order they were sent, whoever sent them.
 
 - Every accepted message joins its receiver's queue (`queued` in `chat-relay.json`) and is saved before it is offered to the chat.
 - **One turn for all that wait.** When the chat is free, every message waiting for it goes in one turn, in send order. Each keeps its own header (sender, chat id, message id) and reply instructions, and replies, holds and automatic acknowledgements work for each one separately. A turn carries at most 20 messages or 24,000 characters (`ChatRelayEngine.maxBatchMessages`, `maxBatchCharacters`); the rest goes in the next turn.
@@ -36,6 +36,7 @@ Messages between chats are never refused, dropped or held until someone acts. Ea
   - `busy`: the chat is running a turn, its transcript is loading, it is compacting, it waits for an answer to a question or approval, another device or the phone is replying in it, a local model is busy in another window, or a message the person queued is ahead.
   - `paced`: see [Pacing](#pacing).
   - `starting`: the chat is closed and is being resumed to take the message.
+  - `approval`: the sender is less trusted than the receiver's agent, and the owner has not answered the card yet. See [Trust levels](#trust-levels).
 - The queue is offered again when a turn or background run ends, a transcript finishes loading, a question is answered or closed, a compaction or phone reply ends, a person types, a pacing delay ends, and at launch. Every 30 seconds (`ChatRelayService.queueRetryInterval`) is the backstop.
 - **People go first.** A message the person queued, on the Mac or from their phone ([CHAT_MESSAGES.md](CHAT_MESSAGES.md)), is sent before any relay message and is never replaced by one. When a run was stopped or failed, the person's queued message stays theirs to edit for 2 minutes (`ChatSession.parkedQueuedSendGrace`); if relay messages still wait then, it is sent, and they follow. A relay turn does not touch the draft, the picked skill or the one-turn settings in the composer.
 - An open question holds messages until it is answered. If the person closes its card without answering, messages go ahead.
@@ -46,6 +47,17 @@ Messages between chats are never refused, dropped or held until someone acts. Ea
 - State saved by earlier versions loads: messages the old loop guard or wake limit had paused go out by themselves, and messages an earlier version had already passed to `HostContinuationInbox` are delivered from there first. A saved file that can't be read is copied to `unreadable-<time>-chat-relay.json` instead of being written over.
 
 A message that reached the transcript counts as delivered even if the run answering it then fails or the app quits during it, the same as a message a person typed.
+
+## Trust levels
+
+Every agent has a trust level (`AgentTrustLevel`: Restricted, Standard, Full), set only on the agent's page and kept in `config/agent-trust.json` (`AgentTrustStore`). `AgentStartPolicy.mayStart(caller:target:)` is the one rule for every way an agent starts another.
+
+- A message to an agent at the sender's level or below goes as described above. Its text is unchanged.
+- A message to a more trusted agent stays in the queue with `approval` until the owner clicks **Allow** or **Deny** on this Mac. The card has no time limit, is asked again after a relaunch, and covers one message. It does not hold up other messages for the same chat. A declined message goes back to its sender with its text.
+- The sender's level is its agent's, or lower while a less trusted agent is behind its turn. That lower level stays with the chat until a person types in it, so an agent in the middle can't pass a message on with its own level.
+- The first reply to a question goes without a card, whoever sends it. From a less trusted agent it arrives in a turn of its own that is limited: Osaurus tools ask first, and Claude Code runs without its shell and can't change Osaurus's configuration. A receiver that can't be limited so (another harness, a chat hosted on another Mac) needs the card for the reply too.
+- Text from a less trusted agent is fenced with the message id, so it can't pose as another message or as Osaurus.
+- `chat_archive`, `chat_unarchive` and `chat_set_project` on a more trusted agent's chat are refused.
 
 ## Tools
 
@@ -72,7 +84,7 @@ Returns chats sorted by last activity, newest first. Each entry has `id` (lowerc
 A title matches exactly after trimming, ignoring case. On success the result has `message_id`, `to_chat_id`, `to_title`, `is_reply` (whether it was delivered as the reply to `in_reply_to`), `reply_needed` (whether the receiver was asked to reply), `regarding` (the referenced id, when `in_reply_to` was given but the send was not a reply), `status` and a note on what happens next.
 
 - `status: "delivered"`: the receiving chat has it and has started a turn.
-- `status: "queued"`: accepted and waiting in the receiver's queue (see [Queue](#queue)). `queue_position` is its place in line (1 is next) and `queue_reason` is `busy`, `paced` or `starting`. The note says why in plain words, that it arrives by itself, and not to send it again. A message to a closed chat is `starting`.
+- `status: "queued"`: accepted and waiting in the receiver's queue (see [Queue](#queue)). `queue_position` is its place in line (1 is next) and `queue_reason` is `busy`, `paced`, `starting` or `approval`. The note says why in plain words, that it arrives by itself, and not to send it again. A message to a closed chat is `starting`.
 
 | Situation | Result |
 | --------- | ------ |

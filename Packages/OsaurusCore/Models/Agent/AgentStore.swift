@@ -143,6 +143,13 @@ public enum AgentStore {
         return custom
     }
 
+    /// The ids of the stored custom agents by file name, those that can't be
+    /// decoded included. Nil when the folder can't be read.
+    static func storedIds() -> Set<UUID>? {
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: agentsDirectory().path) else { return nil }
+        return Set(files.compactMap { UUID(uuidString: ($0 as NSString).deletingPathExtension) })
+    }
+
     /// Load all agents sorted by name, including built-ins
     public static func loadAll() -> [Agent] {
         // Prime the default-agent configuration cache so

@@ -105,6 +105,9 @@ private final class FakeRelayBackend: ChatRelayToolBackend {
 
     func agents() -> [ChatRelayAgentInfo] { agentList }
     func agentId(ofChat chatId: UUID) -> UUID? { chatAgents[chatId] }
+    /// Agents above every caller's trust level.
+    var higherAgents: Set<UUID> = []
+    func mayStart(agentId: UUID, by caller: UUID) -> Bool { !higherAgents.contains(agentId) }
     func checkCanCreateChat(createdBy: UUID) throws {
         if let createError { throw createError }
     }
@@ -1557,5 +1560,34 @@ struct ChatRelayAddressableSessionsTests {
         #expect(teammate.isWorkspaceAgentChat)
         let plain = ChatSessionData(source: .chat)
         #expect(ids([teammate, plain]) == [plain.id])
+    }
+
+    @Test("chats of a more trusted agent can't be changed, and it can't be started empty")
+    func higherAgentsAreRefused() async throws {
+        let target = chat("Trusted")
+        let backend = FakeRelayBackend([target])
+        let agent = UUID()
+        backend.chatAgents[target.id] = agent
+        backend.agentList = [ChatRelayAgentInfo(id: agent, name: "Boss", isHarnessAgent: true)]
+        backend.higherAgents = [agent]
+        let caller = UUID()
+        let results = try await asHarnessChat(caller) {
+            [
+                try await ChatArchiveTool(backend: backend).execute(argumentsJSON: #"{"to":"Trusted"}"#),
+                try await ChatSetProjectTool(backend: backend).execute(argumentsJSON: #"{"to":"Trusted"}"#),
+                try await ChatCreateTool(backend: backend).execute(argumentsJSON: #"{"agent":"Boss"}"#),
+            ]
+        }
+        for result in results { #expect(result.contains("higher trust level"), "\(result)") }
+        #expect(backend.archiveCalls.isEmpty)
+        #expect(backend.projectCalls.isEmpty)
+        #expect(backend.created.isEmpty)
+        // With a message the chat is made, and the relay holds the message.
+        backend.queueAs = (1, .approval)
+        let created = try await asHarnessChat(caller) {
+            try await ChatCreateTool(backend: backend).execute(argumentsJSON: #"{"agent":"Boss","message":"hi"}"#)
+        }
+        #expect(created.contains("Held, not lost"))
+        #expect(backend.sent.count == 1)
     }
 }

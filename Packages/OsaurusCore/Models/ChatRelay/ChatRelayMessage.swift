@@ -28,6 +28,8 @@ public enum ChatRelayNotice: Codable, Sendable, Equatable {
     /// The message can't be delivered: its receiver no longer exists or
     /// can't run on this Mac.
     case undeliverable
+    /// The owner declined the message: its receiver has a higher trust level.
+    case declined
 }
 
 public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
@@ -54,6 +56,9 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
     public let failedAttempts: Int?
     /// Set on a pending message its receiver has promised to answer later.
     public var hold: ChatRelayHold?
+    /// Set when the sender acted below the receiver's trust level: its level
+    /// then. The receiver reads the text as fenced data.
+    public var lowerSender: AgentTrustLevel?
 
     public init(
         id: UUID = UUID(),
@@ -102,6 +107,7 @@ public struct ChatRelayMessage: Codable, Sendable, Equatable, Identifiable {
         notice = try container.decodeIfPresent(ChatRelayNotice.self, forKey: .notice)
         failedAttempts = try container.decodeIfPresent(Int.self, forKey: .failedAttempts)
         hold = try container.decodeIfPresent(ChatRelayHold.self, forKey: .hold)
+        lowerSender = try container.decodeIfPresent(AgentTrustLevel.self, forKey: .lowerSender)
     }
 
     /// A new message needs a reply unless its sender said none is needed; a

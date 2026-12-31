@@ -235,6 +235,9 @@ struct SettingsSearchSelfFindProbe {
             ("change avatar", "agents.avatar"),
             ("Runs on", "agents.runtime"),
             ("Manage Runtimes", "agents.runtime"),
+            // Agents → General → Trust.
+            ("Trust Level", "agents.trustLevel"),
+            ("trust level", "agents.trustLevel"),
             ("Claude model", "agents.claudeCode.model"),
             ("Claude effort", "agents.claudeCode.effort"),
             ("Allow file changes", "agents.claudeCode"),

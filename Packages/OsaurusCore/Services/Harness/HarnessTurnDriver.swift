@@ -39,7 +39,14 @@ enum HarnessTurnDriver {
         let features: ClaudeCodeCLIFeatures =
             runtime.kind == .claudeCode ? await ClaudeCodeCLIFeatures.detect(runtime) : .none
 
-        let claudeCode = manager.effectiveClaudeCodeConfig(for: agentId)
+        var claudeCode = manager.effectiveClaudeCodeConfig(for: agentId)
+        // Claude Code can't be made to ask, so a turn on an unchecked reply
+        // runs without what it would do unasked. Part of the fingerprint: the
+        // process is relaunched before and after such a turn.
+        if AgentTrustStore.shared.turnTrust(ofChat: chatId)?.isLimited == true {
+            claudeCode.allowShell = false
+            claudeCode.allowOsaurusConfigWrites = false
+        }
         var context = HarnessLaunchContext(
             runtime: runtime,
             chatId: chatId,

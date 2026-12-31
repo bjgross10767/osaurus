@@ -232,7 +232,7 @@ struct ChatMessagesQueueTests {
             let chat = PhoneChat()
             try await chat.busy()
             _ = try ChatRelayService.shared.send(
-                fromChatId: UUID(),
+                fromChatId: RelayTestSender.make(),
                 fromTitle: "Other",
                 toChatId: chat.id,
                 body: "from a chat",

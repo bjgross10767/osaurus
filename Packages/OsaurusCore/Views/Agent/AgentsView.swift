@@ -407,7 +407,7 @@ struct AgentsView: View {
         if pending.hasPrefix("agents.sandbox.") { return "sandbox" }
         if pending == "agents.automation.recentTasks" { return "automation" }
         if pending == "agents.followUpSuggestions" || pending == "agents.model.locked"
-            || pending == "agents.emptyState" || pending.hasPrefix("agents.actionBar")
+            || pending == "agents.emptyState" || pending == "agents.trustLevel" || pending.hasPrefix("agents.actionBar")
         {
             return "configure"
         }
@@ -2437,6 +2437,11 @@ struct AgentDetailView: View {
         modelSection
         if case .resolved(let runtime) = selectedHarness, runtime.kind == .claudeCode {
             claudeCodeSection
+        }
+        if !currentAgent.isBuiltIn {
+            AgentTrustLevelSection(
+                agentId: agent.id, runtime: agentRuntime, allowsShell: claudeCodeConfig.allowShell,
+                onSave: showSaveIndicator)
         }
         systemPromptSection
         emptyStateSection

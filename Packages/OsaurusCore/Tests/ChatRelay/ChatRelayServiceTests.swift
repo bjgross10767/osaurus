@@ -15,7 +15,28 @@ private final class FakeSink: ChatRelayDeliverySink {
     var refusesWakeFor: Set<UUID> = []
     var titles: [UUID: String] = [:]
 
-    func wake(chatId: UUID, text: String, done: @escaping @MainActor (HostTurnOutcome) -> Void) {
+    // Everyone is at Full unless a test says otherwise.
+    var levels: [UUID: AgentTrustLevel] = [:]
+    var canLimitTurn = true
+    var started: [(chatId: UUID, trust: AgentTurnTrust)] = []
+    var asked: [(message: ChatRelayMessage, done: @MainActor (Bool?) -> Void)] = []
+
+    func sender(_ chatId: UUID) -> ChatRelaySender? {
+        ChatRelaySender(agentId: chatId, level: levels[chatId] ?? .full)
+    }
+    func receiver(_ chatId: UUID) -> ChatRelayReceiver {
+        ChatRelayReceiver(agentId: chatId, level: levels[chatId] ?? .full, canLimitTurn: canLimitTurn)
+    }
+    func agentLevel(_ agentId: UUID?) -> AgentTrustLevel { agentId.flatMap { levels[$0] } ?? .full }
+    func askOwner(
+        _ message: ChatRelayMessage, sender: ChatRelaySender, receiver: ChatRelayReceiver,
+        done: @escaping @MainActor (Bool?) -> Void
+    ) { asked.append((message, done)) }
+
+    func wake(
+        chatId: UUID, text: String, trust: AgentTurnTrust, done: @escaping @MainActor (HostTurnOutcome) -> Void
+    ) {
+        started.append((chatId, trust))
         guard !refusesWake, !refusesWakeFor.contains(chatId) else { return done(.busy) }
         woken.append((chatId, text))
         done(.accepted)

@@ -1188,7 +1188,8 @@ public final class ToolRegistry: ObservableObject {
         // A PreToolUse hook's "ask" shows the card for this call even where a
         // setting would skip it; "allow" skips it only where a card would
         // otherwise show. A Deny policy wins over both.
-        let hookAsks = hookDecision == .ask
+        // So does a turn on a reply from a less trusted agent nobody approved.
+        let hookAsks = hookDecision == .ask || AgentStartPolicy.mustAsk(tool: name)
         let hookAllows = hookDecision == .allow
         let approvalFacts = await (tool as? ApprovalFactsTool)?.approvalFacts(argumentsJSON: argumentsJSON)
         let approvalArgumentsJSON = SecretArgumentScrubber.recordedArguments(
