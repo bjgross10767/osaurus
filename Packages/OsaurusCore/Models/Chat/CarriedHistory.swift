@@ -15,6 +15,9 @@ struct CarriedHistory: Sendable {
     var turns: [HistoryTurn]
     /// A summary the original already had of its oldest turns.
     var prior: HistoryHandoffBuilder.PriorSummary?
+    /// What the original had itself taken over from an earlier chat
+    /// (`body(of:)` of its block).
+    var inherited: String?
     /// Summary or full history.
     var mode: HistoryHandoffMode = .summary
 
@@ -28,6 +31,27 @@ struct CarriedHistory: Sendable {
             let end = prefix.range(of: "</\(HistoryHandoffBuilder.tag)>\n\n")
         else { return nil }
         return String(prefix[..<end.upperBound])
+    }
+
+    private static let inheritedHeading = "## From the conversations before that one"
+
+    /// What a carried block says, without its tags and introduction.
+    static func body(of block: String) -> String? {
+        guard let start = block.range(of: "\n\n"),
+            let end = block.range(of: "\n</\(HistoryHandoffBuilder.tag)>", options: .backwards),
+            start.upperBound <= end.lowerBound
+        else { return nil }
+        return String(block[start.upperBound ..< end.lowerBound])
+    }
+
+    /// `block` with `inherited` as its oldest part, so a chain of continued
+    /// chats stays one block. The inherited part is held to `restoredLimit`,
+    /// keeping mostly its start: the first original.
+    static func adding(_ inherited: String?, to block: String) -> String {
+        guard let inherited, let start = block.range(of: "\n\n") else { return block }
+        let kept = HistoryHandoffBuilder.clip(inherited, to: restoredLimit)
+        let heading = kept.hasPrefix(inheritedHeading) ? "" : inheritedHeading + "\n\n"
+        return String(block[..<start.upperBound]) + heading + kept + "\n\n" + String(block[start.upperBound...])
     }
 
     /// The most of a carried block that is put back once the message that

@@ -1040,6 +1040,7 @@ final class ChatSession: ObservableObject {
         func written(_ mode: HistoryHandoffMode, condensed: String? = nil) async -> String? {
             await Task.detached(priority: .userInitiated) {
                 HistoryHandoff.text(carried.turns, mode: mode, prior: carried.prior, condensed: condensed)
+                    .map { CarriedHistory.adding(carried.inherited, to: $0) }
             }.value
         }
         var block = carried.mode == .full ? await written(.full) : nil

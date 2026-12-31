@@ -28,8 +28,11 @@ struct CarriedHistoryNotice: View {
             )
             .task(id: session.sessionId) {
                 let turns = carried.turns
+                let inherited = carried.inherited
                 fullTokens = await Task.detached {
-                    ContextBudgetManager.estimateTokens(for: HistoryHandoffBuilder.full(turns))
+                    ContextBudgetManager.estimateTokens(
+                        for: HistoryHandoffBuilder.full(turns).map { CarriedHistory.adding(inherited, to: $0) }
+                    )
                 }.value
             }
         }

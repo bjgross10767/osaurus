@@ -58,7 +58,9 @@ enum ContinueWithAgent {
                 projectId: data.projectId,
                 carried: CarriedHistory(
                     turns: history,
-                    prior: summary.map { .init(text: $0.summaryText, covered: Set($0.coveredTurnIds)) }
+                    prior: summary.map { .init(text: $0.summaryText, covered: Set($0.coveredTurnIds)) },
+                    inherited: turns.lazy.compactMap { CarriedHistory.block(in: $0.injectedContextPrefix) }.first
+                        .flatMap(CarriedHistory.body)
                 )
             )
         )

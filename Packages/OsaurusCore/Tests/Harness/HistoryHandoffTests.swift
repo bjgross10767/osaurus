@@ -203,6 +203,51 @@ struct HistoryHandoffTests {
         }
     }
 
+    @Test(
+        "Claude Code keeps the first original through two continuations and a switch",
+        arguments: [HistoryHandoffMode.summary, .full]
+    )
+    func continuedTwice(mode: HistoryHandoffMode) async throws {
+        try await withBench { bench in
+            /// Makes the bench's chat the continuation of what it now holds.
+            @MainActor func continueChat() throws {
+                var carried = try ContinueWithAgent.source(
+                    for: bench.chatId,
+                    live: bench.chat,
+                    stored: nil,
+                    isWorking: false,
+                    skipped: []
+                ).get().carried
+                carried.mode = mode
+                bench.chat.turns = []
+                bench.chat.carriedHistory = carried
+                HistoryHandoffStore.shared.forget(chatIds: [bench.chatId])
+            }
+            // A is the bench's chat ("OLD-ASK"); B and C continue it.
+            bench.move(to: bench.work)
+            try continueChat()
+            try await bench.exchange("B-ASK", "B-ANSWER", on: bench.work)
+            await HarnessSessionManager.shared.close(chatId: bench.chatId)
+            try continueChat()
+            bench.move(to: bench.personal)
+            let first = try await bench.exchange("C-ASK", "C-ANSWER", on: bench.personal)
+            #expect(first.count == 2)
+            let block = first.first ?? ""
+            for text in ["OLD-ASK", "OLD-ANSWER", "B-ASK", "B-ANSWER"] {
+                #expect(block.contains(text), "\(text)")
+            }
+            #expect(block.components(separatedBy: "<earlier_conversation").count == 2, "one block")
+
+            // The model switch inside C still has the first original.
+            bench.move(to: bench.work)
+            setDefault(mode)
+            defer { setDefault(.summary) }
+            let switched = try await bench.exchange("C-MORE", "R", on: bench.work, process: 2)
+            #expect(switched.first?.contains("OLD-ASK") == true)
+            #expect(switched.first?.contains("C-ANSWER") == true)
+        }
+    }
+
     @Test("going back to an account sends only what it missed, also after a relaunch")
     func thereAndBack() async throws {
         try await withBench { bench in
