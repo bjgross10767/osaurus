@@ -13,9 +13,8 @@
 //     or the token from approving this CLI in the app).
 //   - High-risk applies (prune deletions, screen/browser grants, channel
 //     write enables, new MCP endpoints, ...) are rejected by the server
-//     with the risk list until re-sent with confirmation — the CLI
-//     surfaces that as an explicit `--yes` flag, mirroring the in-app
-//     approval card.
+//     with the risk list until re-sent with `--yes`. That only asks: the
+//     app shows a card on this Mac, and nothing is applied before Allow.
 //   - Secrets never travel through documents; provider creation opens
 //     the credential sheet in the app.
 //
@@ -199,6 +198,9 @@ public struct ConfigCommand: Command {
         let client = LocalServerClient(port: port, accessKey: credential, commandLabel: "config")
         var body: [String: Any] = ["yaml": yaml, "prune": prune]
         if apply && confirm { body["confirm_high_risk"] = true }
+        if apply && confirm {
+            fputs("High-risk changes wait for your approval in the Osaurus app on this Mac.\n", stderr)
+        }
         let path = apply ? "/admin/config/apply" : "/admin/config/plan"
         let response = await request(client, path: path, body: body)
 
@@ -213,7 +215,7 @@ public struct ConfigCommand: Command {
         if !apply {
             if let summary = response["summary"] as? String { print(summary) }
             if response["high_risk"] as? Bool == true {
-                print("\n! This plan contains high-risk changes — apply will require --yes.")
+                print("\n! This plan contains high-risk changes — apply will require --yes and your approval in the Osaurus app.")
             }
             exit(EXIT_SUCCESS)
         }
@@ -226,7 +228,7 @@ public struct ConfigCommand: Command {
             if let summary = response["summary"] as? String {
                 fputs("\nPlan:\n\(summary)\n", stderr)
             }
-            fputs("\nRe-run with --yes to apply.\n", stderr)
+            fputs("\nRe-run with --yes, then allow the change in the Osaurus app on this Mac.\n", stderr)
             exit(EXIT_FAILURE)
         }
 
@@ -337,8 +339,9 @@ public struct ConfigCommand: Command {
                                       in the document's declared sections (destructive).
                                       High-risk changes (prune deletions, screen/browser
                                       grants, relay exposure, channel write enables, new
-                                      MCP endpoints, ...) are refused until confirmed
-                                      with --yes.
+                                      MCP endpoints, ...) are refused without --yes. With
+                                      it, the Osaurus app asks on this Mac, and nothing is
+                                      applied until you click Allow there.
 
             Documents are merge-by-default: keys absent from the document are left
             unchanged; explicit null clears an override. Entities match by name.

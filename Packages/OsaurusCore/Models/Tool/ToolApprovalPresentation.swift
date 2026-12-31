@@ -232,6 +232,10 @@ struct ToolApprovalPresentation: Equatable, Sendable {
     /// The lease menu item. The lease (`ToolPermissionRunScope`) ends with
     /// the agent's reply in a chat, or with the workflow run inside one.
     let leaseActionTitle: String
+    /// `fullDetail` is shown on the card itself instead of behind a button.
+    var showsFullDetail = false
+    /// The allow button's title; nil is "Run once".
+    var allowTitle: String? = nil
 
     // MARK: - Build
 

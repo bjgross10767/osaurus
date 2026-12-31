@@ -2226,9 +2226,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
     /// excluded. Same engine as the chat tool
     /// (`ConfigYAML` → `ConfigPlanner` → `ConfigApplier`) so validation,
     /// merge semantics, secret handling, and high-risk classification are
-    /// identical; the interactive approval card is replaced by an explicit
-    /// `confirm_high_risk` flag that the caller must set after seeing the
-    /// plan (409 otherwise).
+    /// identical. A high-risk plan needs both the `confirm_high_risk` flag
+    /// (409 otherwise, so a script sees the risks first) and the owner's
+    /// Allow on a card at this Mac: the flag alone never applies one.
     enum ConfigAdminOperation {
         case export
         case schema
@@ -2513,9 +2513,9 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     return
                 }
 
-                // The CLI/HTTP replacement for the in-app high-risk approval
-                // card: the caller must have SEEN the risks (via plan or this
-                // 409) and resend with the explicit flag.
+                // The caller must have SEEN the risks (via plan or this 409)
+                // and resend with the explicit flag. That only asks for the
+                // card; the owner's Allow on it is what applies the plan.
                 let confirmed = ArgumentCoercion.bool(request["confirm_high_risk"]) ?? false
                 if plan.hasHighRiskChanges && !confirmed {
                     respond(
@@ -2524,12 +2524,34 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                             "status": "high_risk_confirmation_required",
                             "message":
                                 "This document contains high-risk changes. Review the risks and "
-                                + "resend with \"confirm_high_risk\": true to apply.",
+                                + "resend with \"confirm_high_risk\": true to ask for approval in "
+                                + "the Osaurus app on this Mac.",
                             "risks": plan.risks,
                             "summary": plan.summaryText(),
                         ])
                     )
                     return
+                }
+                if plan.hasHighRiskChanges {
+                    let answer = await ConfigApprovalService.requestOwnerApproval(
+                        source: L("the command line or an HTTP client"), changes: plan.summaryText(),
+                        risks: plan.risks, prune: prune)
+                    guard answer == .approved else {
+                        let message =
+                            answer == .denied
+                            ? "The high-risk changes were declined in the Osaurus app. Nothing was applied."
+                            : "Nobody allowed the high-risk changes in the Osaurus app on this Mac in time. "
+                                + "Nothing was applied."
+                        respond(
+                            status: .forbidden,
+                            body: Self.configAdminBody([
+                                "status": answer == .denied ? "approval_denied" : "approval_timed_out",
+                                "error": ["message": message, "type": "permission_error"],
+                                "risks": plan.risks,
+                            ])
+                        )
+                        return
+                    }
                 }
 
                 let results = await ConfigApplier.apply(document: document, prune: prune, caller: .adminAPI)

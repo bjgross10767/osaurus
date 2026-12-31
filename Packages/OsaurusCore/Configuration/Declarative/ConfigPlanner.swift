@@ -169,6 +169,9 @@ enum ConfigRisk {
     static func agentOnHarness(_ agent: String, _ runtime: String) -> String {
         "Agent `\(agent)` runs on harness `\(runtime)`: a local program with its own tools, outside the Osaurus sandbox."
     }
+    static func claudeCodeWrites(_ agent: String) -> String {
+        "Lets Claude Code edit files for agent `\(agent)`, unconfined on this Mac."
+    }
     static func claudeCodeShell(_ agent: String) -> String {
         "Lets Claude Code run shell commands for agent `\(agent)`, unconfined on this Mac."
     }

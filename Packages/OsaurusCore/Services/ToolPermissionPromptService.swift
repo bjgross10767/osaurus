@@ -72,6 +72,35 @@ enum ToolPermissionPromptService {
         let confirmButton: String
     }
 
+    /// A card about what an agent, a script or an HTTP caller may do, which
+    /// only a person at this Mac's panel can allow. No other route reaches
+    /// it: it is not listed on `GET /approvals`, an owner key, a paired
+    /// phone, a synced device, a notification button or a terminal can't
+    /// grant it, and no setting (Never Ask, Always Allow, auto-approve)
+    /// skips it. It has no lasting answer. Already-localized text.
+    struct OwnerCard: Sendable, Equatable {
+        let title: String
+        let subtitle: String
+        let summary: String
+        /// Shown in full on the card, never behind a disclosure of arguments.
+        let detail: String
+
+        func presentation(toolName: String) -> ToolApprovalPresentation {
+            ToolApprovalPresentation(
+                toolName: toolName, title: title, icon: "person.badge.shield.checkmark", subtitle: subtitle,
+                reason: nil, summary: summary, preview: nil, rawPath: nil, targets: [], fullDetail: detail,
+                isShell: false, guarantees: [], risk: nil, leaseActionTitle: "", showsFullDetail: true,
+                allowTitle: L("Allow"))
+        }
+    }
+
+    enum OwnerCardAnswer: Sendable, Equatable {
+        case allowed
+        case denied
+        /// Nobody answered in time, or the caller went away.
+        case unanswered
+    }
+
     /// Whether a card raised now is answered on this Mac's panel only (not
     /// a paired phone, a terminal or another synced device), the one place
     /// a `StandingChoice` is offered.
@@ -120,6 +149,9 @@ enum ToolPermissionPromptService {
         var agentChoice: AgentApprovalChoice? = nil
         /// Set only for a caller-owned card answered on this Mac.
         var standingChoice: StandingChoice? = nil
+        /// Set for a card only a person at this Mac's panel may allow.
+        var ownerCard: OwnerCard? = nil
+        var ownerAnswer: OwnerCardAnswerBox? = nil
 
         /// The terminal approval session whose run raised the card, if any.
         var terminalSession: String? {
@@ -128,7 +160,8 @@ enum ToolPermissionPromptService {
         }
 
         var presentation: ToolApprovalPresentation {
-            ToolApprovalPresentation.make(
+            if let ownerCard { return ownerCard.presentation(toolName: toolName) }
+            return ToolApprovalPresentation.make(
                 toolName: toolName,
                 description: description,
                 descriptionIsForModel: descriptionIsForModel,
@@ -341,10 +374,10 @@ enum ToolPermissionPromptService {
     /// held for another synced device are answered there and not listed.
     static var ownerPrompts: [RemotePrompt] {
         var result: [RemotePrompt] = []
-        if let slot, let request = presentedRequest {
+        if let slot, let request = presentedRequest, request.ownerCard == nil {
             result.append(remotePrompt(id: slot.id, request: request, isPresented: true))
         }
-        for entry in queue where entry.id != slot?.id {
+        for entry in queue where entry.id != slot?.id && entry.request.ownerCard == nil {
             result.append(remotePrompt(id: entry.id, request: entry.request, isPresented: false))
         }
         return result
@@ -397,7 +430,9 @@ enum ToolPermissionPromptService {
         outcome: PromptResolution,
         answeredBy answerer: OwnerAnswerer
     ) -> PromptResolution? {
-        guard continuations[id] != nil, let request = pendingRequest(id: id) else { return nil }
+        guard continuations[id] != nil, let request = pendingRequest(id: id), request.ownerCard == nil else {
+            return nil
+        }
         let applied = narrowedRemoteOutcome(outcome, for: request)
         AttentionLog.info(
             "tool approval answered over API id=\(id) tool=\(request.toolName) decision=\(applied) "
@@ -714,6 +749,53 @@ enum ToolPermissionPromptService {
         }
     }
 
+    /// Shows `card` and waits for the person at this Mac. `timeout` nil waits
+    /// until it is answered or the calling task is cancelled.
+    static func requestOwnerCard(
+        _ card: OwnerCard,
+        toolName: String,
+        timeout: Duration? = nil
+    ) async -> OwnerCardAnswer {
+        if isHeadlessTestProcess || Task.isCancelled { return .unanswered }
+        let answer = OwnerCardAnswerBox()
+        let request = PromptRequest(
+            toolName: toolName,
+            description: card.summary,
+            argumentsJSON: "",
+            knowledgeWritePreview: nil,
+            perCallApprovalOnly: true,
+            offersRunLease: false,
+            executionSurface: nil,
+            // Never the caller's own surface: a phone, terminal or synced
+            // run must not be handed the card to answer.
+            requester: .thisMac,
+            ownerCard: card,
+            ownerAnswer: answer
+        )
+        let wait = Task { @MainActor in await enqueue(request, revalidate: nil) }
+        let timer = timeout.map { limit in
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                if !Task.isCancelled { wait.cancel() }
+            }
+        }
+        let resolution = await withTaskCancellationHandler {
+            await wait.value
+        } onCancel: {
+            wait.cancel()
+        }
+        timer?.cancel()
+        // A timeout, a cancelled caller or the app quitting is no answer.
+        guard answer.isFromPanel else { return .unanswered }
+        return resolution == .allowOnce ? .allowed : .denied
+    }
+
+    /// Whether the panel's own buttons settled an owner card.
+    @MainActor
+    final class OwnerCardAnswerBox {
+        fileprivate(set) var isFromPanel = false
+    }
+
     /// Full outcomes for a caller-owned policy that also owns a task lease.
     /// The caller records run approval in that lease and persistent approval
     /// in its policy store. This entry point never writes ToolRegistry.
@@ -833,7 +915,8 @@ enum ToolPermissionPromptService {
     /// the phone's feed) so it can be answered away from the panel. Any
     /// answer lands in `resolve`, which settles the item everywhere.
     private static func raiseAttention(id: UUID, request: PromptRequest) {
-        var actions: [AttentionAction] = [.approve, .deny, .open]
+        // An owner card is only pointed at: opening it brings up the panel.
+        var actions: [AttentionAction] = request.ownerCard == nil ? [.approve, .deny, .open] : [.open]
         if request.offersRunLease && !request.perCallApprovalOnly {
             actions.insert(.allowForConversation, at: 1)
         }
@@ -851,8 +934,13 @@ enum ToolPermissionPromptService {
             item.argumentsPreview = String(arguments.prefix(600))
         }
         AttentionProducers.beginWaiting(itemId: id, step: L("Waiting for approval"))
+        let isOwnerCard = request.ownerCard != nil
         AttentionCenter.shared.raise(item) { resolution in
             let outcome: PromptResolution
+            if isOwnerCard {
+                // Reached first only by something other than the panel.
+                return resolve(id: id, outcome: .denied, attention: resolution)
+            }
             switch resolution.outcome {
             case .approved: outcome = .allowOnce
             case .allowedForConversation: outcome = actions.contains(.allowForConversation) ? .allowForRun : .allowOnce
@@ -928,6 +1016,7 @@ enum ToolPermissionPromptService {
         guard let continuation = continuations.removeValue(forKey: id) else { return }
         let commitApproval = pendingRequest(id: id)?.commitApproval
         let commitResolution = pendingRequest(id: id)?.commitResolution
+        pendingRequest(id: id)?.ownerAnswer?.isFromPanel = attention == nil
         queue.removeAll { $0.id == id }
         if let current = slot, current.id == id {
             panel?.retire(id: id)

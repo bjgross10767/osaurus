@@ -260,6 +260,35 @@ public enum ConfigApprovalService {
         return outcome == .denied ? .denied : .approved
     }
 
+    /// How long an HTTP or command-line change waits for the person at this
+    /// Mac. Below the 600 s the `osaurus` CLI waits for an answer.
+    static let ownerTimeout: Duration = .seconds(300)
+
+    /// The card for a high-risk change that came from outside the app
+    /// (`/admin/config/apply`, `osaurus config apply`, `osaurus import`).
+    /// Always the owner card, whatever chat is open: the caller holds a
+    /// credential that answers the ordinary ones. Unanswered is refused.
+    static func requestOwnerApproval(
+        source: String, changes: String, risks: [String], prune: Bool = false
+    ) async -> ConfigApprovalOutcome {
+        var summary = L("These changes were not made in the app. High risk:")
+        summary += "\n" + risks.map { "- \($0)" }.joined(separator: "\n")
+        if prune { summary += "\n\n" + L("Prune is on: entries not listed in the document will be deleted.") }
+        let answer = await ToolPermissionPromptService.requestOwnerCard(
+            .init(
+                title: L("Apply configuration changes?"),
+                subtitle: L("Requested by \(source)"),
+                summary: summary,
+                detail: changes),
+            toolName: "osaurus_config",
+            timeout: ownerTimeout)
+        switch answer {
+        case .allowed: return .approved
+        case .denied: return .denied
+        case .unanswered: return .timedOut
+        }
+    }
+
     /// The import card, or the generic panel with the card's default
     /// choices when no chat surface can show it.
     static func requestImportApproval(

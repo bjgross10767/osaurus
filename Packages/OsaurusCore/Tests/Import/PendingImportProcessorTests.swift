@@ -115,6 +115,7 @@ struct PendingImportProcessorTests {
     private func processor() -> PendingImportProcessor {
         let processor = PendingImportProcessor()
         processor.connectTimeout = 1
+        processor.askOwner = { _, _, _ in .approved }
         return processor
     }
 

@@ -172,8 +172,11 @@ struct ToolPermissionView: View {
             }
             if let knowledgeWritePreview {
                 KnowledgeWritePreviewView(preview: knowledgeWritePreview)
-            } else if presentation.isShell, let command = presentation.fullDetail {
-                CommandWell(command: command, collapsedHeight: 128)
+            } else if presentation.isShell || presentation.showsFullDetail, let command = presentation.fullDetail {
+                CommandWell(
+                    command: command,
+                    collapsedHeight: presentation.showsFullDetail ? .infinity : 128
+                )
                     .accessibilityIdentifier("toolPermission.fullDetail")
             } else {
                 arguments
@@ -252,7 +255,9 @@ struct ToolPermissionView: View {
             Spacer(minLength: theme.space.s8)
             SettingsButton(.secondary, "Deny", help: L("Esc"), action: onDeny)
                 .accessibilityIdentifier("toolPermission.deny")
-            SettingsButton(.primary, "Run once", help: L("Return"), action: onAllow)
+            SettingsButton(
+                .primary, presentation.allowTitle ?? L("Run once"), verbatim: true, help: L("Return"), action: onAllow
+            )
                 .accessibilityIdentifier("toolPermission.runOnce")
         }
         .padding(.horizontal, theme.settingsSheetInset)
