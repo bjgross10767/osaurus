@@ -74,6 +74,13 @@ struct HarnessLeftoversTests {
         }
     }
 
+    /// False also for an ended process that launchd hasn't collected yet.
+    private static func isRunning(_ pid: Int32) -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_status != UInt32(SZOMB)
+    }
+
     @Test(arguments: ["polite", "stubborn"])
     func anOrphanEndsWithItsDescendants(_ manner: String) async throws {
         let fixture = try Fixture()
@@ -87,8 +94,8 @@ struct HarnessLeftoversTests {
         #expect(HarnessFixtures.isAlive(orphan.pid), "another chat's launch leaves it")
 
         await fixture.leftovers.end(chatId: chatId)
-        #expect(!HarnessFixtures.isAlive(orphan.pid))
-        #expect(!HarnessFixtures.isAlive(orphan.child))
+        #expect(!Self.isRunning(orphan.pid))
+        #expect(!Self.isRunning(orphan.child))
         #expect(fixture.leftovers.entries().isEmpty)
     }
 
@@ -102,7 +109,7 @@ struct HarnessLeftoversTests {
             orphans.append(orphan.pid)
         }
         await fixture.leftovers.end()
-        #expect(orphans.allSatisfy { !HarnessFixtures.isAlive($0) })
+        #expect(orphans.allSatisfy { !Self.isRunning($0) })
     }
 
     @Test func aReusedPidIsLeftAlone() async throws {
@@ -186,7 +193,7 @@ struct HarnessLeftoversTests {
         )
         _ = try await HarnessFixtures.collect(session.send(HarnessUserMessage(text: "hi"), context: context))
 
-        #expect(!HarnessFixtures.isAlive(orphan.pid) && !HarnessFixtures.isAlive(orphan.child))
+        #expect(!Self.isRunning(orphan.pid) && !Self.isRunning(orphan.child))
         let pid = try #require(await session.processId)
         func recorded() -> [Int32] {
             HarnessLeftovers.shared.entries().filter { $0.chatId == chatId }.map(\.process.pid)
