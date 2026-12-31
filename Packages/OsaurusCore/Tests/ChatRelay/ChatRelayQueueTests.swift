@@ -53,10 +53,9 @@ private final class QueueSink: ChatRelayDeliverySink {
         trust: AgentTurnTrust,
         done: @escaping @MainActor (HostTurnOutcome) -> Void
     ) {
-        started.append((chatId, trust))
         if answersLater {
             pending.append { outcome in
-                if outcome == .accepted { self.take(chatId, text) }
+                if outcome == .accepted { self.take(chatId, text, trust) }
                 done(outcome)
             }
             return
@@ -64,11 +63,12 @@ private final class QueueSink: ChatRelayDeliverySink {
         if gone.contains(chatId) { return done(.gone) }
         guard !busy.contains(chatId) else { return done(.busy) }
         if failing.contains(chatId) { return done(.failed) }
-        take(chatId, text)
+        take(chatId, text, trust)
         done(.accepted)
     }
 
-    private func take(_ chatId: UUID, _ text: String) {
+    private func take(_ chatId: UUID, _ text: String, _ trust: AgentTurnTrust) {
+        started.append((chatId, trust))
         turns[chatId, default: []].append(text)
         if savesTurns { saved[chatId, default: []].append(text) }
         if !alwaysFree { busy.insert(chatId) }
