@@ -1206,8 +1206,10 @@ public final class BackgroundTaskManager: ObservableObject {
         if let startCaller {
             guard
                 await AgentStartPolicy.permits(
-                    caller: startCaller, target: request.workspaceTarget == nil ? request.agentId : nil,
-                    text: request.prompt)
+                    caller: startCaller,
+                    target: request.workspaceTarget == nil ? request.agentId : nil,
+                    text: request.prompt
+                )
             else {
                 print("[BackgroundTaskManager] Refusing to start a more trusted agent without the owner's approval")
                 return nil

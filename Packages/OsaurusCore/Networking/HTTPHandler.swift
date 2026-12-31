@@ -2534,8 +2534,11 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 }
                 if plan.hasHighRiskChanges {
                     let answer = await ConfigApprovalService.requestOwnerApproval(
-                        source: L("the command line or an HTTP client"), changes: plan.summaryText(),
-                        risks: plan.risks, prune: prune)
+                        source: L("the command line or an HTTP client"),
+                        changes: plan.summaryText(),
+                        risks: plan.risks,
+                        prune: prune
+                    )
                     guard answer == .approved else {
                         let message =
                             answer == .denied

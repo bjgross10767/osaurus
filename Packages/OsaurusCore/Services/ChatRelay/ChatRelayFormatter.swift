@@ -85,7 +85,8 @@ public enum ChatRelayFormatter {
             heading = "📨 Reply from \"\(t)\" (chat id \(f), message id \(m)) to your message \(r)."
             ending = "No reply needed."
         } else {
-            let about = message.regarding.map { " about message \($0.uuidString.lowercased()), not a reply to it" } ?? ""
+            let about =
+                message.regarding.map { " about message \($0.uuidString.lowercased()), not a reply to it" } ?? ""
             heading = "📨 Message from \"\(t)\" (chat id \(f), message id \(m))\(about)."
             ending =
                 (message.replyNeeded ? "A reply is required. " : "No reply needed. ")
@@ -150,7 +151,8 @@ public enum ChatRelayFormatter {
             ]
             .joined(separator: "\n")
         case .declined:
-            let heading = "📨 Your message \(r ?? m) to \"\(t)\" (chat id \(f)) was not delivered: the owner of this Mac "
+            let heading =
+                "📨 Your message \(r ?? m) to \"\(t)\" (chat id \(f)) was not delivered: the owner of this Mac "
                 + "declined it. That chat's agent has a higher trust level than this one, so each message to it needs "
                 + "their approval. Do not send it again unless they ask."
             return [

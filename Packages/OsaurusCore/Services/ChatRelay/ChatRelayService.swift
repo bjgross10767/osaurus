@@ -322,8 +322,13 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
         ChatExecutionContext.withoutCallerIdentity {
             Task { @MainActor in
                 let answer = await AgentStartPolicy.ask(
-                    callerAgent: sender.agentId, callerLevel: sender.level, targetAgent: receiver.agentId,
-                    chatTitle: title, text: message.body, timeout: nil)
+                    callerAgent: sender.agentId,
+                    callerLevel: sender.level,
+                    targetAgent: receiver.agentId,
+                    chatTitle: title,
+                    text: message.body,
+                    timeout: nil
+                )
                 done(answer == .unanswered ? nil : answer == .allowed)
             }
         }
@@ -334,7 +339,10 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
     private var offered: [UUID: (text: String, turnId: UUID)] = [:]
 
     func wake(
-        chatId: UUID, text: String, trust: AgentTurnTrust, done: @escaping @MainActor (HostTurnOutcome) -> Void
+        chatId: UUID,
+        text: String,
+        trust: AgentTurnTrust,
+        done: @escaping @MainActor (HostTurnOutcome) -> Void
     ) {
         // Results kept there came first (an earlier version put messages there).
         guard !HostContinuationInbox.shared.hasEntries(for: chatId) else { return done(.busy) }

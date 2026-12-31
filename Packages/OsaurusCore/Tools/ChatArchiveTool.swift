@@ -105,8 +105,11 @@ enum ChatArchiveToggle {
             switch ChatAddressResolver.resolve(toRaw, among: toChange, senderId: nil) {
             case .resolved(let target):
                 if let refusal = ChatRelayToolResults.trustRefusal(
-                    chatId: target.id, caller: callerId, backend: backend, tool: tool)
-                {
+                    chatId: target.id,
+                    caller: callerId,
+                    backend: backend,
+                    tool: tool
+                ) {
                     return refusal
                 }
                 backend.setArchived(chatId: target.id, archived: archive)

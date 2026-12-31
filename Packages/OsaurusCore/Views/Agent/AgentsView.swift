@@ -2440,8 +2440,11 @@ struct AgentDetailView: View {
         }
         if !currentAgent.isBuiltIn {
             AgentTrustLevelSection(
-                agentId: agent.id, runtime: agentRuntime, allowsShell: claudeCodeConfig.allowShell,
-                onSave: showSaveIndicator)
+                agentId: agent.id,
+                runtime: agentRuntime,
+                allowsShell: claudeCodeConfig.allowShell,
+                onSave: showSaveIndicator
+            )
         }
         systemPromptSection
         emptyStateSection

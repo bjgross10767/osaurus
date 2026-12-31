@@ -215,7 +215,7 @@ public struct ConfigCommand: Command {
         if !apply {
             if let summary = response["summary"] as? String { print(summary) }
             if response["high_risk"] as? Bool == true {
-                print("\n! This plan contains high-risk changes — apply will require --yes and your approval in the Osaurus app.")
+                print("\n! This plan contains high-risk changes: apply needs --yes and your approval in the Osaurus app.")
             }
             exit(EXIT_SUCCESS)
         }

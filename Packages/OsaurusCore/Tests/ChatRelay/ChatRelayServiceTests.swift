@@ -29,12 +29,17 @@ private final class FakeSink: ChatRelayDeliverySink {
     }
     func agentLevel(_ agentId: UUID?) -> AgentTrustLevel { agentId.flatMap { levels[$0] } ?? .full }
     func askOwner(
-        _ message: ChatRelayMessage, sender: ChatRelaySender, receiver: ChatRelayReceiver,
+        _ message: ChatRelayMessage,
+        sender: ChatRelaySender,
+        receiver: ChatRelayReceiver,
         done: @escaping @MainActor (Bool?) -> Void
     ) { asked.append((message, done)) }
 
     func wake(
-        chatId: UUID, text: String, trust: AgentTurnTrust, done: @escaping @MainActor (HostTurnOutcome) -> Void
+        chatId: UUID,
+        text: String,
+        trust: AgentTurnTrust,
+        done: @escaping @MainActor (HostTurnOutcome) -> Void
     ) {
         started.append((chatId, trust))
         guard !refusesWake, !refusesWakeFor.contains(chatId) else { return done(.busy) }

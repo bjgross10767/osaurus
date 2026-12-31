@@ -87,10 +87,23 @@ enum ToolPermissionPromptService {
 
         func presentation(toolName: String) -> ToolApprovalPresentation {
             ToolApprovalPresentation(
-                toolName: toolName, title: title, icon: "person.badge.shield.checkmark", subtitle: subtitle,
-                reason: nil, summary: summary, preview: nil, rawPath: nil, targets: [], fullDetail: detail,
-                isShell: false, guarantees: [], risk: nil, leaseActionTitle: "", showsFullDetail: true,
-                allowTitle: L("Allow"))
+                toolName: toolName,
+                title: title,
+                icon: "person.badge.shield.checkmark",
+                subtitle: subtitle,
+                reason: nil,
+                summary: summary,
+                preview: nil,
+                rawPath: nil,
+                targets: [],
+                fullDetail: detail,
+                isShell: false,
+                guarantees: [],
+                risk: nil,
+                leaseActionTitle: "",
+                showsFullDetail: true,
+                allowTitle: L("Allow")
+            )
         }
     }
 

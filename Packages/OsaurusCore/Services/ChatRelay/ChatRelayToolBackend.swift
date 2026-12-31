@@ -176,7 +176,8 @@ struct LiveChatRelayToolBackend: ChatRelayToolBackend {
     func mayStart(agentId: UUID, by caller: UUID) -> Bool {
         AgentStartPolicy.mayStart(
             caller: AgentStartPolicy.trust(ofChat: caller)?.level,
-            target: AgentTrustStore.shared.level(asTarget: agentId)) == .allowed
+            target: AgentTrustStore.shared.level(asTarget: agentId)
+        ) == .allowed
     }
 
     func checkCanCreateChat(createdBy: UUID) throws {
@@ -265,9 +266,13 @@ enum ChatRelayToolResults {
     /// or nil when `caller` may change it. Its own chat it always may.
     @MainActor
     static func trustRefusal(
-        chatId: UUID, caller: UUID, backend: any ChatRelayToolBackend, tool: String
+        chatId: UUID,
+        caller: UUID,
+        backend: any ChatRelayToolBackend,
+        tool: String
     ) -> String? {
-        guard chatId != caller, !backend.mayStart(agentId: backend.agentId(ofChat: chatId) ?? Agent.defaultId, by: caller)
+        guard chatId != caller,
+            !backend.mayStart(agentId: backend.agentId(ofChat: chatId) ?? Agent.defaultId, by: caller)
         else { return nil }
         return ToolEnvelope.failure(
             kind: .rejected,

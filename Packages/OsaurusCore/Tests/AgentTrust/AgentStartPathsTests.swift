@@ -41,7 +41,8 @@ struct AgentStartPathsTests {
     /// Runs `start` and answers the card it raises. Returns whether one came
     /// up, and what `start` returned.
     private func answering<T: Sendable>(
-        _ outcome: ToolPermissionPromptService.PromptResolution, _ start: @escaping @MainActor () async -> T
+        _ outcome: ToolPermissionPromptService.PromptResolution,
+        _ start: @escaping @MainActor () async -> T
     ) async -> (asked: Bool, value: T) {
         let presenter: ToolPermissionPromptService.TestPresenter = { _, _, _ in }
         var finished = false
@@ -120,9 +121,11 @@ struct AgentStartPathsTests {
 
             let manager = EventManager.shared
             let event = OsaurusEvent(
-                name: "Trust probe", isEnabled: false,
+                name: "Trust probe",
+                isEnabled: false,
                 source: .schedule(ScheduleSourceConfig(frequency: .daily(hour: 3, minute: 0))),
-                action: .agent(AgentEventAction(target: .local(agents.high), instructions: "do it")))
+                action: .agent(AgentEventAction(target: .local(agents.high), instructions: "do it"))
+            )
             _ = await asAgent(agents.low) { manager.create(event).id }
             defer { _ = manager.delete(id: event.id) }
             #expect(AgentTrustStore.shared.level(ofAutomation: event.id) == .restricted)
@@ -133,11 +136,13 @@ struct AgentStartPathsTests {
             let caller = try #require(
                 await asAgent(agents.high) {
                     AgentStartPolicy.caller(of: self.request(to: agents.high, subscription: event.id))
-                })
+                }
+            )
             #expect(caller.trust?.level == .restricted)
             let fired = await answering(.denied) {
                 await BackgroundTaskManager.shared.dispatchChat(
-                    self.request(to: agents.high, source: .automation, subscription: event.id))?.id
+                    self.request(to: agents.high, source: .automation, subscription: event.id)
+                )?.id
             }
             #expect(fired.asked)
             #expect(fired.value == nil)
@@ -187,7 +192,8 @@ struct AgentStartPathsTests {
         try await withAgents { agents in
             #expect(
                 AgentStartPolicy.caller(of: request(to: agents.high, source: .plugin))
-                    == .agent(id: agents.high, trust: .full))
+                    == .agent(id: agents.high, trust: .full)
+            )
             let session = ChatSession()
             let chat = UUID()
             session.sessionId = chat
@@ -196,7 +202,8 @@ struct AgentStartPathsTests {
             defer { LiveChatSessionRegistry.shared.unregister(id: chat) }
             AgentTrustStore.shared.noteTurn(inChat: chat, startedWith: AgentTurnTrust(level: .restricted))
             #expect(
-                AgentStartPolicy.caller(of: request(to: agents.high, source: .plugin))?.trust?.level == .restricted)
+                AgentStartPolicy.caller(of: request(to: agents.high, source: .plugin))?.trust?.level == .restricted
+            )
         }
     }
 }

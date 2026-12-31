@@ -269,7 +269,10 @@ public enum ConfigApprovalService {
     /// Always the owner card, whatever chat is open: the caller holds a
     /// credential that answers the ordinary ones. Unanswered is refused.
     static func requestOwnerApproval(
-        source: String, changes: String, risks: [String], prune: Bool = false
+        source: String,
+        changes: String,
+        risks: [String],
+        prune: Bool = false
     ) async -> ConfigApprovalOutcome {
         var summary = L("These changes were not made in the app. High risk:")
         summary += "\n" + risks.map { "- \($0)" }.joined(separator: "\n")
@@ -279,9 +282,11 @@ public enum ConfigApprovalService {
                 title: L("Apply configuration changes?"),
                 subtitle: L("Requested by \(source)"),
                 summary: summary,
-                detail: changes),
+                detail: changes
+            ),
             toolName: "osaurus_config",
-            timeout: ownerTimeout)
+            timeout: ownerTimeout
+        )
         switch answer {
         case .allowed: return .approved
         case .denied: return .denied

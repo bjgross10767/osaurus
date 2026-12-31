@@ -119,7 +119,8 @@ enum AgentStartPolicy {
     /// starts that agent, so there is no message to put on a card.
     @MainActor
     static func mayBorrowPermission(of agentId: UUID) -> Bool {
-        mayStart(caller: currentCaller().trust?.level, target: AgentTrustStore.shared.level(asTarget: agentId)) == .allowed
+        mayStart(caller: currentCaller().trust?.level, target: AgentTrustStore.shared.level(asTarget: agentId))
+            == .allowed
     }
 
     /// What a workflow run's steps act with at most: an automation's level, or
@@ -134,13 +135,17 @@ enum AgentStartPolicy {
         } else if let agent = caller.agentID, caller.kind == .agent || caller.kind == .orchestrator {
             // Started from a task that no longer carries the agent.
             now = lowered(
-                AgentTrustStore.shared.level(asCaller: agent), inChat: caller.sessionID.flatMap(UUID.init(uuidString:)))
+                AgentTrustStore.shared.level(asCaller: agent),
+                inChat: caller.sessionID.flatMap(UUID.init(uuidString:))
+            )
         } else {
             now = nil
         }
         guard let before = caller.startTrust, let now else { return caller.startTrust ?? now }
         return AgentTurnTrust(
-            level: min(before.level, now.level), isLimited: before.isLimited || now.isLimited)
+            level: min(before.level, now.level),
+            isLimited: before.isLimited || now.isLimited
+        )
     }
 
     /// What the holder of an API key acts with: the owner's keys anything, an
@@ -158,7 +163,9 @@ enum AgentStartPolicy {
         let level = AgentTrustStore.shared.level(asCaller: agentId)
         let turns = AgentTrustStore.shared.loweredChats().filter { Self.agentId(ofChat: $0.key) == agentId }.values
         return AgentTurnTrust(
-            level: min(level, turns.map(\.level).min() ?? .full), isLimited: turns.contains(where: \.isLimited))
+            level: min(level, turns.map(\.level).min() ?? .full),
+            isLimited: turns.contains(where: \.isLimited)
+        )
     }
 
     /// Whether the running turn answers a reply nobody approved, so that
@@ -187,15 +194,24 @@ enum AgentStartPolicy {
             var callerId: UUID?
             if case .agent(let id, _) = caller { callerId = id }
             return await ask(
-                callerAgent: callerId, callerLevel: caller.trust?.level ?? .restricted, targetAgent: agentId,
-                chatTitle: nil, text: text, timeout: cardTimeout) == .allowed
+                callerAgent: callerId,
+                callerLevel: caller.trust?.level ?? .restricted,
+                targetAgent: agentId,
+                chatTitle: nil,
+                text: text,
+                timeout: cardTimeout
+            ) == .allowed
         }
     }
 
     /// The card: who wants to start whom, and the whole text.
     @MainActor
     static func ask(
-        callerAgent: UUID?, callerLevel: AgentTrustLevel, targetAgent: UUID?, chatTitle: String?, text: String,
+        callerAgent: UUID?,
+        callerLevel: AgentTrustLevel,
+        targetAgent: UUID?,
+        chatTitle: String?,
+        text: String,
         timeout: Duration?
     ) async -> ToolPermissionPromptService.OwnerCardAnswer {
         let caller = name(callerAgent) ?? L("An unknown agent")
@@ -210,9 +226,11 @@ enum AgentStartPolicy {
                 title: L("Let \(caller) start \(target)?"),
                 subtitle: L("A less trusted agent wants to start a more trusted one."),
                 summary: summary,
-                detail: text),
+                detail: text
+            ),
             toolName: "agent_start",
-            timeout: timeout)
+            timeout: timeout
+        )
     }
 
     /// Names are the agents' own, so they are kept to one line on the card.

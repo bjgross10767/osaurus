@@ -10,10 +10,15 @@ import Testing
 @MainActor
 struct OwnerCardTests {
     private static let card = ToolPermissionPromptService.OwnerCard(
-        title: "Title", subtitle: "Subtitle", summary: "Summary", detail: "The full text")
+        title: "Title",
+        subtitle: "Subtitle",
+        summary: "Summary",
+        detail: "The full text"
+    )
 
     private func raise(
-        timeout: Duration? = nil, bind: (@escaping () -> Task<ToolPermissionPromptService.OwnerCardAnswer, Never>)
+        timeout: Duration? = nil,
+        bind: (@escaping () -> Task<ToolPermissionPromptService.OwnerCardAnswer, Never>)
             -> Task<ToolPermissionPromptService.OwnerCardAnswer, Never> = { $0() }
     ) async throws -> (id: UUID, task: Task<ToolPermissionPromptService.OwnerCardAnswer, Never>) {
         let presenter: ToolPermissionPromptService.TestPresenter = { _, _, _ in }
@@ -21,7 +26,10 @@ struct OwnerCardTests {
             bind {
                 Task { @MainActor in
                     await ToolPermissionPromptService.requestOwnerCard(
-                        Self.card, toolName: "owner_card_probe", timeout: timeout)
+                        Self.card,
+                        toolName: "owner_card_probe",
+                        timeout: timeout
+                    )
                 }
             }
         }
@@ -70,13 +78,17 @@ struct OwnerCardTests {
             let answerer = ToolPermissionPromptService.OwnerAnswerer(keyId: "key", transport: .loopback)
             #expect(
                 ToolPermissionPromptService.resolveFromOwnerAPI(id: id, outcome: .allowOnce, answeredBy: answerer)
-                    == nil)
+                    == nil
+            )
             #expect(!ToolPermissionPromptService.resolveFromTerminal(id: id, session: "term", outcome: .allowOnce))
             #expect(!ToolPermissionPromptService.resolveFromSyncedDevice(id: id, scope: "scope", outcome: .allowOnce))
             for surface in [AttentionSurface.phone, .push, .desktop, .api] {
                 #expect(
                     !AttentionCenter.shared.resolve(
-                        id: id, with: AttentionResolution(outcome: .approved, surface: surface)))
+                        id: id,
+                        with: AttentionResolution(outcome: .approved, surface: surface)
+                    )
+                )
             }
             #expect(ToolPermissionPromptService.presentedPromptIDForTesting == id)
             // Even a grant the center would take from inside the app is no Allow.

@@ -177,7 +177,7 @@ struct ToolPermissionView: View {
                     command: command,
                     collapsedHeight: presentation.showsFullDetail ? .infinity : 128
                 )
-                    .accessibilityIdentifier("toolPermission.fullDetail")
+                .accessibilityIdentifier("toolPermission.fullDetail")
             } else {
                 arguments
             }
@@ -256,9 +256,13 @@ struct ToolPermissionView: View {
             SettingsButton(.secondary, "Deny", help: L("Esc"), action: onDeny)
                 .accessibilityIdentifier("toolPermission.deny")
             SettingsButton(
-                .primary, presentation.allowTitle ?? L("Run once"), verbatim: true, help: L("Return"), action: onAllow
+                .primary,
+                presentation.allowTitle ?? L("Run once"),
+                verbatim: true,
+                help: L("Return"),
+                action: onAllow
             )
-                .accessibilityIdentifier("toolPermission.runOnce")
+            .accessibilityIdentifier("toolPermission.runOnce")
         }
         .padding(.horizontal, theme.settingsSheetInset)
         .padding(.vertical, theme.space.s16)

@@ -19,7 +19,8 @@ struct AgentTrustStoreTests {
             for target in AgentTrustLevel.allCases {
                 #expect(
                     AgentStartPolicy.mayStart(caller: caller, target: target)
-                        == (target <= caller ? .allowed : .askOwner))
+                        == (target <= caller ? .allowed : .askOwner)
+                )
             }
             #expect(AgentStartPolicy.mayStart(caller: nil, target: caller) == .refused)
         }
@@ -94,7 +95,8 @@ struct AgentTrustStoreTests {
         store.noteTurn(inChat: chat, startedWith: .full)
         #expect(
             AgentTrustStore(directory: folder).turnTrust(ofChat: chat)
-                == AgentTurnTrust(level: .restricted, isLimited: false))
+                == AgentTurnTrust(level: .restricted, isLimited: false)
+        )
         store.notePersonTurn(inChat: chat)
         #expect(store.turnTrust(ofChat: chat) == nil)
     }

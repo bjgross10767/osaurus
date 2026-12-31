@@ -121,8 +121,11 @@ public final class ChatSetProjectTool: OsaurusTool, PermissionedTool, @unchecked
                 return Self.notFound(toRaw, tool)
             }
             if let refusal = ChatRelayToolResults.trustRefusal(
-                chatId: target.id, caller: callerId, backend: backend, tool: tool)
-            {
+                chatId: target.id,
+                caller: callerId,
+                backend: backend,
+                tool: tool
+            ) {
                 return refusal
             }
 

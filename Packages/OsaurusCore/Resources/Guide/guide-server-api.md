@@ -106,7 +106,7 @@ The declarative configuration surface (see the Declarative Configuration topic) 
 
 - `GET /admin/config/export` — the current setup as a YAML document (never contains secrets).
 - `POST /admin/config/plan` — body `{"yaml": "<document>"}` (or `{"template": "<name>"}`), optional `"prune": true`; returns the diff without changing anything.
-- `POST /admin/config/apply` — same body; high-risk changes return `409` with the risk list until re-sent with `"confirm_high_risk": true`. That only asks: a card opens in Osaurus on this Mac, and nothing is applied until someone clicks **Allow** on it. Declined, or not answered within 5 minutes, returns `403` and changes nothing. No key, phone or API call can answer this card.
+- `POST /admin/config/apply`: same body; high-risk changes return `409` with the risk list until re-sent with `"confirm_high_risk": true`. That only asks: a card opens in Osaurus on this Mac, and nothing is applied until someone clicks **Allow** on it. Declined, or not answered within 5 minutes, returns `403` and changes nothing. No key, phone or API call can answer this card.
 
 Unlike other admin routes, these are strictly restricted to local (loopback) callers — an access key never admits a remote caller, even with network exposure on. Local callers also need a key or the command's approval. The `osaurus config` CLI wraps these endpoints; it uses its approval from Osaurus (see below), or `--access-key KEY` / `OSAURUS_API_KEY` when given.
 

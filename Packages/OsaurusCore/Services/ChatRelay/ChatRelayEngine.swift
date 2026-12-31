@@ -22,7 +22,11 @@ protocol ChatRelayDeliverySink: AnyObject {
     /// when the turn is really in the chat.
     /// `trust` is what the turn is started with.
     func wake(
-        chatId: UUID, text: String, trust: AgentTurnTrust, done: @escaping @MainActor (HostTurnOutcome) -> Void)
+        chatId: UUID,
+        text: String,
+        trust: AgentTurnTrust,
+        done: @escaping @MainActor (HostTurnOutcome) -> Void
+    )
     /// Who `chatId` acts as now, nil when the chat is unknown.
     func sender(_ chatId: UUID) -> ChatRelaySender?
     /// The agent that would take a message to `chatId`.
@@ -30,8 +34,11 @@ protocol ChatRelayDeliverySink: AnyObject {
     /// Asks the owner to allow `message`. `done` gets nil when nobody
     /// answered; the message then waits and is asked about again.
     func askOwner(
-        _ message: ChatRelayMessage, sender: ChatRelaySender, receiver: ChatRelayReceiver,
-        done: @escaping @MainActor (Bool?) -> Void)
+        _ message: ChatRelayMessage,
+        sender: ChatRelaySender,
+        receiver: ChatRelayReceiver,
+        done: @escaping @MainActor (Bool?) -> Void
+    )
     /// Which of `texts` (by message id) are in `chatId`'s stored transcript,
     /// where a crash can't lose them. Nil when it can't be read now.
     func findSaved(
@@ -546,8 +553,10 @@ final class ChatRelayEngine {
                 continue
             }
             let returned = returnedMessage(
-                item.message, attempts: failed ? item.failedAttempts : nil,
-                notice: declined ? .declined : .undeliverable)
+                item.message,
+                attempts: failed ? item.failedAttempts : nil,
+                notice: declined ? .declined : .undeliverable
+            )
             state.queued.append(
                 ChatRelayQueuedMessage(
                     message: returned,
@@ -578,7 +587,8 @@ final class ChatRelayEngine {
 
     /// Records why `receiver`'s first message waits.
     private func setReason(_ reason: ChatRelayQueueReason, for receiver: UUID) {
-        guard let index = state.queued.firstIndex(where: {
+        guard
+            let index = state.queued.firstIndex(where: {
                 $0.message.toChatId == receiver && !$0.handedOver && !$0.awaitsOwner
             }),
             state.queued[index].reason != reason

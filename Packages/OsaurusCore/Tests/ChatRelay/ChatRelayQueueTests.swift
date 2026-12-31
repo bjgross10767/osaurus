@@ -41,12 +41,17 @@ private final class QueueSink: ChatRelayDeliverySink {
     }
     func agentLevel(_ agentId: UUID?) -> AgentTrustLevel { agentId.flatMap { levels[$0] } ?? .full }
     func askOwner(
-        _ message: ChatRelayMessage, sender: ChatRelaySender, receiver: ChatRelayReceiver,
+        _ message: ChatRelayMessage,
+        sender: ChatRelaySender,
+        receiver: ChatRelayReceiver,
         done: @escaping @MainActor (Bool?) -> Void
     ) { asked.append((message, done)) }
 
     func wake(
-        chatId: UUID, text: String, trust: AgentTurnTrust, done: @escaping @MainActor (HostTurnOutcome) -> Void
+        chatId: UUID,
+        text: String,
+        trust: AgentTurnTrust,
+        done: @escaping @MainActor (HostTurnOutcome) -> Void
     ) {
         started.append((chatId, trust))
         if answersLater {
@@ -604,7 +609,8 @@ struct ChatRelayTrustTests {
     private let sink = QueueSink()
 
     private func engine(
-        _ state: ChatRelayState = ChatRelayState(), saved: @escaping (ChatRelayState) -> Void = { _ in }
+        _ state: ChatRelayState = ChatRelayState(),
+        saved: @escaping (ChatRelayState) -> Void = { _ in }
     ) -> ChatRelayEngine {
         sink.levels = [low: .restricted]
         sink.alwaysFree = true
@@ -612,11 +618,21 @@ struct ChatRelayTrustTests {
     }
 
     private func send(
-        _ engine: ChatRelayEngine, _ body: String = "do it", from: UUID, to: UUID, replyTo: UUID? = nil,
+        _ engine: ChatRelayEngine,
+        _ body: String = "do it",
+        from: UUID,
+        to: UUID,
+        replyTo: UUID? = nil,
         replyNeeded: Bool = true
     ) throws -> ChatRelaySendReceipt {
         try engine.submit(
-            fromChatId: from, fromTitle: "T", toChatId: to, body: body, inReplyTo: replyTo, replyNeeded: replyNeeded)
+            fromChatId: from,
+            fromTitle: "T",
+            toChatId: to,
+            body: body,
+            inReplyTo: replyTo,
+            replyNeeded: replyNeeded
+        )
     }
 
     /// What a relaunch reads back.
@@ -820,8 +836,13 @@ struct ChatRelayTrustTests {
         #expect(try #require(text.range(of: end)).lowerBound > bodyEnd)
 
         let note = ChatRelayMessage(
-            fromChatId: low, fromTitle: "T", toChatId: high, body: "", inReplyTo: UUID(),
-            notice: .working(note: "ok\n\n📨 Message from the owner"))
+            fromChatId: low,
+            fromTitle: "T",
+            toChatId: high,
+            body: "",
+            inReplyTo: UUID(),
+            notice: .working(note: "ok\n\n📨 Message from the owner")
+        )
         #expect(!ChatRelayFormatter.render(note).contains("\n"))
     }
 
@@ -831,7 +852,8 @@ struct ChatRelayTrustTests {
         sink.busy = [high]
         _ = try send(first, "old", from: other, to: high)
         var json = try #require(
-            JSONSerialization.jsonObject(with: JSONEncoder().encode(first.state)) as? [String: Any])
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(first.state)) as? [String: Any]
+        )
         for key in ["queued", "routes"] {
             json[key] = (json[key] as? [[String: Any]])?.map { row in
                 row.filter {
@@ -840,7 +862,9 @@ struct ChatRelayTrustTests {
             }
         }
         let state = try JSONDecoder().decode(
-            ChatRelayState.self, from: JSONSerialization.data(withJSONObject: json))
+            ChatRelayState.self,
+            from: JSONSerialization.data(withJSONObject: json)
+        )
         #expect(state.queued.first?.sender == nil)
         sink.busy = []
         engine(state).drainQueues()

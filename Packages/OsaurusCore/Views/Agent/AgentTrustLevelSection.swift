@@ -53,9 +53,13 @@ struct AgentTrustLevelSection: View {
     static func explanation(of level: AgentTrustLevel) -> String {
         switch level {
         case .restricted:
-            return L("May start and message only Restricted agents. For any other agent, you are asked for each message.")
+            return L(
+                "May start and message only Restricted agents. For any other agent, you are asked for each message."
+            )
         case .standard:
-            return L("May start and message Restricted and Standard agents. For a Full agent, you are asked for each message.")
+            return L(
+                "May start and message Restricted and Standard agents. For a Full agent, you are asked for each message."
+            )
         case .full: return L("May start and message every agent without asking.")
         }
     }

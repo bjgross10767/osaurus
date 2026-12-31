@@ -99,16 +99,31 @@ struct ChatRelayDeliveryTests {
             // Nobody the relay knows, so below the Default agent.
             let stranger = UUID()
             let held = try ChatRelayService.shared.send(
-                fromChatId: stranger, fromTitle: "S", toChatId: id, body: "run it", inReplyTo: nil)
+                fromChatId: stranger,
+                fromTitle: "S",
+                toChatId: id,
+                body: "run it",
+                inReplyTo: nil
+            )
             #expect(held.delivery == .queued(position: 1, reason: .approval))
             #expect(count(held, in: session) == 0)
             #expect(savedQueue() == [held.message.id])
             #expect(ChatRelayService.shared.waitingCount(for: id) == 1)
 
             let question = try ChatRelayService.shared.send(
-                fromChatId: id, fromTitle: "Me", toChatId: stranger, body: "which?", inReplyTo: nil)
+                fromChatId: id,
+                fromTitle: "Me",
+                toChatId: stranger,
+                body: "which?",
+                inReplyTo: nil
+            )
             let reply = try ChatRelayService.shared.send(
-                fromChatId: stranger, fromTitle: "S", toChatId: id, body: "blue", inReplyTo: question.message.id)
+                fromChatId: stranger,
+                fromTitle: "S",
+                toChatId: id,
+                body: "blue",
+                inReplyTo: question.message.id
+            )
             #expect(reply.delivery == .delivered)
             #expect(AgentTrustStore.shared.turnTrust(ofChat: id) == AgentTurnTrust(level: .restricted, isLimited: true))
             ChatExecutionContext.$currentSessionId.withValue(id.uuidString) {

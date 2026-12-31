@@ -170,7 +170,9 @@ public final class PendingImportProcessor {
                             .flatMap { bundle.agent(named: $0.name)?.mcpServers ?? [] }
                         await waitForServers(named: servers)
                     }
-                    items.append(await install(op, bundle: bundle, request: request, consent: consent, receipts: &receipts))
+                    items.append(
+                        await install(op, bundle: bundle, request: request, consent: consent, receipts: &receipts)
+                    )
                     saveReceipts(receipts)
                 }
             } catch {
@@ -209,7 +211,10 @@ public final class PendingImportProcessor {
     /// Asks the owner about the high-risk items of `installs`, once for the
     /// whole request. `--yes` only gets the owner asked.
     private func highRiskConsent(
-        _ installs: [ImportOperation], bundle: OsaurusBundle, request: ImportRequest, receipts: [ImportReceipt]
+        _ installs: [ImportOperation],
+        bundle: OsaurusBundle,
+        request: ImportRequest,
+        receipts: [ImportReceipt]
     ) async -> HighRiskConsent {
         guard request.confirmHighRisk else { return HighRiskConsent(refusal: "Re-run with --yes.") }
         let changing = installs.filter { op in
@@ -220,7 +225,8 @@ public final class PendingImportProcessor {
             return item.decision == .create || item.decision == .replace
         }
         let risks = bundle.risks(
-            for: changing.map { BundleItemRef(kind: $0.kind, name: $0.name, explicit: $0.explicit) })
+            for: changing.map { BundleItemRef(kind: $0.kind, name: $0.name, explicit: $0.explicit) }
+        )
         let unanswered = "Nobody allowed it in the Osaurus app on this Mac in time."
         guard !risks.isEmpty else { return HighRiskConsent(refusal: unanswered) }
         let changes = changing.map { "\($0.kind.rawValue): \($0.name)" }.joined(separator: "\n")
@@ -550,8 +556,11 @@ public final class PendingImportProcessor {
     // MARK: - Install / update
 
     private func install(
-        _ op: ImportOperation, bundle: OsaurusBundle, request: ImportRequest,
-        consent: HighRiskConsent, receipts: inout [ImportReceipt]
+        _ op: ImportOperation,
+        bundle: OsaurusBundle,
+        request: ImportRequest,
+        consent: HighRiskConsent,
+        receipts: inout [ImportReceipt]
     ) async -> ImportItemResult {
         func result(_ status: ImportItemStatus, _ message: String?, pending: [String]? = nil, name: String? = nil)
             -> ImportItemResult
@@ -607,7 +616,9 @@ public final class PendingImportProcessor {
         let risks = bundle.risks(for: [BundleItemRef(kind: op.kind, name: op.name, explicit: op.explicit)])
         if !consent.allowed.isSuperset(of: risks) {
             return result(
-                .failed, "High-risk change not confirmed: \(risks.joined(separator: "; ")). \(consent.refusal)")
+                .failed,
+                "High-risk change not confirmed: \(risks.joined(separator: "; ")). \(consent.refusal)"
+            )
         }
 
         var receipt =
