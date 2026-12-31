@@ -11262,10 +11262,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 return
             }
 
-            let reachesDefaultAgent = await MainActor.run {
-                DispatchSessionContinuation.reachesDefaultAgent(agentId, holdsAllAgentsKey: mayAttach)
-            }
-            if !isLoopback, !reachesDefaultAgent,
+            if !isLoopback,
                 let rejection = Agent.rejectBuiltInForExternalSurface(
                     agentId,
                     source: "http/agents/dispatch"
@@ -11383,8 +11380,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                             sessionId: id,
                             agentId: agentId,
                             prompt: prompt,
-                            callerOwnsThisMac: ownerCaller,
-                            reachesDefaultAgent: reachesDefaultAgent
+                            callerOwnsThisMac: ownerCaller
                         )
                     }
                     if refusal == nil { continuedSessionId = id }
@@ -11416,7 +11412,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 }
             }
 
-            var request: DispatchRequest
+            let request: DispatchRequest
             if let continuedSessionId {
                 request = await MainActor.run {
                     DispatchSessionContinuation.request(
@@ -11441,16 +11437,14 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                 fresh.attachments = attachments
                 request = fresh
             }
-            request.reachesDefaultAgent = reachesDefaultAgent
-            let dispatched = request
 
             let handle: DispatchHandle?
             if Self.shouldBindExternalSurfaceForDispatch(isLoopback: isLoopback) {
                 handle = await ChatExecutionContext.$isExternalSurface.withValue(true) {
-                    await BackgroundTaskManager.shared.dispatchChat(dispatched)
+                    await BackgroundTaskManager.shared.dispatchChat(request)
                 }
             } else {
-                handle = await BackgroundTaskManager.shared.dispatchChat(dispatched)
+                handle = await BackgroundTaskManager.shared.dispatchChat(request)
             }
             let responseBody: String
             let status: HTTPResponseStatus
@@ -11485,8 +11479,7 @@ final class HTTPHandler: ChannelInboundHandler, Sendable {
                     DispatchSessionContinuation.refusalAfterDispatchFailed(
                         sessionId: continuedSessionId,
                         agentId: agentId,
-                        prompt: prompt,
-                        reachesDefaultAgent: reachesDefaultAgent
+                        prompt: prompt
                     )
                 }
                 responseBody = refusal.bodyJSON

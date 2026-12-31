@@ -95,7 +95,7 @@ default_agent:
 
 ## Scope and security
 
-- **In-app only.** The Orchestrator is never exposed on external surfaces: `POST /agents/{id}/run` and `/agents/{id}/dispatch` reject `Agent.defaultId` with `built_in_agent_not_exposable`. The one exception is a dispatch with the owner's all-agents key while the Orchestrator runs on a harness (docs/MOBILE_PROTOCOL.md). Only your saved custom agents are reachable over HTTP, plugins, or schedulers.
+- **In-app only.** The Orchestrator is never exposed on external surfaces: `POST /agents/{id}/run` and `/agents/{id}/dispatch` reject `Agent.defaultId` with `built_in_agent_not_exposable`. Only your saved custom agents are reachable over HTTP, plugins, or schedulers.
 - **Routing only.** The Orchestrator's tool surface (`ToolRegistry.ToolSurface.orchestrator`) is `orchestratorRoutingToolNames`. File tools (reading included), shell, `share_artifact`, the configure tools (`osaurus_config`, `osaurus_inspect`, `osaurus_help`) and the Apple app tools are additionally listed in `orchestratorExcludedToolNames`, so not even a ticked manual name or a session load puts one in its schema.
 - **Spawn pool is default-on for custom agents.** Existing custom agents are seeded into the Orchestrator's spawn pool once, and newly created agents are added automatically (`SubagentConfiguration.spawnableAgentIDs` / `AgentManager.registerInDefaultSpawnPool`). Removals in Settings → Agents → Delegation persist.
 

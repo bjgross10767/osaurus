@@ -1181,12 +1181,7 @@ public final class BackgroundTaskManager: ObservableObject {
                 workspaceDispatchRefusals[ref] = message
                 return nil
             }
-        } else if request.syncReviewerScope == nil, request.hostTurn == nil,
-            !DispatchSessionContinuation.reachesDefaultAgent(
-                request.agentId,
-                holdsAllAgentsKey: request.reachesDefaultAgent
-            )
-        {
+        } else if request.syncReviewerScope == nil, request.hostTurn == nil {
             // Background dispatch is an external surface (HTTP / plugins /
             // schedules). Built-in agents (the Default agent) are only
             // reachable from the in-app Chat — refuse to route any non-Chat
@@ -1195,7 +1190,6 @@ public final class BackgroundTaskManager: ObservableObject {
             // of the user's own synced devices (only `SyncHostRunner` sets
             // `syncReviewerScope`) is the in-app Chat on that device, and one
             // continued with a host turn (`HostTurnDelivery`) is this Mac's.
-            // The owner's key may message the Default agent on a harness.
             if Agent.rejectBuiltInForExternalSurface(
                 request.agentId,
                 source: "background/dispatchChat"
@@ -2166,9 +2160,9 @@ public final class BackgroundTaskManager: ObservableObject {
         // continue a stored session, so they never get here. The historical `?? Agent.defaultId` fallback
         // would silently route anonymous traffic to the built-in Default
         // agent — we keep the precondition explicit instead of restoring
-        // the fallback. Only the owner's key names the Default agent.
+        // the fallback.
         precondition(
-            request.agentId != nil && (request.agentId != Agent.defaultId || request.reachesDefaultAgent),
+            request.agentId != nil && request.agentId != Agent.defaultId,
             "BackgroundTaskManager.createContext invoked with nil or default agentId; dispatchChat should have rejected the request."
         )
         let folder = Self.resolveDispatchFolder(for: request)
