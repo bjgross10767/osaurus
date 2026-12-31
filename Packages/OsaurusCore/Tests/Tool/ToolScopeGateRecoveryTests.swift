@@ -466,6 +466,8 @@ struct ToolScopeGateRecoveryTests {
     }
 
     private func runAsOrchestrator(_ name: String) async throws -> [String: Any]? {
+        // The app does this at launch; without it no settings tool is known.
+        ConfigurationDomainBootstrap.registerBuiltIns()
         let scope = orchestratorScope()
         let result = try await ChatExecutionContext.$currentAgentId.withValue(Agent.defaultId) {
             try await ChatExecutionContext.$toolExecutionScope.withValue(scope) {
