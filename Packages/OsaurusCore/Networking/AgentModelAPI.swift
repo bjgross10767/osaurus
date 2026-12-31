@@ -466,7 +466,8 @@ enum AgentModelAPI {
         AgentModelChanges.from(nil) {
             if changesRuntime || option != nil { manager.applyHarnessPick(option, for: agentId) }
             if option == nil, let model = pick.model, ownModel != model {
-                manager.updateDefaultModel(for: agentId, model: model)
+                // As in the Mac's picker, a pick never locks the agent.
+                manager.updateLastUsedModel(for: agentId, model: model)
             }
         }
         // Not on disk, it would be gone after a restart: undone, on record too.
@@ -501,7 +502,8 @@ enum AgentModelAPI {
         item.isLikelyChatCapable && item.isMLXFormat && !item.isRetiredBundle
     }
 
-    /// Whether Lock Model would hold the agent if it ran on its own loop.
+    /// Whether the model set in its settings would hold the agent if it ran on
+    /// its own loop.
     @MainActor
     private static func locksOnOwnLoop(_ agentId: UUID) -> Bool {
         guard var agent = AgentManager.shared.agent(for: agentId) else { return false }

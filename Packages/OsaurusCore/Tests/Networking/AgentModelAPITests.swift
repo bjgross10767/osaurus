@@ -100,7 +100,7 @@ struct AgentModelAPITests {
 
         init() {
             var agent = AgentManager.newCustomAgentRecord(name: "Agent model \(UUID().uuidString)")
-            agent.defaultModel = "agent-model/a"
+            agent.lastUsedModel = "agent-model/a"
             agent.claudeCode = ClaudeCodeAgentConfig(model: "opus", effort: "high")
             agentId = agent.id
             // The shared one checks each runtime that is added.
@@ -299,7 +299,8 @@ struct AgentModelAPITests {
             let previous = try #require(object["previous"] as? [String: Any])
             #expect(previous["model"] as? String == "agent-model/a" && previous["label"] as? String == "Model A")
             #expect(previous["runtime_id"] is NSNull)
-            #expect(f.agent.defaultModel == "agent-model/b")
+            #expect(f.agent.lastUsedModel == "agent-model/b" && f.agent.defaultModel == nil)
+            #expect(object["locked"] as? Bool == false, "a pick never locks")
 
             let again = try Fixture.object(await f.put(nil, "agent-model/b"), 200)
             #expect(again["previous"] is NSNull)
@@ -313,7 +314,7 @@ struct AgentModelAPITests {
             #expect(object["model"] as? String == "haiku" && object["provider"] as? String == "Claude Test")
             #expect((object["previous"] as? [String: Any])?["model"] as? String == "opus")
             #expect(f.agent.claudeCode == ClaudeCodeAgentConfig(model: "haiku", effort: "high"), "nothing else changes")
-            #expect(f.agent.defaultModel == "agent-model/a")
+            #expect(f.agent.lastUsedModel == "agent-model/a")
 
             // Set already: fine, whatever the runtime's state.
             await f.states([f.claude.id: .needsSignIn])
@@ -368,7 +369,9 @@ struct AgentModelAPITests {
 
     @Test func aLockedAgent_keepsItsModel() async throws {
         try await withFixture { f in
-            f.change { $0.modelLocked = true }
+            AgentModelChanges.from(nil) {
+                AgentManager.shared.updateDefaultModel(for: f.agentId, model: "agent-model/a")
+            }
             let object = try await f.get()
             #expect(object["locked"] as? Bool == true)
             #expect((object["runtimes"] as? [Any])?.isEmpty == true)
@@ -384,6 +387,63 @@ struct AgentModelAPITests {
             #expect(f.agent.runtime == .harness(f.claude.id) && f.agent.defaultModel == "agent-model/a")
             _ = try Fixture.object(await f.put(nil, "agent-model/a"), 200)
             #expect(f.agent.runtime == nil)
+        }
+    }
+
+    /// A saved agent as the builds before the model lock wrote it: the last
+    /// pick in `defaultModel`, Lock Model off. Neither chats nor the phone may
+    /// find it locked.
+    @Test func anUpgradedAgent_stillSwitchesPerChat() async throws {
+        try await withFixture { f in
+            let file = OsaurusPaths.agents().appendingPathComponent("\(f.agentId.uuidString).json")
+            #expect(AgentStore.isSaved(f.agentId), "its last write is done")
+            for lock in [nil, false] as [Bool?] {
+                var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+                json["defaultModel"] = "agent-model/a"
+                json["modelLocked"] = lock
+                json["lastUsedModel"] = nil
+                try JSONSerialization.data(withJSONObject: json).write(to: file, options: .atomic)
+                let old = try AgentStore.loadPersisted(id: f.agentId)
+                AgentModelChanges.from(nil) { AgentManager.shared.update(old) }
+                #expect(AgentManager.shared.lockedModel(for: f.agentId) == nil)
+                #expect(try await f.get()["model"] as? String == "agent-model/a", "it keeps its model")
+
+                let phone = PhoneChat(agent: f.agentId)
+                phone.session.applyPickerItems(f.items)
+                #expect(phone.session.pinModelForRun("agent-model/a"))
+                phone.session.save()
+                let sibling = try f.chat(model: "agent-model/a")
+                // In the chat's own picker, then from the phone in another chat.
+                phone.session.selectedModel = "agent-model/b"
+                phone.session.save()
+                #expect(f.agent.lastUsedModel == "agent-model/b" && f.agent.defaultModel == nil)
+                _ = try Fixture.object(await f.put(nil, "agent-model/a", chat: sibling.id), 200)
+                #expect(f.agent.lastUsedModel == "agent-model/a" && f.agent.defaultModel == nil)
+                let other = await ChatSessionStore.loadAsync(id: phone.id)
+                #expect(other?.selectedModel == "agent-model/b", "it keeps its own")
+                let stored = try AgentStore.loadPersisted(id: f.agentId)
+                #expect(AgentManager.lockedModel(of: stored) == nil, "nor after a restart")
+            }
+        }
+    }
+
+    @Test func aModelSetInTheSettings_locksEveryChat() async throws {
+        try await withFixture { f in
+            let phone = PhoneChat(agent: f.agentId)
+            phone.session.applyPickerItems(f.items)
+            _ = try Fixture.object(await f.put(nil, "agent-model/b"), 200)
+            AgentManager.shared.updateDefaultModel(for: f.agentId, model: "agent-model/a")
+            #expect(phone.session.pinModelForRun("agent-model/b") == false)
+            #expect(phone.session.selectedModel == "agent-model/a")
+            #expect(try await f.get()["locked"] as? Bool == true)
+            self.expect(await f.put(nil, "agent-model/b"), 409, "model_locked")
+            let stored = try AgentStore.loadPersisted(id: f.agentId)
+            #expect(AgentManager.lockedModel(of: stored) == "agent-model/a", "also after a restart")
+
+            // Back to "Chosen in each chat": the phone can pick again.
+            AgentManager.shared.updateDefaultModel(for: f.agentId, model: nil)
+            _ = try Fixture.object(await f.put(nil, "agent-model/b"), 200)
+            #expect(AgentManager.shared.lockedModel(for: f.agentId) == nil)
         }
     }
 
@@ -415,12 +475,12 @@ struct AgentModelAPITests {
             phone.session.save()
             _ = try Fixture.object(await f.put(nil, "agent-model/b", chat: phone.id), 200)
             #expect(phone.session.selectedModel == "agent-model/b")
-            // Someone changes the agent's default afterwards: the chat keeps its pick.
-            AgentManager.shared.updateDefaultModel(for: f.agentId, model: "agent-model/a")
+            // Someone picks another model for the agent afterwards: the chat keeps its pick.
+            AgentManager.shared.updateLastUsedModel(for: f.agentId, model: "agent-model/a")
             let more = f.items + [ModelPickerItem(id: "agent-model/c", displayName: "Model C", source: .local)]
             phone.session.applyPickerItems(more)
             #expect(phone.session.selectedModel == "agent-model/b")
-            #expect(f.agent.defaultModel == "agent-model/a", "following a pick never writes the agent")
+            #expect(f.agent.lastUsedModel == "agent-model/a", "following a pick never writes the agent")
         }
     }
 
@@ -592,7 +652,7 @@ struct AgentModelAPITests {
                     f.change {
                         $0.runtime = start.map(AgentRuntime.harness)
                         $0.claudeCode?.model = "opus"
-                        $0.defaultModel = "agent-model/a"
+                        $0.lastUsedModel = "agent-model/a"
                     }
                     let from = try await f.get()
                     let object = try Fixture.object(await f.put(place.runtime, place.model), 200)
@@ -604,7 +664,7 @@ struct AgentModelAPITests {
                     }
                     #expect(f.agent.runtime == place.runtime.map(AgentRuntime.harness))
                     let stored = AgentStore.load(id: f.agentId)
-                    #expect(stored?.runtime == f.agent.runtime && stored?.defaultModel == f.agent.defaultModel)
+                    #expect(stored?.runtime == f.agent.runtime && stored?.lastUsedModel == f.agent.lastUsedModel)
                     let record = try #require(try self.records().last)
                     #expect((record["old"] as? [String: Any])?["runtime_id"] as? String == start?.uuidString)
                     for key in ["runtime_id", "model", "label", "provider"] {
@@ -691,7 +751,7 @@ struct AgentModelAPITests {
             let onto = try await change(f.claude.id, "haiku")
             #expect(onto == ["runtime", "claudeCode.model"])
             let back = try await change(nil, "agent-model/b")
-            #expect(back == ["runtime", "defaultModel"])
+            #expect(back == ["runtime", "lastUsedModel"])
         }
     }
 
@@ -716,7 +776,7 @@ struct AgentModelAPITests {
             }
             #expect(long.count == 200)
             #expect(ChatSessionsManager.shared.session(for: chat.id)?.selectedModel == long)
-            #expect(f.agent.defaultModel == "agent-model/b")
+            #expect(f.agent.lastUsedModel == "agent-model/b")
             self.expect(await f.put(nil, nil), 400, "invalid_model")
         }
     }
@@ -793,27 +853,27 @@ struct AgentModelAPITests {
             let back = try await lines {
                 AgentModelChanges.asOnePick {
                     manager.applyHarnessPick(nil, for: f.agentId)
-                    manager.updateDefaultModel(for: f.agentId, model: "agent-model/b")
+                    manager.updateLastUsedModel(for: f.agentId, model: "agent-model/b")
                 }
             }
             #expect(back == ["mac haiku > agent-model/b"])
             // The agent editor saves the whole agent.
             #expect(
-                try await lines { f.change(recorded: true) { $0.defaultModel = "agent-model/a" } }
+                try await lines { f.change(recorded: true) { $0.lastUsedModel = "agent-model/a" } }
                     == ["mac agent-model/b > agent-model/a"]
             )
             // Nothing it runs on changed, it was only read, or it is a migration.
             let none = try await lines {
                 f.change(recorded: true) { $0.name = "Renamed" }
-                manager.updateDefaultModel(for: f.agentId, model: "agent-model/a")
+                manager.updateLastUsedModel(for: f.agentId, model: "agent-model/a")
                 f.change(recorded: true) { $0.claudeCode?.effort = "low" }
-                f.change { $0.defaultModel = "agent-model/b" }
-                f.change { $0.defaultModel = "agent-model/a" }
+                f.change { $0.lastUsedModel = "agent-model/b" }
+                f.change { $0.lastUsedModel = "agent-model/a" }
                 var onDisk = f.agent
-                onDisk.defaultModel = "agent-model/b"
+                onDisk.lastUsedModel = "agent-model/b"
                 AgentStore.save(onDisk)
                 manager.refresh()
-                #expect(f.agent.defaultModel == "agent-model/b")
+                #expect(f.agent.lastUsedModel == "agent-model/b")
             }
             #expect(none.isEmpty, "\(none)")
 
@@ -839,6 +899,7 @@ struct AgentModelAPITests {
                 )
             }
             #expect(dormant == ["sync agent-model/b > agent-model/a"])
+            #expect(f.agent.defaultModel == nil, "nor does a pick from the iPhone lock")
             let line = try #require(try self.records().last)
             #expect((line["new"] as? [String: Any])?["runtime_id"] is NSNull)
             #expect(line["provider_changed"] as? Bool == false)
@@ -903,7 +964,7 @@ struct AgentModelAPITests {
             for (runtime, model) in [(nil, "agent-model/b"), (f.claude.id, "haiku")] as [(UUID?, String)] {
                 let lines = try self.records().count
                 self.expect(await f.put(runtime, model, chat: chat.id), 500, "save_failed")
-                #expect(f.agent.runtime == nil && f.agent.defaultModel == "agent-model/a")
+                #expect(f.agent.runtime == nil && f.agent.lastUsedModel == "agent-model/a")
                 #expect(f.agent.claudeCode?.model == "opus")
                 #expect(ChatSessionsManager.shared.session(for: chat.id)?.selectedModel == "agent-model/a")
                 // The line was there first, so the way back has one too.
@@ -924,7 +985,7 @@ struct AgentModelAPITests {
             try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
             try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: elsewhere)
             self.expect(await f.put(nil, "agent-model/b"), 500, "record_failed")
-            #expect(f.agent.defaultModel == "agent-model/a")
+            #expect(f.agent.lastUsedModel == "agent-model/a")
             #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
         }
     }
