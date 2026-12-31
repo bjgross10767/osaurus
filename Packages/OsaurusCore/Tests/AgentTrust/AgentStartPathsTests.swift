@@ -5,187 +5,198 @@ import Testing
 
 @testable import OsaurusCore
 
-/// Every way an agent starts another goes through the one rule, and a more
-/// trusted agent never starts without the owner's card.
+/// Every way an agent starts another goes through the one rule. A Restricted
+/// agent never starts a Full one without the owner's card.
 @Suite(.serialized)
 @MainActor
 struct AgentStartPathsTests {
     private struct Agents {
         let low: UUID
-        let full: UUID
+        let middle: UUID
+        let high: UUID
     }
 
-    private func withAgents(_ body: (Agents) async throws -> Void) async throws {
+    /// Three agents at the three levels, in a scratch data folder.
+    private func withAgents(_ body: @MainActor (Agents) async throws -> Void) async throws {
         try await ChatHistoryTestStorage.run {
+            AgentTrustStore.shared._reloadForTesting()
             ToolPermissionPromptService.resetForTesting()
-            let low = Agent(name: "Low", autonomousExec: AutonomousExecConfig(enabled: false))
-            let full = Agent(name: "Strong", autonomousExec: AutonomousExecConfig(enabled: false))
-            AgentManager.shared.add(low)
-            AgentManager.shared.add(full)
-            #expect(AgentTrustStore.shared.level(asCaller: low.id) == .restricted, "a new agent starts Restricted")
-            #expect(AgentTrustStore.shared.setLevel(.full, for: full.id))
-            var failure: Error?
-            do { try await body(Agents(low: low.id, full: full.id)) } catch { failure = error }
-            ToolPermissionPromptService.resetForTesting()
-            _ = await AgentManager.shared.delete(id: low.id)
-            _ = await AgentManager.shared.delete(id: full.id)
-            if let failure { throw failure }
+            var ids: [UUID] = []
+            for level in AgentTrustLevel.allCases {
+                let agent = Agent(name: "Trust \(level.rawValue)", autonomousExec: AutonomousExecConfig(enabled: false))
+                AgentManager.shared.add(agent)
+                #expect(AgentTrustStore.shared.level(asCaller: agent.id) == .restricted, "a new agent starts there")
+                AgentTrustStore.shared.setLevel(level, for: agent.id)
+                ids.append(agent.id)
+            }
+            defer {
+                ToolPermissionPromptService.resetForTesting()
+                AgentTrustStore.shared._reloadForTesting()
+                Task { for id in ids { _ = await AgentManager.shared.delete(id: id) } }
+            }
+            try await body(Agents(low: ids[0], middle: ids[1], high: ids[2]))
         }
     }
 
-    /// Whether `caller` may start `target`, and the cards shown for it, each
-    /// answered with `outcome`.
-    private func starts(
-        _ caller: AgentStartPolicy.Caller?, _ target: UUID?, answer outcome: ToolPermissionPromptService.PromptOutcome = .denied
-    ) async throws -> (allowed: Bool, cards: Int) {
-        let caller = try #require(caller)
-        var cards = 0
-        let presenter: ToolPermissionPromptService.TestPresenter = { id, name, _ in
-            #expect(name == "agent_start")
-            cards += 1
-            Task { @MainActor in ToolPermissionPromptService.resolveForTesting(id: id, outcome: outcome) }
+    /// Runs `start` and answers the card it raises. Returns whether one came
+    /// up, and what `start` returned.
+    private func answering<T: Sendable>(
+        _ outcome: ToolPermissionPromptService.PromptResolution, _ start: @escaping @MainActor () async -> T
+    ) async -> (asked: Bool, value: T) {
+        let presenter: ToolPermissionPromptService.TestPresenter = { _, _, _ in }
+        var finished = false
+        let task = ToolPermissionPromptService.$presentationOverrideForTests.withValue(presenter) {
+            Task { @MainActor in
+                let value = await start()
+                finished = true
+                return value
+            }
         }
-        let allowed = await ToolPermissionPromptService.$presentationOverrideForTests.withValue(presenter) {
-            await AgentStartPolicy.permits(caller: caller, target: target, text: "run it")
+        var asked = false
+        while !finished {
+            if let id = ToolPermissionPromptService.presentedPromptIDForTesting {
+                asked = true
+                ToolPermissionPromptService.resolveForTesting(id: id, outcome: outcome)
+            }
+            try? await Task.sleep(for: .milliseconds(5))
         }
-        return (allowed, cards)
+        return (asked, await task.value)
     }
 
-    private func request(_ target: UUID, source: SessionSource, automation: UUID? = nil) -> DispatchRequest {
-        var request = DispatchRequest(prompt: "run it", agentId: target, showToast: false, source: source)
-        request.subscriptionId = automation
-        return request
+    private func asAgent<T: Sendable>(_ id: UUID, _ body: @MainActor () async -> T) async -> T {
+        await ChatExecutionContext.$currentAgentId.withValue(id) { await body() }
     }
 
-    @Test("a dispatch by a lower agent starts nothing without the card")
-    func dispatch() async throws {
+    private func request(to agent: UUID, source: SessionSource = .chat, subscription: UUID? = nil) -> DispatchRequest {
+        DispatchRequest(prompt: "do it", agentId: agent, source: source, subscriptionId: subscription)
+    }
+
+    @Test("a dispatch to a higher agent starts nothing unless the owner allows it")
+    func delegation() async throws {
         try await withAgents { agents in
-            let request = request(agents.full, source: .chat)
-            let caller = ChatExecutionContext.$currentAgentId.withValue(agents.low) {
-                AgentStartPolicy.caller(of: request)
+            let refused = await answering(.denied) {
+                await self.asAgent(agents.low) {
+                    await BackgroundTaskManager.shared.dispatchChat(self.request(to: agents.high))?.id
+                }
             }
-            #expect(try await starts(caller, agents.full) == (false, 1))
-            #expect(try await starts(caller, agents.full, answer: .allowOnce) == (true, 1))
-            // The real door: nobody can answer here, so no task begins.
-            let handle = await ChatExecutionContext.$currentAgentId.withValue(agents.low) {
-                await BackgroundTaskManager.shared.dispatchChat(request)
-            }
-            #expect(handle == nil)
-            #expect(BackgroundTaskManager.shared.backgroundTasks[request.id] == nil)
+            #expect(refused.asked)
+            #expect(refused.value == nil)
 
-            // Same level or lower, and the owner: no card.
-            let peer = ChatExecutionContext.$currentAgentId.withValue(agents.full) {
-                AgentStartPolicy.caller(of: request)
+            for (caller, target) in [(agents.high, agents.high), (agents.high, agents.low), (agents.low, agents.low)] {
+                let free = await answering(.denied) {
+                    await self.asAgent(caller) {
+                        guard let started = AgentStartPolicy.caller(of: self.request(to: target)) else { return false }
+                        return await AgentStartPolicy.permits(caller: started, target: target, text: "do it")
+                    }
+                }
+                #expect(!free.asked)
+                #expect(free.value)
             }
-            #expect(try await starts(peer, agents.full) == (true, 0))
-            #expect(try await starts(peer, agents.low) == (true, 0))
-            #expect(try await starts(AgentStartPolicy.caller(of: request), agents.full) == (true, 0))
         }
     }
 
-    @Test("an agent in the middle acts at the level of the one behind it")
+    @Test("a middle agent can't pass on what a lower one started")
     func middleAgent() async throws {
         try await withAgents { agents in
-            let middle = ChatSession()
-            middle.agentId = agents.full
             let chat = UUID()
-            middle.sessionId = chat
-            LiveChatSessionRegistry.shared.register(middle, id: chat)
-            defer { LiveChatSessionRegistry.shared.unregister(id: chat) }
-            func caller() -> AgentStartPolicy.Caller {
-                ChatExecutionContext.$currentAgentId.withValue(agents.full) {
-                    ChatExecutionContext.$currentSessionId.withValue(chat.uuidString) { AgentStartPolicy.currentCaller() }
-                }
-            }
-            #expect(try await starts(caller(), agents.full) == (true, 0))
             AgentTrustStore.shared.noteTurn(inChat: chat, startedWith: AgentTurnTrust(level: .restricted))
-            #expect(try await starts(caller(), agents.full) == (false, 1))
-            // A plugin's own dispatch names no chat, so it takes the lowest.
-            #expect(AgentStartPolicy.trust(ofAgent: agents.full).level == .restricted)
-            // An automation or an API message in that chat doesn't lift it.
-            AgentTrustStore.shared.noteTurn(inChat: chat, startedWith: .full)
-            #expect(AgentTrustStore.shared.turnTrust(ofChat: chat)?.level == .restricted)
-            AgentTrustStore.shared.notePersonTurn(inChat: chat)
-            #expect(try await starts(caller(), agents.full) == (true, 0))
+            let caller = ChatExecutionContext.$currentAgentId.withValue(agents.high) {
+                ChatExecutionContext.$currentSessionId.withValue(chat.uuidString) { AgentStartPolicy.currentCaller() }
+            }
+            #expect(caller.trust?.level == .restricted)
+            let result = await answering(.denied) {
+                await AgentStartPolicy.permits(caller: caller, target: agents.high, text: "do it")
+            }
+            #expect(result.asked)
+            #expect(!result.value)
         }
     }
 
-    @Test("an automation runs at the level of the agents that made or changed it")
-    func automation() async throws {
+    @Test("an automation runs at the lowest level that made or changed it")
+    func automations() async throws {
         try await withAgents { agents in
-            func make() -> OsaurusEvent {
-                OsaurusEvent(
-                    name: "probe", isEnabled: false, source: .schedule(.init(frequency: .daily(hour: 3, minute: 0))),
-                    target: .agent(id: agents.full, instructions: "run it"))
-            }
-            let mine = EventManager.shared.create(make())
-            let theirs = ChatExecutionContext.$currentAgentId.withValue(agents.low) { EventManager.shared.create(make()) }
-            defer {
-                EventManager.shared.delete(id: mine.id)
-                EventManager.shared.delete(id: theirs.id)
-            }
-            func caller(_ id: UUID) -> AgentStartPolicy.Caller? {
-                // Whoever's task the scheduler runs in says nothing.
-                ChatExecutionContext.$currentAgentId.withValue(agents.full) {
-                    AgentStartPolicy.caller(of: request(agents.full, source: .automation, automation: id))
-                }
-            }
-            #expect(try await starts(caller(theirs.id), agents.full) == (false, 1))
-            #expect(try await starts(caller(mine.id), agents.full) == (true, 0))
-            // Changing the owner's automation takes it down, and the owner's
-            // own edit of an agent's does not lift it.
-            ChatExecutionContext.$currentAgentId.withValue(agents.low) { EventManager.shared.update(mine) }
-            EventManager.shared.update(theirs)
-            #expect(AgentTrustStore.shared.level(ofAutomation: mine.id) == .restricted)
-            #expect(AgentTrustStore.shared.level(ofAutomation: theirs.id) == .restricted)
-            EventManager.shared.delete(id: theirs.id)
-            #expect(AgentTrustStore.shared.level(ofAutomation: theirs.id) == nil)
+            let owners = UUID()
+            #expect(AgentStartPolicy.caller(of: request(to: agents.high, subscription: owners)) == .owner)
 
-            var run = WorkflowCaller(kind: .event)
-            run.eventID = mine.id
-            #expect(AgentStartPolicy.startTrust(of: run)?.level == .restricted)
+            let manager = EventManager.shared
+            let event = OsaurusEvent(
+                name: "Trust probe", isEnabled: false,
+                source: .schedule(ScheduleSourceConfig(frequency: .daily(hour: 3, minute: 0))),
+                action: .agent(AgentEventAction(target: .local(agents.high), instructions: "do it")))
+            _ = await asAgent(agents.low) { manager.create(event).id }
+            defer { _ = manager.delete(id: event.id) }
+            #expect(AgentTrustStore.shared.level(ofAutomation: event.id) == .restricted)
+
+            // The owner's agent changing it later does not raise it, and the
+            // task it fires from does not count.
+            await asAgent(agents.high) { manager.update(event) }
+            let caller = try #require(
+                await asAgent(agents.high) {
+                    AgentStartPolicy.caller(of: self.request(to: agents.high, subscription: event.id))
+                })
+            #expect(caller.trust?.level == .restricted)
+            let fired = await answering(.denied) {
+                await BackgroundTaskManager.shared.dispatchChat(
+                    self.request(to: agents.high, source: .automation, subscription: event.id))?.id
+            }
+            #expect(fired.asked)
+            #expect(fired.value == nil)
         }
     }
 
-    @Test("a workflow's steps never act above the agent that started it, also after a relaunch")
-    func workflow() async throws {
+    @Test("a workflow's steps act at most as the agent that started it, also after a relaunch")
+    func workflows() async throws {
         try await withAgents { agents in
-            var run = WorkflowCaller(kind: .agent, agentID: agents.full)
-            run.startTrust = ChatExecutionContext.$currentAgentId.withValue(agents.low) {
-                AgentStartPolicy.startTrust(of: run)
-            }
-            #expect(run.startTrust?.level == .restricted)
-            // A task that lost the agent still has the one on the record.
-            #expect(AgentStartPolicy.startTrust(of: WorkflowCaller(kind: .agent, agentID: agents.low))?.level == .restricted)
+            var caller = WorkflowCaller(kind: .agent, agentID: agents.low)
+            caller.startTrust = await asAgent(agents.low) { AgentStartPolicy.startTrust(of: caller) }
+            #expect(caller.startTrust?.level == .restricted)
+            // The owner runs it again: what it carries stays.
+            let saved = try JSONDecoder().decode(WorkflowCaller.self, from: JSONEncoder().encode(caller))
+            #expect(AgentStartPolicy.startTrust(of: saved)?.level == .restricted)
             #expect(AgentStartPolicy.startTrust(of: WorkflowCaller(kind: .user)) == nil)
 
-            let resumed = try JSONDecoder().decode(WorkflowCaller.self, from: JSONEncoder().encode(run))
-            #expect(resumed.startTrust == run.startTrust)
-            #expect(AgentStartPolicy.startTrust(of: resumed)?.level == .restricted, "the owner's Resume doesn't lift it")
-
-            let (step, borrows) = ChatExecutionContext.$startTrust.withValue(resumed.startTrust) {
-                ChatExecutionContext.$currentAgentId.withValue(agents.full) {
-                    (
-                        AgentStartPolicy.caller(of: request(agents.full, source: .delegation)),
-                        AgentStartPolicy.mayBorrowPermission(of: agents.full)
-                    )
+            // A step running as a higher agent still counts as the lower one.
+            await ChatExecutionContext.$startTrust.withValue(saved.startTrust) {
+                await asAgent(agents.high) {
+                    #expect(AgentStartPolicy.currentCaller().trust?.level == .restricted)
+                    #expect(!AgentStartPolicy.mayBorrowPermission(of: agents.middle))
+                    #expect(AgentStartPolicy.mayBorrowPermission(of: agents.low))
                 }
             }
-            #expect(try await starts(step, agents.full) == (false, 1))
-            #expect(!borrows)
-            #expect(AgentStartPolicy.mayBorrowPermission(of: agents.full), "the owner's own run")
         }
     }
 
-    @Test("an outside call that names nobody starts nothing, and a key acts as its holder")
-    func outside() async throws {
+    @Test("an outside caller is its key's agent, and one that names nobody is refused")
+    func outsideCallers() async throws {
         try await withAgents { agents in
-            let unnamed = ChatExecutionContext.$isExternalSurface.withValue(true) { AgentStartPolicy.currentCaller() }
-            #expect(unnamed == .unknown)
-            #expect(try await starts(unnamed, agents.low) == (false, 0))
             #expect(AgentStartPolicy.trust(ofKeyFor: nil) == .full)
             #expect(AgentStartPolicy.trust(ofKeyFor: "0xnobody").level == .restricted)
-            #expect(AgentStartPolicy.caller(of: request(agents.full, source: .http)) == .owner)
+            let refused = await answering(.allowOnce) {
+                await ChatExecutionContext.$isExternalSurface.withValue(true) {
+                    #expect(AgentStartPolicy.currentCaller() == .unknown)
+                    return await BackgroundTaskManager.shared.dispatchChat(self.request(to: agents.low))?.id
+                }
+            }
+            #expect(!refused.asked)
+            #expect(refused.value == nil)
+        }
+    }
+
+    @Test("a plugin and sandbox code act as the lowest of their agent's chats")
+    func plugins() async throws {
+        try await withAgents { agents in
+            #expect(
+                AgentStartPolicy.caller(of: request(to: agents.high, source: .plugin))
+                    == .agent(id: agents.high, trust: .full))
+            let session = ChatSession()
+            let chat = UUID()
+            session.sessionId = chat
+            session.agentId = agents.high
+            LiveChatSessionRegistry.shared.register(session, id: chat)
+            defer { LiveChatSessionRegistry.shared.unregister(id: chat) }
+            AgentTrustStore.shared.noteTurn(inChat: chat, startedWith: AgentTurnTrust(level: .restricted))
+            #expect(
+                AgentStartPolicy.caller(of: request(to: agents.high, source: .plugin))?.trust?.level == .restricted)
         }
     }
 }

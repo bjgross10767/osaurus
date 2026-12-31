@@ -1275,7 +1275,7 @@ public final class BackgroundTaskManager: ObservableObject {
         context.hostTurn = request.hostTurn
         // The run acts no higher than whoever started it, and nobody typed it
         // in the chat, so a level lowered there stays.
-        context.chatSession.nextTurnTrust = startCaller?.trust
+        context.startTrust = startCaller?.trust
         if let hosted = request.hostedRun {
             context.pinnedModel = hosted.model
             context.chatSession.pendingRunInstructions = hosted.instructions
