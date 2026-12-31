@@ -1738,13 +1738,15 @@ public enum SettingsSearchIndex {
                 keywords: [
                     "chat failed", "failed chat", "red x", "needs your input", "chat notification",
                     "notify when chat fails", "background chat", "error notification",
+                    "notify me about this chat",
                 ],
                 disambiguation:
                     "General → Notifications. On (default), a macOS notification when a chat you aren't looking "
                     + "at fails (the red X on its row and tab) or starts waiting on you (the question mark), once "
                     + "per change; clicking it opens the chat. Nothing for an ordinary finished turn, and nothing "
                     + "while that chat is the visible tab of the frontmost window. A question that already reached "
-                    + "the desktop through Questions from Agents or Approvals is not notified twice."
+                    + "the desktop through Questions from Agents or Approvals is not notified twice. A chat "
+                    + "marked Notify Me About This Chat notifies on finished replies, and on these with this off."
             ),
         .init(
             id: "settings.legal",

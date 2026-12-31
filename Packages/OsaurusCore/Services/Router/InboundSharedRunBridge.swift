@@ -589,6 +589,7 @@ final class InboundSharedRunBridge: ObservableObject {
             center.retractAll(sessionId: handle.taskId)
             manager.finishInboundRun(handle.taskId, success: success, summary: summary)
             monitor.reportSession(handle.taskId, status: nil)
+            monitor.reportTurnEnd(handle.taskId, outcome: success ? .done : .failed)
         } else {
             runsByTask[handle.taskId] = remaining
         }

@@ -87,6 +87,11 @@ final class SessionActivityMonitor: ObservableObject {
     /// Every failure, start of waiting and finish, in order. Subscribers run
     /// on the main actor.
     let events = PassthroughSubject<ChatStatusEvent, Never>()
+    /// Each turn a chat ends and how it ended, whatever it still has running
+    /// (`events` says `.finished` only once the whole chat is idle).
+    let turnEnds = PassthroughSubject<(sessionId: UUID, outcome: ChatReplyEnd.Outcome), Never>()
+    /// Each chat the user comes to look at.
+    let viewed = PassthroughSubject<UUID, Never>()
 
     /// Status reported by the live `ChatSession` driving each session id.
     private var sessionReported: [UUID: Status] = [:]
@@ -161,6 +166,16 @@ final class SessionActivityMonitor: ObservableObject {
         }
         if previous == nil, status == .working { clearFailure(sessionId) }
         rebuild(sessionId)
+    }
+
+    func reportTurnEnd(_ sessionId: UUID, outcome: ChatReplyEnd.Outcome) {
+        turnEnds.send((sessionId, outcome))
+    }
+
+    /// A reply of the chat's own is running or queued. Background work and
+    /// subagent chats don't count.
+    func isReplying(_ sessionId: UUID) -> Bool {
+        sessionReported[sessionId] == .working || queuedSessionIds.contains(sessionId)
     }
 
     /// Called by `BackgroundTaskState` on status transitions so queued
@@ -265,7 +280,9 @@ final class SessionActivityMonitor: ObservableObject {
     /// frontmost). Opening or focusing a chat clears its red X.
     func noteViewing(_ sessionId: UUID?) {
         viewingSessionId = sessionId
-        if let sessionId { clearFailure(sessionId) }
+        guard let sessionId else { return }
+        clearFailure(sessionId)
+        viewed.send(sessionId)
     }
 
     /// A saved red X older than this is dropped at launch, so a chat

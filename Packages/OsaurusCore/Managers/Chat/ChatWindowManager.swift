@@ -1355,7 +1355,10 @@ public final class ChatWindowManager: NSObject, ObservableObject {
                     title: state.windowTitle,
                     agentName: state.isChatContentCovered ? nil : state.effectiveChatIdentity.name,
                     createdAt: info.createdAt,
-                    isOnScreen: window.isVisible && !window.isMiniaturized
+                    isOnScreen: window.isVisible && !window.isMiniaturized,
+                    hasUnread: state.tabs.contains {
+                        $0.session.sessionId.map(ChatNotifyStore.shared.isUnread) == true
+                    }
                 )
             },
             otherWindowInFront: front.map { windowId(for: $0) == nil } ?? false

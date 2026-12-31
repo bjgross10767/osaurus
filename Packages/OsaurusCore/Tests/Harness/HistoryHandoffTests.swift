@@ -163,6 +163,46 @@ struct HistoryHandoffTests {
         }
     }
 
+    @Test("a chat continued with Claude Code takes the original with its first message")
+    func continuedChat() async throws {
+        try await withBench { bench in
+            bench.move(to: bench.work)
+            bench.chat.turns = []
+            bench.chat.carriedHistory = CarriedHistory(
+                turns: [
+                    HistoryTurn(id: UUID(), isUser: true, text: "ORIGINAL-ASK"),
+                    HistoryTurn(id: UUID(), isUser: false, text: "ORIGINAL-ANSWER"),
+                ],
+                mode: .full
+            )
+            #expect(bench.work.arguments().isEmpty, "nothing runs before the first message")
+            // Even with switches set to carry nothing.
+            setDefault(.fresh)
+            defer { setDefault(.summary) }
+            let texts = try await bench.exchange("NEXT", "FINE", on: bench.work)
+            #expect(texts.count == 2)
+            #expect(texts.last == "NEXT")
+            #expect(texts.first?.contains("ORIGINAL-ASK") == true)
+            #expect(texts.first?.contains("ORIGINAL-ANSWER") == true)
+            #expect(bench.chat.turns.map(\.content) == ["NEXT", "FINE"])
+            #expect(try await bench.exchange("MORE", "YES", on: bench.work, message: 2) == ["MORE"])
+
+            // Another account later hears of it too, also once the chat was
+            // compacted past its first message.
+            bench.chat.conversationSummary = ConversationSummary(
+                summaryText: "condensed",
+                coveredTurnIds: bench.chat.turns.prefix(2).map(\.id),
+                modelIdentifier: "m",
+                savedTokensEstimate: 1
+            )
+            setDefault(.summary)
+            bench.move(to: bench.personal)
+            let switched = try await bench.exchange("P1", "R", on: bench.personal)
+            #expect(switched.first?.contains("ORIGINAL-ANSWER") == true)
+            #expect(switched.first?.contains("User: NEXT") == true)
+        }
+    }
+
     @Test("going back to an account sends only what it missed, also after a relaunch")
     func thereAndBack() async throws {
         try await withBench { bench in
@@ -640,7 +680,8 @@ struct HistoryHandoffTests {
     @Test func theLineRenders() throws {
         let runtime = HarnessRuntime(name: "Claude Code Work", kind: .claudeCode)
         let row = HistoryHandoffRow(
-            preview: .init(owner: HistoryOwner(runtime), runtimeName: runtime.displayName, count: 24),
+            count: 24,
+            runtimeName: runtime.displayName,
             mode: .summary,
             choose: { _ in }
         )

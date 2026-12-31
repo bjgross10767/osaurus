@@ -996,6 +996,73 @@ final class ChatSession: ObservableObject {
     nonisolated(unsafe) private var activityMonitorCancellable: AnyCancellable?
     nonisolated(unsafe) private var modelLoadCancellable: AnyCancellable?
 
+    /// The conversation this new chat continues, until its first message
+    /// takes it along (`ContinueWithAgent`).
+    @Published var carriedHistory: CarriedHistory?
+
+    /// Makes this blank chat the continuation of another one.
+    func beginContinuation(of source: ContinueWithAgent.Source) {
+        title = CarriedHistory.title(continuing: source.title)
+        autoTitleGenerationStarted = true
+        projectId = source.projectId
+        carriedHistory = source.carried
+    }
+
+    /// The carried conversation as sent, once a message has it.
+    var carriedBlock: String? {
+        turns.lazy.compactMap { CarriedHistory.block(in: $0.injectedContextPrefix) }.first
+    }
+
+    /// Whether a block of `tokens` leaves the chosen model room to answer.
+    /// A harness keeps its own context.
+    func carriedHistoryFits(tokens: Int) -> Bool {
+        guard !isHarnessAgentActive, let model = selectedModel else { return true }
+        let cap = AgentManager.shared.effectiveGenerationSettings(for: agentId ?? Agent.defaultId)?.contextLengthCap
+        let window = AgentLoopBudget.resolveContextWindowSync(modelId: model, agentContextLengthCap: cap)
+        let budget = ContextBudgetManager(contextLength: window).effectiveBudget
+        return tokens <= budget - estimatedContextBreakdown.total - min(budget / 4, 4_096)
+    }
+
+    /// `carriedHistory` while no message has taken it yet.
+    var pendingCarriedHistory: CarriedHistory? {
+        carriedBlock == nil ? carriedHistory : nil
+    }
+
+    /// A reply is under way here, or being written from another device.
+    var isReplying: Bool {
+        isSendActiveForComposer || activeRunId != nil || remoteReply != nil
+    }
+
+    /// Puts the carried conversation in front of the first message. Condensing
+    /// it may ask the compaction model, so it happens here, at the send.
+    func attachCarriedHistory() async {
+        guard let carried = pendingCarriedHistory, let turn = turns.first(where: { $0.role == .user }) else { return }
+        func written(_ mode: HistoryHandoffMode, condensed: String? = nil) async -> String? {
+            await Task.detached(priority: .userInitiated) {
+                HistoryHandoff.text(carried.turns, mode: mode, prior: carried.prior, condensed: condensed)
+            }.value
+        }
+        var block = carried.mode == .full ? await written(.full) : nil
+        // Full history the model can't hold goes as a summary, as the line
+        // above the message box said.
+        if let full = block, !carriedHistoryFits(tokens: ContextBudgetManager.estimateTokens(for: full)) {
+            block = nil
+        }
+        if block == nil {
+            var condensed: String?
+            if let older = HistoryHandoffBuilder.olderTranscript(carried.turns, prior: carried.prior),
+                let chatId = sessionId
+            {
+                condensed = await HistoryHandoff.condense(older, chatId: chatId, agentId: agentId ?? Agent.defaultId)
+            }
+            block = await written(.summary, condensed: condensed)
+        }
+        guard let block, pendingCarriedHistory != nil else { return }
+        turn.injectedContextPrefix = block + "\n\n" + (turn.injectedContextPrefix ?? "")
+        isDirty = true
+        save()
+    }
+
     /// Callback when session needs to be saved (called after streaming completes)
     var onSessionChanged: (() -> Void)?
 
@@ -3204,6 +3271,15 @@ final class ChatSession: ObservableObject {
     ) -> ChatMessage {
         let state = sessionState?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let withState = state.isEmpty ? base : applyingFrozenInjectedPrefix(state + "\n\n", to: base)
+        // A carried conversation must reach the model even with a picture
+        // attached, which otherwise goes without a prefix.
+        if let carried = CarriedHistory.block(in: frozenPrefix), let parts = withState.contentParts {
+            return ChatMessage(
+                role: withState.role,
+                content: withState.content,
+                contentParts: [.text(carried)] + parts
+            )
+        }
         return applyingFrozenInjectedPrefix(frozenPrefix, to: withState)
     }
 
@@ -3917,6 +3993,7 @@ final class ChatSession: ObservableObject {
         lastManualModelSelection = nil
         restoredWindowModelSelection = nil
         turns.removeAll()
+        carriedHistory = nil
         widgetOfferAnchor = nil
         input = ""
         pendingAttachments = []
@@ -4645,6 +4722,7 @@ final class ChatSession: ObservableObject {
         turnParametersError = nil
         stashDraft()
         abandonQueue()
+        carriedHistory = nil
         // Switching sessions discards the current thread's UI, so suppress the
         // outgoing-session block rebuild that `stop()` would trigger. Cleared
         // before the single rebuild for the incoming session below.
@@ -5856,6 +5934,7 @@ final class ChatSession: ObservableObject {
             }
         }
         if let id { ChatEventWatcher.shared.replyEnded(id, answering: replyTurnId, in: sessionId, end) }
+        SessionActivityMonitor.shared.reportTurnEnd(sessionId, outcome: end.outcome)
     }
 
     /// The user stopped this turn; extraction never runs on it.
@@ -7928,7 +8007,9 @@ final class ChatSession: ObservableObject {
         // bytes. The KV prefix through this turn is still valid, and the
         // model already read the original memory block — fresher recall is
         // not worth rewriting sent history.
-        guard turn.injectedContextPrefix == nil else { return }
+        // A carried conversation is already in front; the rest goes after it.
+        let carried = CarriedHistory.block(in: turn.injectedContextPrefix)
+        guard turn.injectedContextPrefix == carried else { return }
         // Parity with the legacy injector guard: a turn that renders as a
         // multimodal parts message never carries an injected prefix.
         if !turn.attachments.isEmpty {
@@ -7951,7 +8032,7 @@ final class ChatSession: ObservableObject {
                 sessionState: sessionState
             )
         else { return }
-        turn.injectedContextPrefix = prefix
+        turn.injectedContextPrefix = (carried ?? "") + prefix
         isDirty = true
     }
 
@@ -8844,6 +8925,12 @@ final class ChatSession: ObservableObject {
                 // user-only while isStreaming is true and the table early-returns without assistant rows.
                 rebuildVisibleBlocks()
 
+                // A chat that continues another takes it along now.
+                if self.pendingCarriedHistory != nil {
+                    await self.attachCarriedHistory()
+                    guard self.isRunActive(runId) else { return }
+                }
+
                 // A harness agent's turn runs in its own process with its own
                 // history; none of the built-in loop below applies.
                 if turnHarness != nil || ownTurn != nil {
@@ -9471,6 +9558,9 @@ final class ChatSession: ObservableObject {
                         if let orchestratorContextWindow {
                             msgs = OrchestratorContextPolicy.apply(msgs, contextWindow: orchestratorContextWindow)
                         }
+                        // What this chat took over from another one outlives
+                        // the message that carried it.
+                        msgs = CarriedHistory.restoring(self.carriedBlock, in: msgs)
                         // Only the most recent tool-result images stay live;
                         // older ones collapse to text (mirrored in warm-up).
                         return ToolResultMediaBridge.collapsingOlderImages(msgs)
@@ -10351,8 +10441,10 @@ final class ChatSession: ObservableObject {
                             // history bytes and stay counted here.
                             let latestUserTurn = self.turns.last(where: { $0.role == .user })
                             let currentInjectedPrefix: String? = latestUserTurn?.injectedContextPrefix
+                            // A carried conversation is history, not memory.
+                            let carriedCount = CarriedHistory.block(in: currentInjectedPrefix)?.count ?? 0
                             let currentInjectedTokens: Int = currentInjectedPrefix.map {
-                                ContextBudgetManager.estimateTokens(for: $0)
+                                ContextBudgetManager.estimateTokens(for: String($0.dropFirst(carriedCount)))
                             } ?? 0
                             // The LLM compaction summary message rides inside
                             // `msgs` but has its own budget row (set above), so

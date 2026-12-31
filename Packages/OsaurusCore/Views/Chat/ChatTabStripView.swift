@@ -936,6 +936,23 @@ private struct ChatTabContextMenu {
             menu.addItem(.separator())
         }
         if let id {
+            let notifies = ChatNotifyStore.shared.isFlagged(id)
+            add(to: menu, L("Notify Me About This Chat"), icon: "bell") {
+                ChatStatusNotifier.shared.setNotify(!notifies, for: id)
+            }.state = notifies ? .on : .off
+            let agents = CarriedHistory.agents(AgentManager.shared.agents, excluding: session.agentId)
+            if !session.turns.isEmpty || persisted != nil, !agents.isEmpty {
+                let item = NSMenuItem(title: L("Continue with Another Agent…"), action: nil, keyEquivalent: "")
+                item.image = NSImage(systemSymbolName: "arrow.turn.up.right", accessibilityDescription: nil)
+                let submenu = NSMenu()
+                for agent in agents {
+                    add(to: submenu, agent.displayName) {
+                        ContinueWithAgent.start(chatId: id, agentId: agent.id, in: windowState)
+                    }
+                }
+                item.submenu = submenu
+                menu.addItem(item)
+            }
             if persisted != nil {
                 add(to: menu, L("Export…"), icon: "square.and.arrow.up") { requestExport() }
                 menu.addItem(.separator())

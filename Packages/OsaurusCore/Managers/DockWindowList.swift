@@ -19,6 +19,8 @@ enum DockWindowList {
         let createdAt: Date
         /// On screen: not minimized, and not hidden with the hotkey.
         let isOnScreen: Bool
+        /// Holds a flagged chat with a reply not yet seen.
+        var hasUnread: Bool = false
     }
 
     struct Item: Equatable {
@@ -48,7 +50,11 @@ enum DockWindowList {
                         < (windows[index].createdAt, windows[index].id.uuidString)
             }
             let title = openedBefore.isEmpty ? named[index] : "\(named[index]) \(openedBefore.count + 1)"
-            return Item(id: windows[index].id, title: title, isFront: index == front)
+            return Item(
+                id: windows[index].id,
+                title: windows[index].hasUnread ? "• \(title)" : title,
+                isFront: index == front
+            )
         }
     }
 

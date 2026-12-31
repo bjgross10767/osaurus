@@ -113,6 +113,8 @@ final class ChatSessionsManager: ObservableObject {
             ChatRelayService.shared.start()
             // Chats flagged "failed, needs your attention" before the relaunch.
             SessionActivityMonitor.shared.restoreFailures()
+            // Chats flagged to notify, and their unread replies.
+            ChatNotifyStore.shared.restore()
             SyncAttentionFeed.shared.start()
             SyncManageFeed.shared.start()
             SyncManageDetail.shared.start()
@@ -284,6 +286,7 @@ final class ChatSessionsManager: ObservableObject {
         HarnessContextUsageStore.shared.remove(chatIds: [id])
         ClaudeCodeSessionIdStore.shared.forget(chatIds: [id])
         HistoryHandoffStore.shared.forget(chatIds: [id])
+        ChatNotifyStore.shared.forget(chatIds: [id])
     }
 
     /// Delete every session owned by an agent. Strict ownership match, unlike
@@ -328,6 +331,7 @@ final class ChatSessionsManager: ObservableObject {
         HarnessContextUsageStore.shared.remove(chatIds: ids)
         ClaudeCodeSessionIdStore.shared.forget(chatIds: ids)
         HistoryHandoffStore.shared.forget(chatIds: ids)
+        ChatNotifyStore.shared.forget(chatIds: ids)
         await withCheckedContinuation { continuation in
             ChatSessionStore.deleteBatch(ids: ids) {
                 continuation.resume()

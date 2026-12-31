@@ -2270,7 +2270,18 @@ final class ChatWindowState: ObservableObject {
     /// workflow, so a chat loaded into it would stay hidden.
     private func isBlank(_ s: ChatSession) -> Bool {
         s.turns.isEmpty && !s.isStreaming && !s.isHydratingTranscript && s.awaitingClarify == nil
-            && !tabs.contains { $0.workflowID != nil && $0.session === s }
+            && s.carriedHistory == nil && !tabs.contains { $0.workflowID != nil && $0.session === s }
+    }
+
+    /// A new chat with `agentId` that continues `source`, with its title and
+    /// project. The working folder is the new agent's own, as in any New Chat:
+    /// neither the original's folder nor the project's is handed to it.
+    func continueChat(_ source: ContinueWithAgent.Source, with agentId: UUID) {
+        showConversation()
+        TTSService.shared.stop()
+        newTab(agentId: agentId, restoresDraft: false)
+        session.beginContinuation(of: source)
+        refreshSessions()
     }
 
     /// Start a new chat that stays in the current chat's project, so

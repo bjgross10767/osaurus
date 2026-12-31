@@ -4,8 +4,9 @@
 //
 //  Decides when a chat's status change becomes a macOS notification: a
 //  chat the user isn't looking at failed (the red X) or needs their input
-//  (the question mark). Ordinary finished turns never notify. At most one
-//  notification per chat per state: while the chat stays failed, or stays
+//  (the question mark). Ordinary finished turns notify only in a chat the
+//  user flagged (`notifiesReply`), which also gets the other two with the
+//  setting off. At most one notification per chat per state: while the chat stays failed, or stays
 //  waiting, nothing repeats. Pure value type; `ChatStatusNotifier` feeds it
 //  and posts.
 //
@@ -17,6 +18,8 @@ struct ChatStatusNotificationPolicy: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case needsInput
         case failed(reason: String)
+        /// A finished reply in a flagged chat.
+        case reply(preview: String)
 
         /// Two notifications of the same state are one, whatever the
         /// reason text.
@@ -24,6 +27,7 @@ struct ChatStatusNotificationPolicy: Equatable, Sendable {
             switch self {
             case .needsInput: return .needsInput
             case .failed: return .failed
+            case .reply: return .reply
             }
         }
     }
@@ -31,6 +35,7 @@ struct ChatStatusNotificationPolicy: Equatable, Sendable {
     enum State: Equatable, Sendable {
         case needsInput
         case failed
+        case reply
     }
 
     /// What the moment looks like when an event arrives.
@@ -46,6 +51,20 @@ struct ChatStatusNotificationPolicy: Equatable, Sendable {
         /// The chat is a subagent chat its parent is waiting on; the
         /// parent's own state is the one reported.
         var isLinkedSubagent: Bool = false
+        /// The user asked to be told about this chat (Notify Me About This
+        /// Chat).
+        var isFlagged: Bool = false
+        /// A delegated subagent's chat: flagging it adds nothing, its parent
+        /// reports.
+        var isDelegated: Bool = false
+
+        /// Flagged, in a chat that reports for itself.
+        var reportsOwnFlag: Bool { isFlagged && !isDelegated && !isLinkedSubagent }
+    }
+
+    /// Whether a finished reply becomes a notification.
+    static func notifiesReply(_ context: Context) -> Bool {
+        context.reportsOwnFlag && !context.isViewing
     }
 
     /// The state each chat was last notified for.
@@ -65,7 +84,8 @@ struct ChatStatusNotificationPolicy: Equatable, Sendable {
             kind = .needsInput
         }
         let sessionId = event.sessionId
-        guard context.isEnabled, !context.isViewing, !context.isLinkedSubagent else { return nil }
+        guard context.isEnabled || context.reportsOwnFlag, !context.isViewing, !context.isLinkedSubagent
+        else { return nil }
         if case .needsInput = kind, context.hasDesktopAttention { return nil }
         guard notified[sessionId] != kind.state else { return nil }
         notified[sessionId] = kind.state
