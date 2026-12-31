@@ -320,7 +320,7 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
         let title = title(of: message.toChatId)
         // The card outlives the tool call that sent the message.
         ChatExecutionContext.withoutCallerIdentity {
-            Task { @MainActor in
+            cards[message.id] = Task { @MainActor in
                 let answer = await AgentStartPolicy.ask(
                     callerAgent: sender.agentId,
                     callerLevel: sender.level,
@@ -333,6 +333,14 @@ final class ChatRelayLiveSink: ChatRelayDeliverySink {
             }
         }
     }
+
+    /// The task behind each message's last card; one that ended is harmless
+    /// to cancel.
+    private var cards: [UUID: Task<Void, Never>] = [:]
+
+    func withdrawCard(about messageId: UUID) { cards.removeValue(forKey: messageId)?.cancel() }
+
+    var knowsAllChats: Bool { ChatSessionsManager.shared.isListLoaded }
 
     /// The turn id each chat was last offered, reused when the same text is
     /// offered again.

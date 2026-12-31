@@ -253,9 +253,11 @@ enum ChatRelayToolResults {
         case .starting:
             why = "that chat is being started to take it."
         case .approval:
-            return "Held, not lost: that chat's agent has a higher trust level than this one, so the owner of this "
-                + "Mac has been asked to allow this message. If they allow it, it is delivered by itself; if they "
-                + "decline, it comes back to this chat with a note. Do not send it again."
+            return "Held, not lost: that chat's agent has a higher trust level than this chat acts at now, so the "
+                + "owner of this Mac has been asked to allow this message. If they allow it, it is delivered by "
+                + "itself; if they decline, it comes back to this chat with a note. Do not send it again. If a less "
+                + "trusted agent wrote in this chat, tell the person: a message they type here lifts that for the "
+                + "messages after it."
         }
         let place = position == 1 ? "next in line" : "number \(position) in line"
         return "Queued, not lost: this message is \(place) for that chat because \(why) It arrives by itself, in the "

@@ -333,6 +333,47 @@ struct ChatSessionOwnTurnTests {
         }
     }
 
+    @Test("an unchecked reply waits while the harness still works in the background")
+    func limitedReplyWaits() async throws {
+        try await withBench { bench in
+            AgentTrustStore.shared._reloadForTesting()
+            // Nobody the relay knows, so below the chat's agent.
+            let stranger = UUID()
+            let agent = try #require(bench.chat.agentId)
+            #expect(AgentTrustStore.shared.setLevel(.full, for: agent))
+            AgentManager.shared.updateClaudeCodeConfig(
+                ClaudeCodeAgentConfig(allowWrites: true, allowShell: true),
+                for: agent
+            )
+            let relay = ChatRelayService.shared
+            let asked = try relay.send(
+                fromChatId: bench.chatId,
+                fromTitle: "Me",
+                toChatId: stranger,
+                body: "which?",
+                inReplyTo: nil
+            )
+            let monitor = SessionActivityMonitor.shared
+            monitor.reportBackgroundJob(bench.chatId, jobId: HarnessActivityRelay.jobId, running: true)
+            let reply = try relay.send(
+                fromChatId: stranger,
+                fromTitle: "S",
+                toChatId: bench.chatId,
+                body: "blue",
+                inReplyTo: asked.message.id
+            )
+            #expect(reply.delivery == .queued(position: 1, reason: .busy))
+            #expect(AgentTrustStore.shared.turnTrust(ofChat: bench.chatId) == nil)
+
+            monitor.reportBackgroundJob(bench.chatId, jobId: HarnessActivityRelay.jobId, running: false)
+            relay.retry()
+            #expect(AgentTrustStore.shared.turnTrust(ofChat: bench.chatId)?.isLimited == true)
+            // The limit changes the options, so the old process is replaced.
+            _ = try await bench.claude.message(1, process: 2)
+            #expect(!bench.claude.arguments(process: 2).contains("Edit("))
+        }
+    }
+
     @Test("stopping a closed chat's run before the CLI took the message keeps it in line")
     func stoppedMessageInAClosedChat() async throws {
         try await withBench { bench in
@@ -348,7 +389,8 @@ struct ChatSessionOwnTurnTests {
                 #"{"type":"control_response","response":{"subtype":"success","request_id":"i","response":{"still_queued":[],"cancelled":[""#
                     + id + #""]}}}"#
             )
-            try await Task.sleep(for: .milliseconds(500))
+            // The relay has heard that the message was not taken.
+            try await waitUntil { HostTurnDelivery.isResting(bench.chatId) }
             #expect(relay.waitingCount(for: bench.chatId) == 1)
             relay.deliverWaitingMessages(to: bench.chatId)
             let again = try await bench.claude.message(3)

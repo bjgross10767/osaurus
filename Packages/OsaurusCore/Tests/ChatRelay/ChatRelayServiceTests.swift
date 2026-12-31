@@ -27,6 +27,10 @@ private final class FakeSink: ChatRelayDeliverySink {
     func receiver(_ chatId: UUID) -> ChatRelayReceiver {
         ChatRelayReceiver(agentId: chatId, level: levels[chatId] ?? .full, canLimitTurn: canLimitTurn)
     }
+    var withdrawn: [UUID] = []
+    func withdrawCard(about messageId: UUID) { withdrawn.append(messageId) }
+    var knowsAllChats = true
+
     func agentLevel(_ agentId: UUID?) -> AgentTrustLevel { agentId.flatMap { levels[$0] } ?? .full }
     func askOwner(
         _ message: ChatRelayMessage,

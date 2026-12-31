@@ -185,6 +185,12 @@ final class SessionActivityMonitor: ObservableObject {
         rebuild(sessionId)
     }
 
+    /// Whether the chat's harness still works on its own, on background
+    /// subagents for example (`HarnessActivityRelay`).
+    func harnessWorksInBackground(_ sessionId: UUID) -> Bool {
+        backgroundJobs[sessionId]?.contains(HarnessActivityRelay.jobId) == true
+    }
+
     /// Replaces the set of sessions with a pending blocking attention item.
     func reportAttention(waitingSessionIds: Set<UUID>) {
         guard waitingSessionIds != attentionWaitingIds else { return }

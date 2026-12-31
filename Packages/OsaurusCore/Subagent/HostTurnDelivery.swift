@@ -130,6 +130,13 @@ enum HostTurnDelivery {
         done: @escaping @MainActor (HostTurnOutcome) -> Void
     ) {
         guard !offering.contains(sessionId), let turnId = ticket.turnId else { return done(.busy) }
+        // It would limit the chat, which restarts its harness and ends the
+        // subagents that harness still runs. The nudge at their end offers again.
+        if ticket.trust?.isLimited == true, AgentTrustStore.shared.turnTrust(ofChat: sessionId)?.isLimited != true,
+            SessionActivityMonitor.shared.harnessWorksInBackground(sessionId)
+        {
+            return done(.busy)
+        }
         if openResting.contains(sessionId), isResting(sessionId) { return done(.busy) }
         if let live = openSession(sessionId) ?? askingSession(sessionId, for: ticket) {
             switch live.take(ticket, text: text) {

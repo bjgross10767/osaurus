@@ -33,12 +33,20 @@ private final class QueueSink: ChatRelayDeliverySink {
     var started: [(chatId: UUID, trust: AgentTurnTrust)] = []
     var asked: [(message: ChatRelayMessage, done: @MainActor (Bool?) -> Void)] = []
 
+    /// Chats the list doesn't have.
+    var unknown: Set<UUID> = []
+
     func sender(_ chatId: UUID) -> ChatRelaySender? {
-        ChatRelaySender(agentId: chatId, level: min(levels[chatId] ?? .full, turnLevels[chatId] ?? .full))
+        if unknown.contains(chatId) { return nil }
+        return ChatRelaySender(agentId: chatId, level: min(levels[chatId] ?? .full, turnLevels[chatId] ?? .full))
     }
     func receiver(_ chatId: UUID) -> ChatRelayReceiver {
         ChatRelayReceiver(agentId: chatId, level: levels[chatId] ?? .full, canLimitTurn: canLimitTurn)
     }
+    var withdrawn: [UUID] = []
+    func withdrawCard(about messageId: UUID) { withdrawn.append(messageId) }
+    var knowsAllChats = true
+
     func agentLevel(_ agentId: UUID?) -> AgentTrustLevel { agentId.flatMap { levels[$0] } ?? .full }
     func askOwner(
         _ message: ChatRelayMessage,
@@ -685,6 +693,131 @@ struct ChatRelayTrustTests {
         relaunched.flushNotes(for: nil)
         #expect(sink.recorded.count == 1)
         #expect(sink.recorded.first?.text.contains("LATER") == false)
+    }
+
+    @Test("a chat only lowered by a lower agent passes no limit on: its reply waits, and the asker is told")
+    func limitDoesNotSpread() throws {
+        let relay = engine()
+        // `high` asked `other`, whose chat `low` wrote in meanwhile.
+        let asked = try send(relay, "ready?", from: high, to: other)
+        sink.turnLevels[other] = .restricted
+        let reply = try send(relay, "yes", from: other, to: high, replyTo: asked.message.id)
+        #expect(reply.delivery == .queued(position: 1, reason: .approval))
+        #expect(sink.asked.count == 1)
+        #expect(sink.started.allSatisfy { !$0.trust.isLimited })
+        relay.drainQueues()
+        #expect(sink.recorded.map(\.chatId) == [high], "told once")
+        #expect(sink.recorded.first?.text.contains("has to allow the answer first") == true)
+
+        sink.asked[0].done(true)
+        let text = try #require(sink.turns[high]?.last)
+        #expect(text.contains("yes") && text.contains("The owner of this Mac allowed this one message."))
+        #expect(!text.contains("Nobody has checked it"))
+        #expect(sink.started.last?.trust.isLimited == false)
+    }
+
+    @Test("a declined reply is told to both chats")
+    func declinedReply() throws {
+        let relay = engine()
+        sink.canLimitTurn = false
+        let asked = try send(relay, "which one?", from: high, to: low)
+        _ = try send(relay, "secret answer", from: low, to: high, replyTo: asked.message.id)
+        sink.asked[0].done(false)
+        let told = try #require(sink.turns[high]?.last)
+        #expect(told.contains(asked.message.id.uuidString.lowercased()) && told.contains("declined the answer"))
+        #expect(!told.contains("secret answer"))
+        #expect(sink.started.last { $0.chatId == high }?.trust == .full)
+        #expect(sink.turns[low]?.last?.contains("secret answer") == true)
+        #expect(relay.state.queued.isEmpty)
+    }
+
+    @Test("a card that changed levels made unneeded is taken back, and nothing says it was allowed")
+    func unneededCard() throws {
+        let relay = engine()
+        let held = try send(relay, "do it", from: low, to: high).message
+        #expect(sink.asked.count == 1)
+        sink.levels[high] = .restricted
+        relay.drainQueues()
+        #expect(sink.withdrawn == [held.id])
+        #expect(sink.turns[high] == [ChatRelayFormatter.render(held)])
+        // The card's own end changes nothing, whatever it was.
+        sink.asked[0].done(false)
+        #expect(sink.turns[low] == nil && relay.state.queued.isEmpty)
+
+        // Taken back, then needed again: a new card, and the old one is deaf.
+        sink.levels[high] = .full
+        sink.busy = [high]
+        let again = try send(relay, "again", from: low, to: high).message
+        sink.levels[high] = .restricted
+        relay.drainQueues()
+        sink.levels[high] = .full
+        relay.drainQueues()
+        #expect(sink.asked.count == 3 && sink.withdrawn == [held.id, again.id])
+        sink.busy = []
+        sink.asked[1].done(true)
+        #expect(sink.turns[high]?.count == 1)
+        sink.asked[2].done(true)
+        #expect(sink.turns[high]?.count == 2)
+    }
+
+    @Test("an old entry waits until its sender's chat is listed")
+    func unknownSender() throws {
+        let first = engine()
+        sink.busy = [high]
+        _ = try send(first, "old", from: other, to: high)
+        var json = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(first.state)) as? [String: Any]
+        )
+        json["queued"] = (json["queued"] as? [[String: Any]])?.map { $0.filter { $0.key != "sender" } }
+        let state = try JSONDecoder().decode(
+            ChatRelayState.self,
+            from: JSONSerialization.data(withJSONObject: json)
+        )
+        sink.busy = []
+        sink.unknown = [other]
+        sink.knowsAllChats = false
+        let relay = engine(state)
+        relay.drainQueues()
+        #expect(sink.asked.isEmpty && sink.turns[high] == nil && relay.state.queued.count == 1)
+        sink.unknown = []
+        relay.drainQueues()
+        #expect(sink.asked.isEmpty && sink.turns[high]?.count == 1)
+
+        // Listed and still unknown: the chat is gone, so the owner decides.
+        sink.saved = [:]
+        sink.unknown = [other]
+        sink.knowsAllChats = true
+        let later = engine(state)
+        later.drainQueues()
+        #expect(sink.asked.count == 1)
+    }
+
+    @Test("the previous version reads whatever this one saves")
+    func previousVersionReads() throws {
+        var saved: [ChatRelayState] = []
+        let relay = engine(saved: { saved.append($0) })
+        let asked = try send(relay, "which one?", from: high, to: low)
+        try relay.hold(messageId: asked.message.id, chatId: low, note: "soon")
+        sink.canLimitTurn = false
+        sink.closedToNotes = [high, low]
+        sink.busy = [high, low]
+        _ = try send(relay, "this", from: low, to: high, replyTo: asked.message.id)
+        _ = try send(relay, "and that", from: low, to: high)
+        sink.asked[0].done(false)
+        sink.asked[1].done(false)
+        _ = try send(relay, "allowed", from: low, to: high)
+        sink.asked[2].done(true)
+        _ = try send(relay, "waiting", from: low, to: high)
+        let details = Set(
+            saved.flatMap { $0.queued.map(\.message) + $0.unrecordedNotes }.compactMap(\.detail)
+        )
+        #expect(details == [.declined, .replyDeclined, .replyAwaitsOwner])
+        for state in saved {
+            let old = try JSONDecoder().decode(PreviousRelay.ChatRelayState.self, from: JSONEncoder().encode(state))
+            #expect(old.queued.map(\.message.id) == state.queued.map(\.message.id))
+            #expect(old.queued.map(\.text) == state.queued.map(\.text))
+            #expect(old.unrecordedNotes.count == state.unrecordedNotes.count)
+        }
     }
 
     @Test("a higher agent may start a lower one")

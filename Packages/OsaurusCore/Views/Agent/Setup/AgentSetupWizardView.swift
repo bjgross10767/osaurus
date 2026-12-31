@@ -51,6 +51,7 @@ struct AgentSetupWizardView: View {
     let onClose: () -> Void
     /// Draft mode: the agent was created. Saved mode: setup finished.
     var onFinished: (Agent) -> Void = { _ in }
+    @State private var trustLevel = AgentTrustLevel.restricted
 
     enum Step: Hashable {
         case model
@@ -338,6 +339,7 @@ struct AgentSetupWizardView: View {
             final.name = trimmed
             final.sourceTemplateName = template?.name
             AgentManager.shared.add(final)
+            AgentTrustLevelChoice.apply(trustLevel, to: final.id)
             // `add` flags the agent for first-run setup; the check that just
             // passed is that setup, so clear it right away.
             SetupStateStore.shared.clear(final.id)
@@ -465,7 +467,8 @@ struct AgentSetupWizardView: View {
             case .review:
                 ReviewStep(
                     agent: agent, report: report, isDraft: subject.isDraft,
-                    onRename: { newName in mutate { $0.name = newName } }
+                    onRename: { newName in mutate { $0.name = newName } },
+                    trustLevel: $trustLevel
                 )
             }
         }
@@ -737,6 +740,7 @@ private struct ReviewStep: View {
     let report: SetupReport
     let isDraft: Bool
     let onRename: (String) -> Void
+    @Binding var trustLevel: AgentTrustLevel
 
     @State private var name: String = ""
 
@@ -748,6 +752,7 @@ private struct ReviewStep: View {
                     SettingsTextField(placeholder: L("e.g., Invoice Bot"), text: $name, icon: "textformat")
                         .onChange(of: name) { _, newValue in onRename(newValue) }
                 }
+                AgentTrustLevelChoice(level: $trustLevel)
                 summary
             }
             if report.isClean {

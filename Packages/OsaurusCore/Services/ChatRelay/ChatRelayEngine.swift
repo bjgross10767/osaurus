@@ -39,6 +39,11 @@ protocol ChatRelayDeliverySink: AnyObject {
         receiver: ChatRelayReceiver,
         done: @escaping @MainActor (Bool?) -> Void
     )
+    /// Takes back the card about `messageId`; its `done` may still be called.
+    func withdrawCard(about messageId: UUID)
+    /// Whether every chat is listed yet. Until then a chat `sender` doesn't
+    /// know may still turn up.
+    var knowsAllChats: Bool { get }
     /// Which of `texts` (by message id) are in `chatId`'s stored transcript,
     /// where a crash can't lose them. Nil when it can't be read now.
     func findSaved(
@@ -200,7 +205,8 @@ final class ChatRelayEngine {
     /// between two of its turns is counted from the end of that turn.
     private var turnPairs: [UUID: Set<String>] = [:]
     /// Messages the owner is being asked about, by message id.
-    private var asking: Set<UUID> = []
+    /// Each with an id of its own, so a card taken back answers for nothing.
+    private var asking: [UUID: UUID] = [:]
 
     init(
         state: ChatRelayState,
@@ -365,6 +371,9 @@ final class ChatRelayEngine {
     /// of them is due.
     private func offer(to receiver: UUID) {
         guard !working.contains(receiver) else { return }
+        // Saved by a version that kept no levels: judged once its sender's
+        // chat is listed.
+        guard sink.knowsAllChats || !hasUnknownSender(for: receiver) else { return setReason(.busy, for: receiver) }
         checkTrust(for: receiver)
         let line = queuedMessages(for: receiver)
         guard !line.isEmpty else { return }
@@ -387,6 +396,20 @@ final class ChatRelayEngine {
     }
 
     // MARK: - Trust
+
+    private func hasUnknownSender(for receiver: UUID) -> Bool {
+        state.queued.contains {
+            $0.message.toChatId == receiver && !$0.handedOver && $0.message.notice == nil && $0.sender == nil
+                && sink.sender($0.message.fromChatId) == nil
+        }
+    }
+
+    /// Whether the sender's agent may reach `receiver`, only not from its chat
+    /// now: a less trusted agent wrote there.
+    private func isLoweredChat(_ item: ChatRelayQueuedMessage, for receiver: ChatRelayReceiver) -> Bool {
+        AgentStartPolicy.mayStart(caller: item.sender.map { sink.agentLevel($0.agentId) }, target: receiver.level)
+            == .allowed
+    }
 
     /// The level a message acts with: the sender's when it was sent, or its
     /// agent's now if that is lower. The host's own notices have none to lose.
@@ -420,12 +443,20 @@ final class ChatRelayEngine {
         where state.queued[index].message.toChatId == receiver && !state.queued[index].handedOver {
             let item = state.queued[index]
             let lower = isLower(item, than: agent)
-            if lower { state.queued[index].markLower(level(behind: item)) }
-            state.queued[index].awaitsOwner =
-                lower && !isConsented(item, for: agent) && !(item.isExpectedReply && agent.canLimitTurn)
-            if state.queued[index].awaitsOwner { state.queued[index].reason = .approval }
+            if lower { state.queued[index].markLower(level(behind: item)) } else { state.queued[index].clearLower() }
+            // A lowered chat's reply would limit the chat that asked, and that
+            // one's replies the next. It waits instead, so a limit never
+            // spreads past the chat that asked the lower agent.
+            let goesLimited = item.isExpectedReply && agent.canLimitTurn && !isLoweredChat(item, for: agent)
+            let waits = lower && !isConsented(item, for: agent) && !goesLimited
+            state.queued[index].awaitsOwner = waits
+            if waits { state.queued[index].reason = .approval }
+            if waits, !item.awaitsOwner, item.isExpectedReply {
+                recordNote(notice(about: item.message, .working(note: nil), .replyAwaitsOwner))
+            }
         }
         if state != before { persist(state) }
+        withdrawUnneededCards()
         for item in state.queued where item.message.toChatId == receiver && item.awaitsOwner {
             askOwner(about: item, receiver: agent)
         }
@@ -433,12 +464,14 @@ final class ChatRelayEngine {
 
     private func askOwner(about item: ChatRelayQueuedMessage, receiver: ChatRelayReceiver) {
         let id = item.message.id
-        guard asking.insert(id).inserted else { return }
+        guard asking[id] == nil else { return }
+        let card = UUID()
+        asking[id] = card
         let agentId = (item.sender ?? sink.sender(item.message.fromChatId))?.agentId
         let sender = ChatRelaySender(agentId: agentId, level: level(behind: item))
         sink.askOwner(item.message, sender: sender, receiver: receiver) { [weak self] allowed in
-            guard let self else { return }
-            self.asking.remove(id)
+            guard let self, self.asking[id] == card else { return }
+            self.asking[id] = nil
             // Raising the sender or lowering the receiver may have let it go meanwhile.
             guard let allowed,
                 let index = self.state.queued.firstIndex(where: { $0.message.id == id && $0.awaitsOwner })
@@ -447,13 +480,39 @@ final class ChatRelayEngine {
                 Self.log.notice("the owner declined \(id, privacy: .public)")
                 return self.returnToSenders([id], failed: false, declined: true)
             }
-            self.state.queued[index].consent = ChatRelayConsent(agentId: receiver.agentId, level: receiver.level)
-            self.state.queued[index].awaitsOwner = false
-            self.state.queued[index].reason = nil
+            self.state.queued[index].allow(ChatRelayConsent(agentId: receiver.agentId, level: receiver.level))
             // The wait was the owner's, not the pair's.
             self.persist(self.state)
             self.drainQueue(for: item.message.toChatId)
         }
+    }
+
+    /// Takes back each card whose message no longer waits for the owner.
+    private func withdrawUnneededCards() {
+        let waiting = Set(state.queued.filter(\.awaitsOwner).map(\.message.id))
+        for id in asking.keys where !waiting.contains(id) {
+            asking[id] = nil
+            sink.withdrawCard(about: id)
+        }
+    }
+
+    /// The host's own words, to the chat that asked, about the reply to it.
+    private func notice(
+        about reply: ChatRelayMessage,
+        _ notice: ChatRelayNotice,
+        _ detail: ChatRelayNoticeDetail
+    ) -> ChatRelayMessage {
+        var message = ChatRelayMessage(
+            fromChatId: reply.fromChatId,
+            fromTitle: "",
+            toChatId: reply.toChatId,
+            body: "",
+            inReplyTo: reply.inReplyTo,
+            createdAt: now(),
+            notice: notice
+        )
+        message.detail = detail
+        return message
     }
 
     /// The messages from the front of `line` that fit in one turn.
@@ -552,27 +611,30 @@ final class ChatRelayEngine {
                 recordNote(item.message)
                 continue
             }
-            let returned = returnedMessage(
-                item.message,
-                attempts: failed ? item.failedAttempts : nil,
-                notice: declined ? .declined : .undeliverable
-            )
-            state.queued.append(
-                ChatRelayQueuedMessage(
-                    message: returned,
-                    text: ChatRelayFormatter.render(returned),
-                    queuedAt: now()
+            var notices = [returnedMessage(item.message, attempts: failed ? item.failedAttempts : nil)]
+            if declined {
+                notices[0].detail = .declined
+                // The chat that asked still waits for this reply.
+                if item.isExpectedReply {
+                    notices.append(notice(about: item.message, .undeliverable, .replyDeclined))
+                }
+            }
+            for message in notices {
+                state.queued.append(
+                    ChatRelayQueuedMessage(
+                        message: message,
+                        text: ChatRelayFormatter.render(message),
+                        queuedAt: now()
+                    )
                 )
-            )
-            if !senders.contains(returned.toChatId) { senders.append(returned.toChatId) }
+                if !senders.contains(message.toChatId) { senders.append(message.toChatId) }
+            }
         }
         persist(state)
         for sender in senders { drainQueue(for: sender) }
     }
 
-    private func returnedMessage(_ message: ChatRelayMessage, attempts: Int?, notice: ChatRelayNotice)
-        -> ChatRelayMessage
-    {
+    private func returnedMessage(_ message: ChatRelayMessage, attempts: Int?) -> ChatRelayMessage {
         ChatRelayMessage(
             fromChatId: message.toChatId,
             fromTitle: sink.title(of: message.toChatId) ?? "",
@@ -580,7 +642,7 @@ final class ChatRelayEngine {
             body: message.body,
             inReplyTo: message.id,
             createdAt: now(),
-            notice: notice,
+            notice: .undeliverable,
             failedAttempts: attempts
         )
     }
@@ -778,7 +840,7 @@ final class ChatRelayEngine {
     /// when the note is written, as it may have waited on disk. A returned
     /// message holds the receiver's own text.
     private func text(ofNote note: ChatRelayMessage) -> String {
-        let isReturned = note.notice == .undeliverable || note.notice == .declined
+        let isReturned = note.notice == .undeliverable
         return ChatRelayFormatter.render(
             note,
             leavesOutSenderText: !isReturned && isLower(note.fromChatId, than: note.toChatId)

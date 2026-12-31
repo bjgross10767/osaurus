@@ -95,7 +95,7 @@ struct AgentTrustLevelSection: View {
 
     private func set(_ new: AgentTrustLevel) {
         guard new != current || AgentTrustStore.shared.isLevelLost(of: agentId) else { return }
-        saveFailed = !AgentTrustStore.shared.setLevel(new, for: agentId)
+        saveFailed = !AgentStartPolicy.setLevel(new, for: agentId)
         level = AgentTrustStore.shared.level(asCaller: agentId)
         if !saveFailed { onSave() }
     }

@@ -107,5 +107,7 @@ enum HarnessActivityRelay {
         if let last = lastSequence[chatId], last >= sequence { return }
         lastSequence[chatId] = sequence
         monitor.reportBackgroundJob(chatId, jobId: jobId, running: active)
+        // A reply that would restart the harness waited for this.
+        if !active, monitor === SessionActivityMonitor.shared { HostTurnDelivery.nudge() }
     }
 }

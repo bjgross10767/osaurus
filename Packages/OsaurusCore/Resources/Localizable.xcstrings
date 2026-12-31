@@ -545,6 +545,176 @@
         }
       }
     },
+    "Its own level is %@, but a less trusted agent wrote in its chat. Send a message in that chat to lift this." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seine eigene Stufe ist „%@“, aber ein weniger vertrauenswürdiger Agent hat in seinen Chat geschrieben. Sende in diesem Chat eine Nachricht, um das aufzuheben."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "자체 수준은 %@이지만 신뢰 수준이 낮은 에이전트가 이 에이전트의 채팅에 글을 썼습니다. 그 채팅에서 메시지를 보내면 해제됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Его собственный уровень: «%@», но в его чате писал менее доверенный агент. Отправьте сообщение в том чате, чтобы снять ограничение."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它自身的级别是“%@”，但一个信任级别较低的智能体在它的聊天中写过内容。在那个聊天中发送一条消息即可解除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它自身的等級是「%@」，但一個信任等級較低的代理在它的聊天中寫過內容。在那個聊天中傳送一則訊息即可解除。"
+          }
+        }
+      }
+    },
+    "Claude Code still runs without commands and file changes, so its background work isn't cut off. The first message after that work ends restarts it with everything." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code läuft noch ohne Befehle und Dateiänderungen, damit seine Hintergrundarbeit nicht abgebrochen wird. Die erste Nachricht nach deren Ende startet es wieder mit allen Rechten."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "백그라운드 작업이 중단되지 않도록 Claude Code가 아직 명령 실행과 파일 변경 없이 실행 중입니다. 그 작업이 끝난 뒤 첫 메시지를 보내면 모든 권한으로 다시 시작됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code пока работает без команд и изменения файлов, чтобы не прервать фоновую работу. Первое сообщение после её завершения перезапустит его со всеми правами."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code 仍在不能运行命令和更改文件的状态下运行，以免中断其后台工作。该工作结束后的第一条消息会以完整权限重新启动它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code 仍在不能執行命令和變更檔案的狀態下執行，以免中斷其背景工作。該工作結束後的第一則訊息會以完整權限重新啟動它。"
+          }
+        }
+      }
+    },
+    "The trust level could not be saved, so the new agent is Restricted." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Vertrauensstufe konnte nicht gespeichert werden, daher ist der neue Agent „Eingeschränkt“."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "신뢰 수준을 저장할 수 없어 새 에이전트는 제한됨 상태입니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось сохранить уровень доверия, поэтому новый агент ограничен."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存信任级别，因此新智能体为“受限”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法儲存信任等級，因此新代理為「受限」。"
+          }
+        }
+      }
+    },
+    "Duplicate Agent" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent duplizieren"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "에이전트 복제"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дублировать агента"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制智能体"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "複製代理"
+          }
+        }
+      }
+    },
+    "The copy has its own trust level." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Kopie hat eine eigene Vertrauensstufe."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "복사본은 자체 신뢰 수준을 가집니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У копии свой уровень доверия."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "副本有自己的信任级别。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "副本有自己的信任等級。"
+          }
+        }
+      }
+    },
     "A less trusted agent wants to start a more trusted one." : {
       "localizations" : {
         "de" : {

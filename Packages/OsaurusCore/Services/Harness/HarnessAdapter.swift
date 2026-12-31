@@ -164,6 +164,9 @@ struct HarnessLaunchContext: Sendable {
     /// (`ClaudeCodeSessionIdStore`). Part of the fingerprint: a process that
     /// still runs holds the session it was launched with.
     var claudeSessionId: UUID?
+    /// Runs with less than the agent's own options allow, because the chat
+    /// holds an unchecked reply.
+    var isLimited = false
 
     struct Fingerprint: Hashable {
         let runtime: HarnessRuntime
@@ -176,6 +179,16 @@ struct HarnessLaunchContext: Sendable {
         let teammateRoutingNote: String?
         let fastMode: Bool
         let claudeSessionId: UUID?
+        let isLimited: Bool
+
+        /// Whether this is `full` with only the chat's limit still on, so a
+        /// message meant for `full` can go to it: it can do less, never more.
+        func isLimitedForm(of full: Self) -> Bool {
+            isLimited && !full.isLimited && claudeCode == full.claudeCode.limited && runtime == full.runtime
+                && agentId == full.agentId && workingDirectory == full.workingDirectory
+                && systemPrompt == full.systemPrompt && fastMode == full.fastMode
+                && claudeSessionId == full.claudeSessionId
+        }
     }
 
     /// The Architect keeps its fixed persona and tool surface on every
@@ -193,7 +206,8 @@ struct HarnessLaunchContext: Sendable {
             osaurusToolNames: osaurusToolNames,
             teammateRoutingNote: teammateRoutingNote,
             fastMode: fastMode,
-            claudeSessionId: claudeSessionId
+            claudeSessionId: claudeSessionId,
+            isLimited: isLimited
         )
     }
 }

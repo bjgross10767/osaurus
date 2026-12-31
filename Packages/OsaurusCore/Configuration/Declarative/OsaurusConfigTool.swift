@@ -508,6 +508,9 @@ public final class OsaurusConfigTool: OsaurusTool, PermissionedTool, @unchecked 
         // auto-approves, external/headless surfaces and unattended
         // schedule/watcher dispatches auto-deny (never park a card nobody
         // can answer, and never let an unattended run reconfigure the app).
+        // The Default agent's own harness is not one of them, wherever its
+        // chat is answered from: its card shows on this Mac and gives up after
+        // `ConfigApprovalService.ownerTimeout`.
         // The owner's paired phone is attended: its runs park the plan for
         // the phone to answer (`GET /config/approvals`, MOBILE_PROTOCOL
         // §16.3), with longer to read it than the Mac's card gives.

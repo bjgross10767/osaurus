@@ -93,7 +93,7 @@ public enum ChatRelayFormatter {
                 + "To answer, use chat_send with to: \"\(f)\" and in_reply_to: \"\(m)\"."
         }
         let trust =
-            message.inReplyTo == nil
+            message.inReplyTo == nil || message.isAllowed == true
             ? "The owner of this Mac allowed this one message."
             : uncheckedLine
         return [
@@ -137,6 +137,15 @@ public enum ChatRelayFormatter {
         let m = message.id.uuidString.lowercased()
         let r = message.inReplyTo?.uuidString.lowercased()
 
+        switch message.detail {
+        case .replyDeclined:
+            return "📨 Chat \(f) answered your message \(r ?? m), but the owner of this Mac declined the answer, so it "
+                + "was not delivered. No reply will come. Do not ask again unless they want you to."
+        case .replyAwaitsOwner:
+            return "📨 Chat \(f) answered your message \(r ?? m). The owner of this Mac has to allow the answer first. "
+                + "If they do, it arrives by itself. No reply needed."
+        case .declined, nil: break
+        }
         switch message.notice {
         case .working(let note):
             let said = leavesOutSenderText ? "" : note.map { " Note: \(oneLine($0))" } ?? ""
@@ -144,6 +153,15 @@ public enum ChatRelayFormatter {
         case .holdExpired:
             return "📨 \(name) did not reply to your message \(r ?? m) within 24 hours "
                 + "(automatic acknowledgement). No reply needed."
+        case .undeliverable where message.detail == .declined:
+            let heading =
+                "📨 Your message \(r ?? m) to \"\(t)\" (chat id \(f)) was not delivered: the owner of this Mac "
+                + "declined it. That chat's agent has a higher trust level than this one, so each message to it needs "
+                + "their approval. Do not send it again unless they ask."
+            return [
+                heading, "", "Your message was:", "", message.body, "", "---", "Returned message (notice id \(m)).",
+            ]
+            .joined(separator: "\n")
         case .undeliverable:
             let why =
                 message.failedAttempts.map {
@@ -152,15 +170,6 @@ public enum ChatRelayFormatter {
                 } ?? "that chat was deleted or its agent is no longer on this Mac. No reply will come."
             let heading = "📨 Your message \(r ?? m) to \"\(t)\" (chat id \(f)) could not be delivered: \(why)"
             guard !message.body.isEmpty else { return heading }
-            return [
-                heading, "", "Your message was:", "", message.body, "", "---", "Returned message (notice id \(m)).",
-            ]
-            .joined(separator: "\n")
-        case .declined:
-            let heading =
-                "📨 Your message \(r ?? m) to \"\(t)\" (chat id \(f)) was not delivered: the owner of this Mac "
-                + "declined it. That chat's agent has a higher trust level than this one, so each message to it needs "
-                + "their approval. Do not send it again unless they ask."
             return [
                 heading, "", "Your message was:", "", message.body, "", "---", "Returned message (notice id \(m)).",
             ]

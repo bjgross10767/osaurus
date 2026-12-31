@@ -84,6 +84,9 @@ struct AgentDraftPanel: View {
     @State private var creating = false
     @State private var createError: String?
     @State private var confirmingDiscard = false
+    /// The person's pick for one draft. Kept out of the draft, which the
+    /// Configurator writes.
+    @State private var trustChoice: (draft: UUID, level: AgentTrustLevel)?
     /// The model an agent without its own answers with, read from settings
     /// once rather than on every redraw of a streaming chat.
     @State private var defaultModelName: String?
@@ -813,6 +816,8 @@ struct AgentDraftPanel: View {
                     .foregroundColor(theme.status.error.foreground)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            AgentTrustLevelChoice(level: trustLevel(for: draft.id))
+                .disabled(creating)
             footerBar(draft)
         }
     }
@@ -853,6 +858,13 @@ struct AgentDraftPanel: View {
         .animation(theme.motion.quick, value: blocker)
     }
 
+    private func trustLevel(for draft: UUID) -> Binding<AgentTrustLevel> {
+        Binding(
+            get: { trustChoice?.draft == draft ? trustChoice?.level ?? .restricted : .restricted },
+            set: { trustChoice = (draft, $0) }
+        )
+    }
+
     private static func prepared(_ draft: AgentDraft) -> Agent {
         var agent = draft.agent
         agent.name = agent.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -871,6 +883,7 @@ struct AgentDraftPanel: View {
         guard !pending.isEmpty else {
             let agent = Self.prepared(draft)
             agentManager.add(agent)
+            AgentTrustLevelChoice.apply(trustLevel(for: draft.id).wrappedValue, to: agent.id)
             finishCreate(draft, agent: agent)
             return
         }
@@ -895,6 +908,7 @@ struct AgentDraftPanel: View {
             let skills = pending.filter { $0.kind == .skill }.compactMap { outcome.finalNames[$0.id] }
             if let names = agent.skillNames, !skills.isEmpty { agent.skillNames = names + skills }
             agentManager.add(agent)
+            AgentTrustLevelChoice.apply(trustLevel(for: draft.id).wrappedValue, to: agent.id)
             let servers = pending.filter { $0.kind == .mcpServer }.compactMap { outcome.finalNames[$0.id] }
             if !servers.isEmpty {
                 _ = await ChatImportConnectionTest.run(serverNames: servers, agentId: agent.id)

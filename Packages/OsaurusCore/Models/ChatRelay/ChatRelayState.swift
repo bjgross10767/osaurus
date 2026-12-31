@@ -144,6 +144,24 @@ public struct ChatRelayQueuedMessage: Codable, Equatable, Sendable {
         text = ChatRelayFormatter.render(message)
     }
 
+    /// The levels changed and the message needs nobody's Allow any more: it
+    /// goes as any other, and does not say it was allowed.
+    mutating func clearLower() {
+        guard message.lowerSender != nil else { return }
+        message.lowerSender = nil
+        message.isAllowed = nil
+        text = ChatRelayFormatter.render(message)
+    }
+
+    /// The owner's Allow, which the text then tells the receiver.
+    mutating func allow(_ consent: ChatRelayConsent) {
+        self.consent = consent
+        message.isAllowed = true
+        text = ChatRelayFormatter.render(message)
+        awaitsOwner = false
+        reason = nil
+    }
+
     func isHandedOver(to chatId: UUID) -> Bool { handedOver && message.toChatId == chatId }
 }
 

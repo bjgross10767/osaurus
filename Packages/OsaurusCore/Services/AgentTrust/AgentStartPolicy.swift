@@ -134,7 +134,9 @@ enum AgentStartPolicy {
     static func startTrust(of caller: WorkflowCaller) -> AgentTurnTrust? {
         let now: AgentTurnTrust?
         if let event = caller.eventID {
-            now = AgentTrustStore.shared.level(ofAutomation: event).map { AgentTurnTrust(level: $0) }
+            // Said for the owner's too: a webhook or feed run has no agent and
+            // no app task to tell its steps who started them.
+            now = AgentTrustStore.shared.level(ofAutomation: event).map { AgentTurnTrust(level: $0) } ?? .full
         } else if case .agent(_, let trust) = currentCaller() {
             now = trust
         } else if let agent = caller.agentID, caller.kind == .agent || caller.kind == .orchestrator {
@@ -185,6 +187,16 @@ enum AgentStartPolicy {
         return trust.isLimited
     }
 
+    /// The owner's choice on the agent's page or while making the agent.
+    /// Messages between chats are judged again at once: one may go now, and
+    /// its card with it. False when the level could not be saved.
+    @MainActor
+    static func setLevel(_ level: AgentTrustLevel, for agentId: UUID) -> Bool {
+        guard AgentTrustStore.shared.setLevel(level, for: agentId) else { return false }
+        ChatRelayService.shared.retry()
+        return true
+    }
+
     // MARK: - Asking
 
     /// How long a start that a caller is waiting on waits for the owner. A
@@ -222,7 +234,15 @@ enum AgentStartPolicy {
         let caller = name(callerAgent) ?? L("An unknown agent")
         let target = name(targetAgent) ?? L("An unknown agent")
         let targetLevel = AgentTrustStore.shared.level(asTarget: targetAgent)
+        let ownLevel = AgentTrustStore.shared.level(asCaller: callerAgent)
         var summary = L("Trust level of \(caller) for this message: \(callerLevel.displayName).")
+        if callerLevel < ownLevel {
+            summary +=
+                " "
+                + L(
+                    "Its own level is \(ownLevel.displayName), but a less trusted agent wrote in its chat. Send a message in that chat to lift this."
+                )
+        }
         summary += "\n" + L("Trust level of \(target): \(targetLevel.displayName).")
         if let chatTitle { summary += "\n" + L("Chat: \(ChatRelayFormatter.displayTitle(chatTitle))") }
         summary += "\n\n" + L("Allow covers this one message. It then runs with all of \(target)'s rights.")
