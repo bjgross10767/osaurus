@@ -80,8 +80,10 @@ iPhone did over HTTP. A Mac's build says what it supports in its directory's `fe
 | `workflow_test_file_inputs` | `tryWorkflowDraft` takes `files` the phone attached for file fields, as `runWorkflow` does (§5.4, §5.11) |
 | `workflow_cancel` | the `cancelWorkflowRun` op: the iPhone's Stop on a run page (§5.4) |
 | `directory_models` | each directory entry carries the agent's `model`, and the agent directory conversation carries the models message (§5.2) too, so a new iPhone has both before the manage conversation arrives |
+| `agent_model_lock` | `modelLocked` on an agent in the directory and the manage state, and `configure` on `setModel` (§5.1): an agent with a model set runs on nothing else until its settings change |
 | `privacy_settings` | `privacy` in the manage state (the Privacy Filter page's switches: `enabled`, `skipCodeBlocks`, `encryptedChat`), the `setPrivacy` and `forgetRedactions` ops (§5.1). Turning a protection off waits for the Mac (`confirm_on_mac`), and a Member device can't (`admin_required`) |
 | `router_link` | `routerLink` in the manage state (§5): on a version 2 account, the Osaurus ID this Mac linked the account to on the Osaurus Router, `{address, root}`. The account's iPhones sign Help and push registration with their Sync device key (`pushSendRequest`, osaurus-router `docs/sync-device-auth.md`) and act as `address`; absent while it isn't linked (no Osaurus ID on the Mac, or not linked yet) |
+| `agent_abilities` | `abilities` on each custom agent in the manage state (`{workflows, phoneCalls, callYou, callsPerDay, callsPerDayMin, callsPerDayMax}`), `teammateWorkflows` (`[{id, name, host}]`), and the `setAgentWorkflow` and `setAgentCalls` ops (§5.1): an agent's Abilities → Workflows, Phone Calls, Call You and Calls a Day |
 
 - The iPhone MUST check a flag before it writes a record or op that the flag covers, and MUST
   NOT expect a v2 record from a Mac whose directory doesn't list its flag. A directory without
@@ -263,7 +265,8 @@ durable, so nothing else is needed to rejoin.
 ```
 
 - `model`: the model to run this turn on, as the Mac's picker names it (`id` in the models
-  message, §5.2). Missing or empty runs the agent's model. A model the Mac doesn't have is
+  message, §5.2). Missing or empty runs the agent's model. An agent with `modelLocked` runs on its
+  own model whatever this names, known to the Mac or not. A model the Mac doesn't have is
   declined: "<model> isn't on this Mac. Pick another model to continue."
 - `options.reasoningEffort` is one of the model's effort segments (`getModelOptions`).
   `options.thinking` turns reasoning on or off. A value the model doesn't take is declined with
@@ -652,7 +655,7 @@ writes `ai.osaurus.manage-state/1` when its agents, models, workspaces or filter
 { "v": 1, "device": "<mac key>", "updatedMs": 1767573000000,
   "agents": [
     { "id": "00000000-…-000000000001", "name": "Osaurus", "isDefault": true, "model": "qwen3-8b" },
-    { "id": "a1b2…", "name": "Writer", "description": "…", "avatar": "✍️", "model": "gpt-5.1",
+    { "id": "a1b2…", "name": "Writer", "description": "…", "avatar": "✍️", "model": "gpt-5.1", "modelLocked": true,
       "settings": { "tools_enabled": true, "memory_enabled": true, "web_search_enabled": false,
                     "autonomous_exec_enabled": false, "autonomous_exec_available": true } } ],
   "models": [ { "id": "qwen3-8b", "name": "Qwen3 8B", "provider": "Local" } ],
@@ -664,6 +667,9 @@ writes `ai.osaurus.manage-state/1` when its agents, models, workspaces or filter
 ```
 
 - `models` lists chat models only. The models message (§5.2) has the full picker.
+- `abilities` (`agent_abilities`) is on each custom agent, never the Default agent: the workflow ids it may call
+  (installed, or `teammateWorkflows`), and its Phone Calls, Call You and Calls a Day. `teammateWorkflows` lists the
+  workflows added from a workspace that run on a teammate's Mac: only `id`, `name` and `host` (whose Mac runs it).
 - `routerLink` (`router_link`) is `{address, root}` once this Mac linked the account `root` to its Osaurus ID
   `address` on the Osaurus Router; absent otherwise. Read it only signed by the Mac. An iPhone holding a copy of
   an Osaurus ID whose address equals it may delete that copy: the Mac has the same one.
@@ -692,7 +698,7 @@ and appends to it, and each request has a unique `id`:
 | --- | --- | --- |
 | `createAgent` | `name`, `description?`, `systemPrompt?`, `model?` | — (`agentId`) |
 | `updateAgent` | any of `name`, `description`, `systemPrompt`, `toolsEnabled`, `memoryEnabled`, `webSearchEnabled`, `autonomousExecEnabled`, `temperature` (0–2) or `clearTemperature`, `maxTokens` (1–1,000,000) or `clearMaxTokens` | — |
-| `setModel` | `agentId`, `model` (empty or missing: the default) | — |
+| `setModel` | `agentId`, `model` (empty or missing: the default), `configure?` (`agent_model_lock`) | — |
 | `setToolPreset` | `agentId`, `preset`: `all`, `essential` or `none` | — |
 | `deleteAgent` | `agentId` | — |
 | `setTool` | `agentId`, `name` (the tool), any of `enabled`, `agentEnabled`, `policy` (`auto`, `ask`, `deny`) | the tool's row (§5.3) |
@@ -723,12 +729,22 @@ and appends to it, and each request has a unique `id`:
 | `cancelWorkflowRun` | `runId` (`workflow_cancel`, §5.4): stops a run still going, as the Mac's Stop does; `already_finished` or `run_not_found` otherwise. Signed requests only, as `runWorkflow` | `{runId}` |
 | `setPrivacy` | any of `privacyEnabled` (Scrub Personal Data Before Sending to Cloud Providers), `skipCodeBlocks`, `encryptedChat` (Encrypt Chats With Attested Models) (`privacy_settings`). One left out stays as it is. `bad_request` naming none. Turning a protection on is done at once. Turning one off (`privacyEnabled` or `encryptedChat` false, or `skipCodeBlocks` true) is never done by the phone alone: from an Admin device (or any device on a version 1 account) it answers `confirm_on_mac`, the Mac asks the person there, and once they allow it the change is made, the Mac shows a notice naming the device, and the manage state's `privacy` follows; from a Member device it answers `admin_required` and the Mac isn't asked. Signed requests only | `{enabled, skipCodeBlocks, encryptedChat}` as they now are |
 | `forgetRedactions` | — (`privacy_settings`): Forget Redactions in Every Conversation, as the Mac's Privacy Filter page. Signed requests only | — |
+| `setAgentWorkflow` | `agentId`, `workflowId`, `enabled` (`agent_abilities`): lets a custom agent call one workflow, or stops it, as Abilities → Workflows' switch. One workflow per request, so a phone holding an older list never undoes a change made elsewhere. Turning on needs a workflow installed on this Mac or added from a workspace (`workflow_not_found`); turning off needs no lookup. Built-in agents answer `agent_not_editable`. Signed requests only | — |
+| `setAgentCalls` | `agentId`, any of `phoneCallsEnabled`, `callYouEnabled`, `callsPerDay` (`agent_abilities`): the agent's Phone Calls, Call You and Calls a Day, with the Mac's rules. Turning Phone Calls or Call You on needs the agent's Tools on (`tools_off`); Call You needs Phone Calls (`bad_request`); `callsPerDay` within the agent's `callsPerDayMin`...`callsPerDayMax` (`bad_request`); none of the three is `bad_request`. Turning Phone Calls off cancels the calls the agent arranged, as on the Mac. Built-in agents answer `agent_not_editable`. Signed requests only | — |
 
 Op notes:
 
 - `createAgent` starts with tools, memory, web search and the sandbox off. `name` is cut to
   80 characters.
 - `updateAgent` works on user agents only. `setModel` also works for the Default agent.
+- `setModel` with `configure: true` is Edit Agent's model: it sets a user agent's model, which locks
+  every chat with the agent to it (`modelLocked`), or with no `model` lets each chat choose again.
+  Without `configure` it is a model picked in a chat, which never sets or changes a lock: the Mac
+  may remember it for the agent's new chats, and an agent with `modelLocked` answers
+  `agent_model_locked`. The Default agent has no lock, so either form sets its model.
+- The iPhone MUST NOT offer another model in a chat whose agent has `modelLocked` (its model's
+  options stay available), and a pick for a user agent without it stays in the chat, sent as
+  `hostRun.model`. Without the flag, an iPhone behaves as before.
 - `setToolPreset` applies the Tools window's presets.
 - `deleteAgent` is refused while the agent is shared to a workspace.
 - `warm` loads the model ahead of a voice call, as the Mac's call does. `loaded: false` means
@@ -754,6 +770,7 @@ The Mac applies each request once, through the same calls its own editor makes, 
 ```
 
 - Errors: `agent_not_found`, `agent_not_editable` (the Default agent, except for `setModel`),
+  `agent_model_locked`,
   `bad_request`, `sandbox_unavailable`, `agent_shared`, `tools_loading`, `tool_not_found`,
   `chat_not_found`, `unknown_option`, `invalid_value`, `load_failed`, `too_large`,
   `unsupported_op`, `interrupted`, `failed`.

@@ -994,7 +994,7 @@ public enum SettingsSearchIndex {
             title: "Offer Account Version 2",
             keywords: ["account version", "device grants", "upgrade account security", "sync upgrade", "admin", "member"],
             disambiguation:
-                "Whether the Devices page offers to upgrade a version 1 sync account to device grants. Build Default follows the build: nightly offers it, release doesn't yet."
+                "Whether the Devices page offers to upgrade a version 1 sync account to device grants. Build Default is off for now."
         ),
         .init(
             id: "settings.sync.useWalletPhrase",
@@ -2329,7 +2329,7 @@ public enum SettingsSearchIndex {
                 // The drafter picker lives in this card. Someone who has
                 // just downloaded a DFlash 2 checkpoint searches for its
                 // name, not for "speculative decoding".
-                "dflash", "dflash 2", "drafter", "block diffusion",
+                "dflash", "dflash 2", "dfly", "dfly2", "dfly 2", "dfly2.1", "dspark", "uno", "drafter", "block diffusion",
             ],
             subTab: "speculative"
         ),
@@ -4352,12 +4352,12 @@ public enum SettingsSearchIndex {
             id: "agents.model.locked",
             tab: .agents,
             section: "Model",
-            title: "Lock Model",
+            title: "Agent's Model",
             keywords: [
                 "lock model", "required model", "pin model", "hide model picker", "fixed model",
-                "model_locked", "strictness always",
+                "model_locked", "strictness always", "change an agent's model", "unlock model",
             ],
-            disambiguation: "Custom agent → General → Model. On: chats with this agent always use its model, the chat model picker becomes a fixed lock chip, and a missing model or provider fails the turn instead of falling back. Templates and bundles whose main model is `strictness: always` turn it on at install. Declarative key: `model_locked` on agents[].",
+            disambiguation: "Custom agent → General → Model. With a model set, chats with this agent always use it: the chat model picker becomes a fixed lock chip, and a missing model or provider fails the turn instead of falling back. Set to Chosen in each chat, every chat has its own picker and a new one opens on the last model used. Declarative key: `model` on agents[].",
             declarativeSection: "agents"
         ),
         .init(
@@ -4563,7 +4563,7 @@ public enum SettingsSearchIndex {
             tab: .agents,
             section: "Generation Overrides",
             title: "Speculative Decoding",
-            keywords: ["agent native mtp", "adaptive on off ar", "dspark", "dflash", "drafter", "per-agent speculation"],
+            keywords: ["agent native mtp", "adaptive on off ar", "dspark", "dflash", "dfly", "dfly2", "dfly 2", "dfly2.1", "uno", "drafter", "per-agent speculation"],
             disambiguation: "Custom agent → Advanced → Generation Overrides. Eligible local bundles only. Inherit uses Server settings; Off uses AR; On requests adaptive drafting for this agent without changing shared defaults.",
             declarativeSection: "agents"
         ),

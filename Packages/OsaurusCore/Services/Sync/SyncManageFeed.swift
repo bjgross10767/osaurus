@@ -144,6 +144,11 @@ final class SyncManageFeed {
             .removeDuplicates()
             .sink { _ in MainActor.assumeIsolated { SyncManageFeed.shared.schedulePublish() } }
             .store(in: &cancellables)
+        // Workflows added from a workspace (`agent_abilities`): Abilities → Workflows lists them.
+        HostedWorkflowLinkStore.shared.$links.map { _ in () }
+            .receive(on: DispatchQueue.main)
+            .sink { _ in MainActor.assumeIsolated { SyncManageFeed.shared.schedulePublish() } }
+            .store(in: &cancellables)
         AgentCallPolicy.shared.$state.map { _ in () }
             .receive(on: DispatchQueue.main)
             .sink { _ in MainActor.assumeIsolated { SyncManageFeed.shared.schedulePublish() } }
@@ -255,7 +260,9 @@ final class SyncManageFeed {
                 avatar: agent.avatar,
                 isDefault: isDefault ? true : nil,
                 model: manager.effectiveModel(for: agent.id),
-                settings: PhoneAgentEditing.settings(for: agent)
+                modelLocked: manager.lockedModel(for: agent.id) == nil ? nil : true,
+                settings: PhoneAgentEditing.settings(for: agent),
+                abilities: PhoneAgentEditing.abilities(for: agent)
             )
         }
         let chatModels = models.filter(\.isLikelyChatCapable).map {
@@ -287,6 +294,10 @@ final class SyncManageFeed {
             drafts: drafts,
             privacy: privacy,
             routerLink: routerLink,
+            teammateWorkflows: HostedWorkflowLinkStore.shared.links.map {
+                SyncDeviceFeedContract.TeammateWorkflow(
+                    id: $0.id.uuidString.lowercased(), name: $0.name, host: $0.hostLabel)
+            },
             updatedMs: SyncHostedRunContract.nowMs()
         )
     }
@@ -1225,8 +1236,20 @@ final class SyncManageFeed {
             case .setModel:
                 guard SyncHostRunner.canHost(agent) else { throw PhoneAgentEditing.EditError.notEditable }
                 let model = request.model?.trimmingCharacters(in: .whitespacesAndNewlines)
-                AgentModelChanges.from(.sync) {
-                    AgentManager.shared.updateDefaultModel(for: agentId, model: (model?.isEmpty ?? true) ? nil : model)
+                let chosen = (model?.isEmpty ?? true) ? nil : model
+                if agent.isBuiltIn || request.configure == true {
+                    AgentModelChanges.from(.sync) {
+                        AgentManager.shared.updateDefaultModel(for: agentId, model: chosen)
+                    }
+                } else if AgentManager.shared.lockedModel(for: agentId) != nil {
+                    // A pick in a chat, from an iPhone that doesn't know the agent has a model set.
+                    return failed(
+                        "agent_model_locked",
+                        "\(agent.name) always uses the model set for it. Change it in the agent's settings on your Mac.")
+                } else if let chosen {
+                    AgentModelChanges.from(.sync) {
+                        AgentManager.shared.updateLastUsedModel(for: agentId, model: chosen)
+                    }
                 }
             case .updateAgent:
                 if let value = request.temperature, !PhoneAgentEditing.temperatureRange.contains(value) {
@@ -1238,6 +1261,18 @@ final class SyncManageFeed {
                 let patch = patch(from: request)
                 guard !patch.isEmpty else { return failed("bad_request", "Nothing to change") }
                 try await PhoneAgentEditing.apply(patch, to: agentId)
+            case .setAgentWorkflow:
+                guard let workflowRaw = request.workflowId, let workflowId = UUID(uuidString: workflowRaw),
+                    let enabled = request.enabled
+                else { return failed("bad_request", "Expected workflowId and enabled") }
+                try PhoneAgentEditing.setWorkflow(workflowId, enabled: enabled, for: agentId)
+            case .setAgentCalls:
+                try PhoneAgentEditing.setCalls(
+                    phoneCalls: request.phoneCallsEnabled,
+                    callYou: request.callYouEnabled,
+                    callsPerDay: request.callsPerDay,
+                    for: agentId
+                )
             case .setToolPreset:
                 guard let preset = request.preset.flatMap(PhoneAgentEditing.ToolPreset.init(rawValue:)) else {
                     return failed("bad_request", "preset must be all, essential or none")
@@ -1265,8 +1300,9 @@ final class SyncManageFeed {
             case .warm:
                 let requested = request.model?.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard
-                    let model = (requested?.isEmpty ?? true)
-                        ? AgentManager.shared.effectiveModel(for: agentId) : requested
+                    let model = AgentManager.shared.lockedModel(for: agentId)
+                        ?? ((requested?.isEmpty ?? true)
+                            ? AgentManager.shared.effectiveModel(for: agentId) : requested)
                 else { return answered(["loaded": false], agentId: agentId) }
                 do {
                     switch try await ModelRuntime.shared.warmForVoiceCall(name: model) {
@@ -1430,7 +1466,8 @@ final class SyncManageFeed {
         guard AgentManager.shared.agent(for: agentId) != nil else {
             return .init(ok: false, error: "agent_not_found", message: "That agent isn't on this Mac.", doneMs: now)
         }
-        let model = request.model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = AgentManager.shared.lockedModel(for: agentId)
+            ?? request.model?.trimmingCharacters(in: .whitespacesAndNewlines)
         let usage = await PhoneContextUsage.compute(
             sessionId: sessionId, agentId: agentId, model: (model?.isEmpty ?? true) ? nil : model)
         SyncContextUsage.write(usage, scope: scope, agentId: agentId, model: (model?.isEmpty ?? true) ? nil : model)

@@ -441,9 +441,18 @@ let package = Package(
         // vmlx-swift#901: Cooperative two-stage INT8 NAX prefill & single-pass fused SwiGLU,
         // hardware sliding-window SDPA, pure Metal 3 Muse Glimmer fused norms/RoPE/gate-mul,
         // staged tree-verify SDPA, and M5+ DFlash-2 tree-lattice verify (-2 GB RAM on M5+).
+        // vmlx-swift#906 + #907: Hy4.1-flash NVFP4 + DFly2.1 + SSD Engram runtime, MFlashKV
+        // zero-concat direct-pread SSD restore + F_NOCACHE + delta-only write-behind, 16/24 GB
+        // wired-RAM spike fixes + QSA Q8 KV (with load-time Q8 prewarm) + lazy vision-tower
+        // offload via Module.update(modules:), M1-M4 Metal 3 q6MultiRow fix, 16/32 GB prefill
+        // throughput preservation, SpecDec consolidation, and M1-M5 diffusion/video speedups.
+        // vmlx-swift#911: Hy4.1 JANGH2/JANG_4M & Ling-3.3 JANGT1.5 NAX/M1-M4 kernels
+        // (NAXPrefillAttention, HyV4SparseMLANAX, AffineMoEPrefillNAX, JANGHDedupVerify,
+        // Q8MultirowGEMV, upgraded JANGTFastDecode, zero-copy packed-5C KDA, Ling33 CSA Q8
+        // KV + DSpark zero-copy KV), and warm-turn TokenIterator stable-boundary re-derive guard.
         .package(
             url: "https://github.com/osaurus-ai/vmlx-swift",
-            revision: "6f074f557b76c5b6ff803045207252e74a6b56ad"
+            revision: "c570dba8c7dc1e3f3c9f2b01f7f0089b8886b0ff"
         ),
         // FluidAudio minors break source compatibility (0.14.3 added a
         // required `language:` to PocketTTS downloads; 0.18.2 moved the

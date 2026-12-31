@@ -93,7 +93,7 @@ struct AgentModelChange: Encodable {
 
 /// Notices each save that changes what an agent runs on, or a default model
 /// agents inherit. Those saves are `AgentManager.update`,
-/// `AgentManager.updateDefaultModel`, the stores of the Default agent and the
+/// `AgentManager.updateDefaultModel` and `updateLastUsedModel`, the stores of the Default agent and the
 /// Architect, and `AppConfiguration.updateChatConfig`; each wraps its write
 /// here. Reading from disk goes past them, and a new agent changes nothing.
 /// Unlike a change over HTTP, one made here goes through without its line.
@@ -206,7 +206,7 @@ enum AgentModelChanges {
 
 extension Agent {
     var modelChangeFields: AgentModelChanges.Stored {
-        .init(runtime: runtime, claudeModel: claudeCode?.model, model: defaultModel)
+        .init(runtime: runtime, claudeModel: claudeCode?.model, model: defaultModel ?? lastUsedModel)
     }
 }
 

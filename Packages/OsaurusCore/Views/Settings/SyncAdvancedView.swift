@@ -74,13 +74,8 @@ struct SyncAdvancedView: View {
                 SettingsButton(.secondary, "Try again") { model.retryOpen() }
             }
         }
-        if model.revoked {
-            SettingsCallout(
-                icon: "iphone.slash",
-                title: "This Mac Was Removed",
-                message: "Its chats stay here, but they no longer sync. Sign out below to pair this Mac again.",
-                tone: .warning
-            )
+        if model.revoked, !account.isVersion2 {
+            SyncWayBackNotice(model: model, onPair: DevicesPage.requestAdd, onError: { actionError = $0 })
         }
         SyncLocalNetworkCallout(model: model)
         if let actionError {
@@ -301,7 +296,7 @@ struct SyncAdvancedView: View {
             )
             SettingsPickerRow(
                 title: "Offer Account Version 2",
-                description: "Whether the Devices page offers to upgrade a version 1 account to device grants. Nightly builds offer it and release builds don't yet. An account that's already upgraded stays upgraded.",
+                description: "Whether the Devices page offers to upgrade a version 1 account to device grants. Osaurus doesn't offer it for now. An account that's already upgraded stays upgraded.",
                 anchorId: "settings.sync.accountVersion2",
                 style: .menu,
                 selection: Binding(
@@ -309,7 +304,7 @@ struct SyncAdvancedView: View {
                     set: { model.setOffersAccountVersion2($0.override) }
                 ),
                 options: [
-                    .init(.buildDefault, SyncVersion2.offeredByDefault(appVersion: UpdateChannel.appVersion) ? "Build Default (On)" : "Build Default (Off)"),
+                    .init(.buildDefault, SyncVersion2.offeredByDefault ? "Build Default (On)" : "Build Default (Off)"),
                     .init(.on, "On"),
                     .init(.off, "Off"),
                 ]
@@ -504,17 +499,18 @@ struct SyncAdvancedView: View {
         SettingsDestructiveZone(title: "Sign Out") {
             SettingsDestructiveRow(
                 title: "Sign Out and Keep Chats",
-                description: "This Mac stops syncing. Its chats stay here, on this Mac only, and you can pair it again later.",
+                description: SyncWayBack.keepChatsDescription(removed: model.revoked),
                 actionTitle: "Sign Out…",
                 severity: .warning,
                 anchorId: "settings.sync.signOutKeep"
             ) {
                 confirmSignOut(keepConversations: true)
             }
-            .disabled(!model.isOpen || isSigningOut)
+            // The core refuses it once this Mac was removed.
+            .disabled(!model.isOpen || isSigningOut || model.revoked)
             SettingsDestructiveRow(
                 title: "Sign Out and Remove Chats",
-                description: "Deletes this Mac's copy of every chat and its sync keys. Your other devices keep theirs.",
+                description: SyncWayBack.removeChatsDescription(removed: model.revoked),
                 actionTitle: "Remove…",
                 anchorId: "settings.sync.signOutRemove"
             ) {
@@ -534,7 +530,7 @@ struct SyncAdvancedView: View {
             )
             : SyncAccountActions.confirm(
                 L("Remove chats from this Mac?"),
-                L("Every chat on this Mac and its sync keys are deleted, and so are chats set aside to wait for a recovery phrase. Chats that weren't synced to another device are lost."),
+                SyncWayBack.removeChatsConfirmation(removed: model.revoked),
                 action: L("Remove Chats")
             )
         guard confirmed else { return }

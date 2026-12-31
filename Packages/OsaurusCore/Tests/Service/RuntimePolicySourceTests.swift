@@ -859,7 +859,7 @@ struct RuntimePolicySourceTests {
         // and both xcworkspace Package.resolved files. Miss one and a release
         // surface resolves a revision nobody proved. OsaurusEvals resolves
         // this manifest transitively and its local Package.resolved is ignored.
-        let expectedRuntimeHardenedRevision = "6f074f557b76c5b6ff803045207252e74a6b56ad"
+        let expectedRuntimeHardenedRevision = "c570dba8c7dc1e3f3c9f2b01f7f0089b8886b0ff"
         let manifestRevision = try Self.vmlxPinRevision(in: manifest)
         let coreResolvedRevision = try Self.vmlxPinRevision(in: coreResolved)
         let workspaceRevision = try Self.vmlxPinRevision(in: workspaceResolved)
@@ -1173,8 +1173,9 @@ struct RuntimePolicySourceTests {
             "ServerRuntimeSettingsStore must repair stale persisted paged-cache default files to off"
         )
         #expect(
-            !store.contains("normalized.cache.liveKVCodec = .engineSelected"),
-            "Legacy cache migration must not overwrite explicit existing live-KV choices"
+            store.contains("shouldMigrateLegacyLiveKVCodecToEngineSelected")
+                && store.contains("return cache.liveKVCodec == .none"),
+            "Legacy live-KV migration must only upgrade untouched `.none` configs and never overwrite explicit `.native` or quantized choices"
         )
         #expect(
             store.contains("Engine-selected live KV stays native/fp16 for every"),
