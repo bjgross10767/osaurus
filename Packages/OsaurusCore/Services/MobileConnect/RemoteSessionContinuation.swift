@@ -50,8 +50,12 @@ enum RemoteSessionContinuation {
         if hasFiles {
             let text = ChatSession.buildUserMessageText(content: turn.content, attachments: turn.attachments)
             let images = supportsImages ? turn.attachments.loadImages() : []
-            // A message with pictures is sent without the injected blocks.
-            guard images.isEmpty else { return ChatMessage(role: "user", text: text, imageData: images) }
+            // A message with pictures is sent without the injected blocks,
+            // except a conversation carried over from another chat.
+            guard images.isEmpty else {
+                let carried = CarriedHistory.block(in: turn.injectedContextPrefix) ?? ""
+                return ChatMessage(role: "user", text: carried + text, imageData: images)
+            }
             return ChatMessage(role: "user", content: (turn.injectedContextPrefix ?? "") + text)
         }
         // The blocks the turn was sent with go back in front, so the model

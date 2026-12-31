@@ -68,6 +68,11 @@ final class ChatStatusNotifier {
                 MainActor.assumeIsolated { self?.handle(event) }
             }
             .store(in: &cancellables)
+        monitor.turnEnds
+            .sink { [weak self] end in
+                MainActor.assumeIsolated { self?.turnEnded(end.sessionId, end.outcome) }
+            }
+            .store(in: &cancellables)
         monitor.viewed
             .sink { [weak self] sessionId in
                 MainActor.assumeIsolated { self?.flags.markRead(sessionId) }
@@ -88,21 +93,28 @@ final class ChatStatusNotifier {
     /// Needs-input is decided one main-queue hop later: the attention
     /// item that caused it is published before it is stored, and its own
     /// desktop notification must be seen to avoid a duplicate.
-    ///
-    /// A finish waits the same hop: it is published while the run is still
-    /// being wrapped up, before the reply is final and before a queued
-    /// message starts the next one.
     func handle(_ event: ChatStatusEvent) {
         switch event {
         case .needsInput:
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated { self?.decideAndPost(event) }
             }
-        case .failed:
+        case .failed, .finished:
             decideAndPost(event)
-        case .finished(let sessionId):
-            decideAndPost(event)
-            guard flags.isFlagged(sessionId) else { return }
+        }
+    }
+
+    /// The end of a turn in a flagged chat. It waits one main-queue hop: it
+    /// is published while the run is still being wrapped up, before the reply
+    /// is final and before a queued message starts the next one.
+    private func turnEnded(_ sessionId: UUID, _ outcome: ChatReplyEnd.Outcome) {
+        guard flags.isFlagged(sessionId) else { return }
+        switch outcome {
+        case .failed: return
+        case .stopped:
+            // Stopped on purpose: nothing to say, then or later.
+            if let reply = latestReply(sessionId) { flags.noteSeen(reply.key, in: sessionId) }
+        case .done:
             let isLinkedSubagent = monitor?.parent(of: sessionId) != nil
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated { self?.replyFinished(sessionId, isLinkedSubagent: isLinkedSubagent) }
@@ -122,8 +134,11 @@ final class ChatStatusNotifier {
     }
 
     private func replyFinished(_ sessionId: UUID, isLinkedSubagent: Bool) {
-        // Still going (a queued message, a background job) or failed.
-        guard monitor?.indicator(for: sessionId) == nil, let reply = latestReply(sessionId) else { return }
+        // The next reply has begun, or the chat shows that it failed or waits
+        // for the user. Work still going in the background doesn't hold it.
+        guard let monitor, !monitor.isReplying(sessionId), monitor.status(for: sessionId) != .waitingForInput,
+            monitor.failures[sessionId] == nil, let reply = latestReply(sessionId)
+        else { return }
         var context = context(for: sessionId, isViewing: isShowing(sessionId))
         context.isLinkedSubagent = context.isLinkedSubagent || isLinkedSubagent
         let notifies = ChatStatusNotificationPolicy.notifiesReply(context)

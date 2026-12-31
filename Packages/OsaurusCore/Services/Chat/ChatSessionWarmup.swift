@@ -94,6 +94,7 @@ extension ChatSession: ChatWarmupSessionContext {
                 msgs.append(msg)
             }
         }
+        msgs = CarriedHistory.restoring(carriedBlock, in: msgs)
         // Same live-image window as the send path's `buildMessages`.
         return ToolResultMediaBridge.collapsingOlderImages(msgs)
     }
@@ -125,7 +126,7 @@ extension ChatSession: ChatWarmupSessionContext {
                 supportsAudio: selectedModelSupportsAudio,
                 supportsVideo: selectedModelSupportsVideo
             )
-            return Self.applyingFrozenInjectedPrefix(turn.injectedContextPrefix, to: base)
+            return Self.userMessage(base, frozenPrefix: turn.injectedContextPrefix, sessionState: nil)
         default:
             return ChatMessage(role: turn.role.rawValue, content: turn.content)
         }

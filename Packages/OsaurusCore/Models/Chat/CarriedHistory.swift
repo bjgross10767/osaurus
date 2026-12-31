@@ -30,6 +30,36 @@ struct CarriedHistory: Sendable {
         return String(prefix[..<end.upperBound])
     }
 
+    /// The most of a carried block that is put back once the message that
+    /// had it is no longer sent: a summary's size, so it can't undo the
+    /// compaction.
+    static let restoredLimit = 40_000
+
+    /// `messages` with `block` still in them. Compaction and the
+    /// Orchestrator's context policy drop old messages, the carrying one with
+    /// them; the carried conversation then goes in front of what is left.
+    static func restoring(_ block: String?, in messages: [ChatMessage]) -> [ChatMessage] {
+        guard let block else { return messages }
+        let isThere = messages.contains { message in
+            if message.content?.contains(block) == true { return true }
+            return message.contentParts?.contains { part in
+                if case .text(let text) = part { return text.contains(block) }
+                return false
+            } ?? false
+        }
+        guard !isThere else { return messages }
+        let kept =
+            HistoryHandoffBuilder.clip(block.trimmingCharacters(in: .newlines), to: restoredLimit) + "\n\n"
+        var result = messages
+        let index = messages.prefix { $0.role == "system" }.count
+        if index < result.count, result[index].role == "user", result[index].contentParts == nil {
+            result[index] = ChatMessage(role: "user", content: kept + (result[index].content ?? ""))
+        } else {
+            result.insert(ChatMessage(role: "user", content: kept), at: index)
+        }
+        return result
+    }
+
     /// The agents a chat of `current` can move to: not the hidden built-ins,
     /// not the Architect, not the agent it is with.
     static func agents(_ all: [Agent], excluding current: UUID?) -> [Agent] {

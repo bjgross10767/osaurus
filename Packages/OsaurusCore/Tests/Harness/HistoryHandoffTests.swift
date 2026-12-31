@@ -187,7 +187,14 @@ struct HistoryHandoffTests {
             #expect(bench.chat.turns.map(\.content) == ["NEXT", "FINE"])
             #expect(try await bench.exchange("MORE", "YES", on: bench.work, message: 2) == ["MORE"])
 
-            // Another account later hears of it too.
+            // Another account later hears of it too, also once the chat was
+            // compacted past its first message.
+            bench.chat.conversationSummary = ConversationSummary(
+                summaryText: "condensed",
+                coveredTurnIds: bench.chat.turns.prefix(2).map(\.id),
+                modelIdentifier: "m",
+                savedTokensEstimate: 1
+            )
             setDefault(.summary)
             bench.move(to: bench.personal)
             let switched = try await bench.exchange("P1", "R", on: bench.personal)

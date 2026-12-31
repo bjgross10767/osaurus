@@ -79,6 +79,8 @@ struct HistoryHandoffRow: View {
     let runtimeName: String
     let mode: HistoryHandoffMode
     var modes = HistoryHandoffMode.allCases
+    /// Why the choice isn't what will be sent.
+    var note: String?
     let choose: (HistoryHandoffMode) -> Void
 
     @Environment(\.theme) private var theme
@@ -99,11 +101,19 @@ struct HistoryHandoffRow: View {
             Image(systemName: "text.bubble")
                 .glyphSize(.caption, weight: .semibold)
                 .foregroundColor(theme.status.info.foreground)
-            Text(verbatim: Self.text(count: count, mode: mode, runtime: runtimeName))
-                .textStyle(.caption, weight: 500)
-                .foregroundColor(theme.text.primary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: theme.space.s2) {
+                Text(verbatim: Self.text(count: count, mode: mode, runtime: runtimeName))
+                    .textStyle(.caption, weight: 500)
+                    .foregroundColor(theme.text.primary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let note {
+                    Text(verbatim: note)
+                        .textStyle(.caption)
+                        .foregroundColor(theme.status.warning.foreground)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Spacer(minLength: theme.space.s8)
             Menu {
                 Picker(selection: Binding(get: { mode }, set: { choose($0) })) {

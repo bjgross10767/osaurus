@@ -148,9 +148,68 @@ struct ChatNotifyTests {
         }
     }
 
-    private func run(_ id: UUID, on monitor: SessionActivityMonitor) {
+    private func run(
+        _ id: UUID,
+        on monitor: SessionActivityMonitor,
+        ending outcome: ChatReplyEnd.Outcome = .done
+    ) {
         monitor.reportSession(id, status: .working)
         monitor.reportSession(id, status: nil)
+        monitor.reportTurnEnd(id, outcome: outcome)
+    }
+
+    @Test
+    func aReplyNotifiesWhileBackgroundWorkGoesOnAndEachLaterOneOnce() async throws {
+        let monitor = SessionActivityMonitor()
+        let (notifier, box) = makeNotifier(monitor: monitor)
+        let id = UUID()
+        notifier.setNotify(true, for: id)
+        monitor.reportBackgroundJob(id, jobId: "build", running: true)
+        monitor.linkChild(UUID(), toParent: id)
+        box.replies[id] = .init(key: "1", text: "Started the tests.")
+        run(id, on: monitor)
+        try await settle { !box.posted.isEmpty }
+        #expect(monitor.status(for: id) == .working)
+        #expect(box.posted.count == 1)
+
+        box.replies[id] = .init(key: "2", text: "The subagent reports back.")
+        run(id, on: monitor)
+        try await settle { box.posted.count == 2 }
+        monitor.reportBackgroundJob(id, jobId: "build", running: false)
+        try await settle()
+        #expect(box.posted.map(\.content.body) == ["Started the tests.", "The subagent reports back."])
+    }
+
+    @Test
+    func aStoppedReplyStaysQuiet() async throws {
+        let monitor = SessionActivityMonitor()
+        let (notifier, box) = makeNotifier(monitor: monitor)
+        let id = UUID()
+        notifier.setNotify(true, for: id)
+        box.replies[id] = .init(key: "half", text: "half")
+        run(id, on: monitor, ending: .stopped)
+        // Not later either, when some other turn ends without a new reply.
+        run(id, on: monitor)
+        try await settle()
+        #expect(box.posted.isEmpty)
+        #expect(box.badges.isEmpty)
+    }
+
+    @Test
+    func aReplyFollowedAtOnceByTheNextOrAQuestionStaysQuiet() async throws {
+        let monitor = SessionActivityMonitor()
+        let (notifier, box) = makeNotifier(monitor: monitor)
+        let next = UUID()
+        let asking = UUID()
+        notifier.setNotify(true, for: next)
+        notifier.setNotify(true, for: asking)
+        box.replies = [next: .init(key: "n", text: "a"), asking: .init(key: "a", text: "b")]
+        run(next, on: monitor)
+        monitor.reportSession(next, status: .working)
+        monitor.reportAttention(waitingSessionIds: [asking])
+        monitor.reportTurnEnd(asking, outcome: .done)
+        try await settle()
+        #expect(!box.posted.contains { $0.content.body == "a" || $0.content.body == "b" })
     }
 
     @Test
@@ -221,6 +280,7 @@ struct ChatNotifyTests {
         monitor.reportSession(id, status: .working)
         monitor.recordFailure(id, ChatTurnFailure(kind: .modelError, reason: "x"))
         monitor.reportSession(id, status: nil)
+        monitor.reportTurnEnd(id, outcome: .failed)
         try await settle()
         #expect(box.posted.count == 1)
         #expect(box.posted.first?.content.body == L("Failed: \("x")"))

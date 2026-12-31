@@ -69,6 +69,14 @@ final class ChatNotifyStore: ObservableObject {
         return true
     }
 
+    /// A reply that is not to be notified (the user stopped it).
+    func noteSeen(_ key: String, in id: UUID) {
+        guard var entry = chats[id], entry.seenReply != key else { return }
+        entry.seenReply = key
+        chats[id] = entry
+        persist()
+    }
+
     func markRead(_ id: UUID) {
         guard isUnread(id) else { return }
         chats[id]?.unread = false

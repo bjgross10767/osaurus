@@ -1008,9 +1008,24 @@ final class ChatSession: ObservableObject {
         carriedHistory = source.carried
     }
 
+    /// The carried conversation as sent, once a message has it.
+    var carriedBlock: String? {
+        turns.lazy.compactMap { CarriedHistory.block(in: $0.injectedContextPrefix) }.first
+    }
+
+    /// Whether a block of `tokens` leaves the chosen model room to answer.
+    /// A harness keeps its own context.
+    func carriedHistoryFits(tokens: Int) -> Bool {
+        guard !isHarnessAgentActive, let model = selectedModel else { return true }
+        let cap = AgentManager.shared.effectiveGenerationSettings(for: agentId ?? Agent.defaultId)?.contextLengthCap
+        let window = AgentLoopBudget.resolveContextWindowSync(modelId: model, agentContextLengthCap: cap)
+        let budget = ContextBudgetManager(contextLength: window).effectiveBudget
+        return tokens <= budget - estimatedContextBreakdown.total - min(budget / 4, 4_096)
+    }
+
     /// `carriedHistory` while no message has taken it yet.
     var pendingCarriedHistory: CarriedHistory? {
-        turns.contains { CarriedHistory.block(in: $0.injectedContextPrefix) != nil } ? nil : carriedHistory
+        carriedBlock == nil ? carriedHistory : nil
     }
 
     /// A reply is under way here, or being written from another device.
@@ -1022,17 +1037,26 @@ final class ChatSession: ObservableObject {
     /// it may ask the compaction model, so it happens here, at the send.
     func attachCarriedHistory() async {
         guard let carried = pendingCarriedHistory, let turn = turns.first(where: { $0.role == .user }) else { return }
-        var condensed: String?
-        if carried.mode == .summary,
-            let older = HistoryHandoffBuilder.olderTranscript(carried.turns, prior: carried.prior),
-            let chatId = sessionId
-        {
-            condensed = await HistoryHandoff.condense(older, chatId: chatId, agentId: agentId ?? Agent.defaultId)
+        func written(_ mode: HistoryHandoffMode, condensed: String? = nil) async -> String? {
+            await Task.detached(priority: .userInitiated) {
+                HistoryHandoff.text(carried.turns, mode: mode, prior: carried.prior, condensed: condensed)
+            }.value
         }
-        let written = condensed
-        let block = await Task.detached(priority: .userInitiated) {
-            HistoryHandoff.text(carried.turns, mode: carried.mode, prior: carried.prior, condensed: written)
-        }.value
+        var block = carried.mode == .full ? await written(.full) : nil
+        // Full history the model can't hold goes as a summary, as the line
+        // above the message box said.
+        if let full = block, !carriedHistoryFits(tokens: ContextBudgetManager.estimateTokens(for: full)) {
+            block = nil
+        }
+        if block == nil {
+            var condensed: String?
+            if let older = HistoryHandoffBuilder.olderTranscript(carried.turns, prior: carried.prior),
+                let chatId = sessionId
+            {
+                condensed = await HistoryHandoff.condense(older, chatId: chatId, agentId: agentId ?? Agent.defaultId)
+            }
+            block = await written(.summary, condensed: condensed)
+        }
         guard let block, pendingCarriedHistory != nil else { return }
         turn.injectedContextPrefix = block + "\n\n" + (turn.injectedContextPrefix ?? "")
         isDirty = true
@@ -5909,6 +5933,7 @@ final class ChatSession: ObservableObject {
             }
         }
         if let id { ChatEventWatcher.shared.replyEnded(id, answering: replyTurnId, in: sessionId, end) }
+        SessionActivityMonitor.shared.reportTurnEnd(sessionId, outcome: end.outcome)
     }
 
     /// The user stopped this turn; extraction never runs on it.
@@ -9532,6 +9557,9 @@ final class ChatSession: ObservableObject {
                         if let orchestratorContextWindow {
                             msgs = OrchestratorContextPolicy.apply(msgs, contextWindow: orchestratorContextWindow)
                         }
+                        // What this chat took over from another one outlives
+                        // the message that carried it.
+                        msgs = CarriedHistory.restoring(self.carriedBlock, in: msgs)
                         // Only the most recent tool-result images stay live;
                         // older ones collapse to text (mirrored in warm-up).
                         return ToolResultMediaBridge.collapsingOlderImages(msgs)

@@ -124,4 +124,94 @@ struct ContinueWithAgentTests {
         #expect(message.contentParts?.count == 3)
         #expect(CarriedHistory.block(in: "[Current Time] now\n\n" + prefix) == nil)
     }
+
+    // MARK: - Compaction, the phone, size
+
+    private func carried(_ mode: HistoryHandoffMode = .full) async throws -> (ChatSession, ChatTurn, String) {
+        let chat = ChatSession()
+        chat.beginContinuation(of: try source(stored()).get())
+        chat.carriedHistory?.mode = mode
+        let first = ChatTurn(role: .user, content: "Now translate it")
+        chat.turns = [first, ChatTurn(role: .assistant, content: "Done.")]
+        await chat.attachCarriedHistory()
+        return (chat, first, try #require(chat.carriedBlock))
+    }
+
+    @Test
+    func compactedFirstMessageKeepsTheCarriedHistory() async throws {
+        let (chat, first, block) = try await carried()
+        chat.turns += [ChatTurn(role: .user, content: "Next"), ChatTurn(role: .assistant, content: "Ok.")]
+        chat.conversationSummary = ConversationSummary(
+            summaryText: "translated the report",
+            coveredTurnIds: chat.turns.prefix(2).map(\.id),
+            modelIdentifier: "m",
+            savedTokensEstimate: 1
+        )
+        #expect(!chat.turns.dropFirst(2).contains { $0.id == first.id })
+        let messages = chat.buildWarmupMessages(systemPrompt: "sys")
+        #expect(messages[0].content == "sys")
+        #expect(messages[1].content?.hasPrefix(block) == true)
+        #expect(messages[1].content?.contains("translated the report") == true)
+        #expect(messages.filter { $0.content?.contains("Draft the report") == true }.count == 1)
+    }
+
+    @Test
+    func droppedMessagesGetTheCarriedHistoryBackOnce() {
+        let block = "<earlier_conversation form=\"summary\">\nOLD\n</earlier_conversation>\n\n"
+        let left = [
+            ChatMessage(role: "system", content: "sys"),
+            ChatMessage(role: "assistant", content: "answer"),
+        ]
+        let restored = CarriedHistory.restoring(block, in: left)
+        #expect(restored.map(\.role) == ["system", "user", "assistant"])
+        #expect(restored[1].content == block)
+        #expect(CarriedHistory.restoring(block, in: restored).count == 3)
+        // Never larger than a summary.
+        let huge =
+            "<earlier_conversation form=\"full\">\n" + String(repeating: "x", count: 90_000)
+            + "\n</earlier_conversation>\n\n"
+        let clipped = CarriedHistory.restoring(huge, in: left)[1].content ?? ""
+        #expect(clipped.count <= CarriedHistory.restoredLimit + 2)
+        #expect(CarriedHistory.block(in: clipped) != nil)
+    }
+
+    @Test
+    func thePhoneKeepsTheHistoryWithAPicture() throws {
+        let prefix = "<earlier_conversation form=\"full\">\nOLD\n</earlier_conversation>\n\n"
+        let turn = ChatTurn(role: .user, content: "look", attachments: [.image(Data([1]))])
+        turn.injectedContextPrefix = "\(prefix)[Current Time] now\n\n"
+        let message = try #require(
+            RemoteSessionContinuation.message(from: ChatTurnData(from: turn), supportsImages: true)
+        )
+        guard case .text(let text) = message.contentParts?.first else {
+            Issue.record("no text part")
+            return
+        }
+        #expect(text == prefix + "look")
+    }
+
+    @Test
+    func fullHistoryTheModelCannotHoldGoesAsASummary() async throws {
+        try await ChatHistoryTestStorage.run {
+            var configuration = ChatConfigurationStore.load()
+            configuration.contextLengthCap = 32_000
+            ChatConfigurationStore.save(configuration)
+            let long = String(repeating: "word ", count: 30_000)
+            let chat = ChatSession()
+            chat.selectedModel = "tiny-window-test-model"
+            chat.carriedHistory = CarriedHistory(
+                turns: [
+                    HistoryTurn(id: UUID(), isUser: true, text: long),
+                    HistoryTurn(id: UUID(), isUser: false, text: long),
+                ],
+                mode: .full
+            )
+            #expect(!chat.carriedHistoryFits(tokens: 1_000_000))
+            #expect(chat.carriedHistoryFits(tokens: 10))
+            let turn = ChatTurn(role: .user, content: "go")
+            chat.turns = [turn]
+            await chat.attachCarriedHistory()
+            #expect(CarriedHistory.block(in: turn.injectedContextPrefix)?.contains("form=\"summary\"") == true)
+        }
+    }
 }

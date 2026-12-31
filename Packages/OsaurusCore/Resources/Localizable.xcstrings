@@ -1,6 +1,40 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Full History doesn't fit this model's context. Sending a summary instead." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der vollständige Verlauf passt nicht in den Kontext dieses Modells. Stattdessen wird eine Zusammenfassung gesendet."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전체 기록이 이 모델의 컨텍스트에 맞지 않아 요약을 대신 보냅니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Полная история не помещается в контекст этой модели. Вместо неё отправляется сводка."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完整历史超出此模型的上下文，改为发送摘要。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完整歷史超出此模型的上下文，改為傳送摘要。"
+          }
+        }
+      }
+    },
     "Continue with Another Agent…" : {
       "localizations" : {
         "de" : {
