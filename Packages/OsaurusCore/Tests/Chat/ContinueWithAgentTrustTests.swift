@@ -85,10 +85,9 @@ struct ContinueWithAgentTrustTests {
         private func make(_ agent: Agent) -> ChatSession {
             let chat = ChatSession()
             chat.agentId = agent.id
-            if agent.runtime == .builtIn {
-                chat.forceChatEngineRouteForTests = true
-                chat.chatEngineFactory = { _ in MockChatEngine(deltas: ["OK"]) }
-            }
+            // Never a real model, whatever runtime the agent has.
+            chat.forceChatEngineRouteForTests = true
+            chat.chatEngineFactory = { _ in MockChatEngine(deltas: ["OK"]) }
             chats.append(chat)
             return chat
         }
