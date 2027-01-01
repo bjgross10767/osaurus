@@ -8431,8 +8431,11 @@ final class ChatSession: ObservableObject {
         if hasContent {
             preAppendIntroducedFirstTurn = turns.isEmpty && !isChatStored
             let turn = ChatTurn(
-                role: .user, content: trimmed, attachments: attachments,
-                id: hostTurnId ?? sendingQueuedTurnId ?? UUID())
+                role: .user,
+                content: trimmed,
+                attachments: attachments,
+                id: hostTurnId ?? sendingQueuedTurnId ?? UUID()
+            )
             turn.author = author
             turn.generationControls = controls
             if let hostTurnId, hostTurnId == phoneTurnId { turn.phoneMessageIds = phoneTurnMessageIds }
@@ -8938,8 +8941,11 @@ final class ChatSession: ObservableObject {
                 if preAppendedTurnPresent == false { turns.append(pre) }
             } else {
                 let userTurn = ChatTurn(
-                    role: .user, content: trimmed, attachments: attachments,
-                    id: hostTurnId ?? sendingQueuedTurnId ?? UUID())
+                    role: .user,
+                    content: trimmed,
+                    attachments: attachments,
+                    id: hostTurnId ?? sendingQueuedTurnId ?? UUID()
+                )
                 userTurn.author = author
                 userTurn.generationControls = generationControls
                 if let hostTurnId, hostTurnId == phoneTurnId { userTurn.phoneMessageIds = phoneTurnMessageIds }
