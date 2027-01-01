@@ -3780,9 +3780,11 @@ final class ChatSession: ObservableObject {
     /// at each iteration boundary.
     ///
     /// Only text-only payloads with the active run's controls are eligible:
-    /// attachments and one-off skills need the full `send(...)` path (media
-    /// gating, skill compose), so they stay queued for the run-end flush /
-    /// Send Now. The injected text rides
+    /// attachments, one-off skills and commands need the full `send(...)`
+    /// path (media gating, skill compose), so they stay queued for the
+    /// run-end flush / Send Now, and so do messages nobody is here for while
+    /// the run is the person's. Those that join are a batch as at a run's end
+    /// (`QueuedSend.nextBatch`). The injected text rides
     /// the normal outbound request pipeline, so the privacy filter scrubs it
     /// exactly like any other user message.
     ///
@@ -3798,21 +3800,26 @@ final class ChatSession: ObservableObject {
         // In the order they were sent: one that needs the full path holds
         // back those behind it.
         let eligible = queuedSends.filter(\.goesByItself).prefix { pending in
-            pending.attachments.isEmpty && pending.oneOffSkillId == nil && !pending.text.isEmpty
+            pending.attachments.isEmpty && !pending.goesAlone && !pending.text.isEmpty
+                && (!pending.isUnattended || isUnattendedRun)
                 && pending.generationControls?.overrides.isEmpty != false
                 // Sends and chats that predate captured controls match.
                 && activeControls.flatMap({ pending.generationControls?.matchesForSteering($0) }) ?? true
         }
-        var joined = Array(eligible)
+        var joined = QueuedSend.nextBatch(of: Array(eligible))
         texts += joined.map(\.text)
         guard !texts.isEmpty else { return false }
+        // Before the turn is added: it may be the first typed one after text
+        // carried over from another chat.
+        let carried = carriedTextTrust
         let turn = ChatTurn(role: .user, content: texts.joined(separator: "\n\n"))
         // A steered user turn becomes the regeneration anchor. Preserve the
         // active snapshot instead of re-reading changed defaults on retry.
         turn.generationControls = activeControls
         appendMidRunUserTurn(turn)
         joined = handOver(joined, as: turn.id)
-        if let sessionId, joined.contains(where: \.isTyped) {
+        // Only a turn the person typed from start to end lifts the limit.
+        if let sessionId, remote.isEmpty, !joined.isEmpty, joined.allSatisfy(\.isTyped), carried == nil {
             AgentTrustStore.shared.notePersonTurn(inChat: sessionId)
         }
         steersUnderWay.append((turnId: turn.id, remote: remote, sends: joined))

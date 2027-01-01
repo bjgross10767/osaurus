@@ -522,6 +522,100 @@ struct QueuedSendBatchTests {
         }
     }
 
+    // MARK: - Joining a run under way
+
+    private func limit(_ session: ChatSession) throws -> UUID {
+        let id = try #require(session.sessionId)
+        AgentTrustStore.shared.noteTurn(inChat: id, startedWith: AgentTurnTrust(level: .restricted, isLimited: true))
+        return id
+    }
+
+    private func isLimited(_ id: UUID) -> Bool { AgentTrustStore.shared.turnTrust(ofChat: id)?.isLimited == true }
+
+    enum Steer: CaseIterable, Sendable {
+        case typed, restored, channel, carried
+    }
+
+    @Test("joining a run lifts a chat's limit only when the person typed all of it", arguments: Steer.allCases)
+    func steerTrust(kind: Steer) async throws {
+        try await run { session, replies in
+            var chat = session
+            if kind == .restored {
+                session.enqueueSend("from the file", attachments: [], isTyped: true)
+                chat = try relaunched(session)
+            }
+            defer { chat.stop() }
+            try await busy(chat, replies)
+            let id = try limit(chat)
+            switch kind {
+            case .typed: chat.enqueueSend("one", attachments: [], isTyped: true)
+            case .restored: break
+            case .channel: chat.remoteSteers = ["from a channel"]
+            case .carried:
+                let tag = HistoryHandoffBuilder.tag
+                chat.turns[0].injectedContextPrefix = "<\(tag) a>\n\nold\n</\(tag)>\n\n"
+                #expect(chat.carriedTextTrust != nil)
+            }
+            chat.enqueueSend("two", attachments: [], isTyped: true)
+            #expect(chat.injectQueuedSteerIfEligible() && chat.queuedSends.isEmpty)
+            let joined: [Steer: String] = [
+                .typed: "one\n\ntwo", .restored: "from the file\n\ntwo", .channel: "from a channel\n\ntwo",
+                .carried: "two",
+            ]
+            #expect(users(chat).last == joined[kind])
+            #expect(isLimited(id) == (kind != .typed))
+        }
+    }
+
+    @Test("messages restored from the file don't lift the limit when they go with a typed one")
+    func restoredTrust() async throws {
+        try await run { session, _ in
+            session.enqueueSend("from the file", attachments: [], isTyped: true)
+            let opened = try relaunched(session)
+            defer { opened.stop() }
+            let id = try limit(opened)
+            opened.input = "typed"
+            opened.sendCurrent(directUserSend: true)
+            #expect(users(opened).last == "from the file\n\ntyped" && isLimited(id))
+        }
+    }
+
+    @Test("an unattended message never joins a run the person started, nor a turn with one that isn't")
+    func steerUnattended() async throws {
+        try await run { session, replies in
+            try await busy(session, replies)
+            session.enqueueSend("left", attachments: [], isTyped: true)
+            session.queuedSends[0].isUnattended = true
+            session.enqueueSend("typed", attachments: [], isTyped: true)
+            #expect(!session.injectQueuedSteerIfEligible() && session.queuedSends.count == 2)
+            session.stop()
+            session.cancelQueuedSend()
+
+            // In a run nobody is here for it may join, still on its own.
+            session.queuedSends = ["start", "left"].map { text in
+                QueuedSend(text: text, attachments: text == "start" ? [file] : [], isUnattended: true)
+            }
+            session.queuedSends[1].isHeld = true
+            session.sendHeldForPhone()
+            #expect(session.isUnattendedRun)
+            session.queuedSends[0].isHeld = false
+            session.enqueueSend("typed", attachments: [], isTyped: true)
+            #expect(session.injectQueuedSteerIfEligible())
+            #expect(users(session).last == "left" && session.queuedSends.map(\.text) == ["typed"])
+        }
+    }
+
+    @Test("a command doesn't join a run, and holds back those behind it")
+    func steerCommand() async throws {
+        try await run { session, replies in
+            try await busy(session, replies)
+            for text in ["one", "/compact", "two"] { session.enqueueSend(text, attachments: []) }
+            #expect(session.injectQueuedSteerIfEligible())
+            #expect(users(session).last == "one" && session.queuedSends.map(\.text) == ["/compact", "two"])
+            #expect(!session.injectQueuedSteerIfEligible())
+        }
+    }
+
     @Test("messages that joined a run stay on disk until the stored chat has them")
     func steerKeptUntilStored() async throws {
         try await run { session, replies in
