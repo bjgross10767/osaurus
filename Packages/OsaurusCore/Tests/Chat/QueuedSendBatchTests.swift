@@ -694,12 +694,6 @@ struct QueuedSendBatchTests {
 
     // MARK: - Another Mac answers
 
-    private func answered(_ session: ChatSession, _ text: String = "answer") {
-        var data = session.toSessionData()
-        data.turns.append(ChatTurnData(role: .assistant, content: text))
-        session.applyRemoteChanges(from: data)
-    }
-
     private func hosted(_ session: ChatSession) {
         session.hostDevice = "studio"
         SyncHostedRunMonitor.shared._setConnectedForTesting(["studio"])
@@ -719,21 +713,59 @@ struct QueuedSendBatchTests {
         }
     }
 
-    @Test("what couldn't join goes once the other Mac has answered, not after a stop", arguments: [false, true])
-    func hostedNext(isStopped: Bool) async throws {
+    enum HostEnd: CaseIterable, Sendable {
+        case withPreview, doneFirst
+    }
+
+    @Test("what couldn't join waits for the person, however the other Mac's reply ends", arguments: HostEnd.allCases)
+    func hostedNext(end: HostEnd) async throws {
         try await run { session, _ in
             defer { SyncHostedRunMonitor.shared._setConnectedForTesting([]) }
+            let id = try #require(session.sessionId)
             hosted(session)
             for text in ["one", "/two", "three"] { session.enqueueSend(text, attachments: []) }
-            session.input = "four"
-            session.sendCurrent(directUserSend: true)
-            #expect(users(session).last == "one" && session.queuedSends.count == 3)
-            if isStopped { session.stopHostedRun() }
-            answered(session)
-            #expect(users(session).last == (isStopped ? "one" : "/two"))
-            guard !isStopped else { return }
-            answered(session)
-            #expect(users(session).last == "three\n\nfour" && session.queuedSends.isEmpty)
+            session.sendNowInterrupting()
+            let asked = try #require(session.turns.last)
+            #expect(asked.content == "one" && session.queuedSends.count == 2)
+            @MainActor func state(_ state: SyncHostedRunContract.HostRun.State) {
+                session.hostRunState = .init(turn: asked.id.uuidString.lowercased(), state: state, updatedMs: 1)
+            }
+
+            // A reply in two parts: a tool call, then the answer.
+            state(.running)
+            var copy = session.toSessionData()
+            var step = ChatTurnData(role: .assistant, content: "looking")
+            step.toolCalls = [
+                ToolCall(id: "call", type: "function", function: ToolCallFunction(name: "file_read", arguments: "{}"))
+            ]
+            step.toolResults = ["call": "text"]
+            copy.turns.append(step)
+            #expect(session.applyRemoteChanges(from: copy))
+            copy.turns.append(ChatTurnData(role: .assistant, content: "answer"))
+            switch end {
+            case .withPreview:
+                session.showRemoteReply(.init(messageId: "m", deviceName: "Studio", text: "ans"))
+                state(.done)
+                session.endRemoteReply()
+            case .doneFirst:
+                state(.done)
+            }
+            session.applyRemoteChanges(from: copy)
+            #expect(users(session) == ["hello", "one"] && session.turns.last?.content == "answer")
+            #expect(session.queuedSends.map(\.text) == ["/two", "three"])
+
+            let readAt = Date()
+            session.sendNowInterrupting()
+            #expect(users(session).last == "/two" && session.queuedSends.map(\.text) == ["three"])
+            // A copy from before that send doesn't take it away again.
+            session.applyRemoteChanges(from: copy, readAt: readAt)
+            #expect(users(session).last == "/two")
+            session.isDirty = true
+            session.save()
+            #expect(ChatSessionStore.load(id: id)?.turns.last?.content == "/two")
+            // One read after it does: another device removed the turn.
+            session.applyRemoteChanges(from: copy)
+            #expect(users(session) == ["hello", "one"])
         }
     }
 

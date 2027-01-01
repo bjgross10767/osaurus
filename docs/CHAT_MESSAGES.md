@@ -77,6 +77,10 @@ when every message in it was. A message with a file the model can't take goes
 alone, and so does each one for a model that makes pictures or video. After a relaunch, or
 when a closed chat is opened again, they are back as separate queued messages and wait until the person sends.
 
+In a chat another Mac answers, only the turn the person sends goes. What couldn't join it stays queued until they send
+again or choose **Send Now**: that Mac's "done" and the end of its reply can arrive in either order, so this Mac can't
+tell when the next turn is safe to send.
+
 ## When Claude Code doesn't take it
 
 A turn written to a Claude Code process counts only once the process says it has it (`HarnessEvent.messageTaken`, see

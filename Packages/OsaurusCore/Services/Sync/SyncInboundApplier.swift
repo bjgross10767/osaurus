@@ -431,7 +431,11 @@ final class SyncInboundApplier {
                     busy.insert(id)
                     continue
                 }
+                let readAt = Date()
                 guard let data = await ChatSessionStore.loadAsync(id: id) else { continue }
+                #if DEBUG
+                    afterReadForTesting?()
+                #endif
                 let live = Self.liveSessions(for: id)
                 guard live.allSatisfy(\.canApplyRemoteChanges) else {
                     busy.insert(id)
@@ -443,7 +447,7 @@ final class SyncInboundApplier {
                     for session in live { session.endRemoteReply() }
                 }
                 busy.remove(id)
-                for session in live { session.applyRemoteChanges(from: data) }
+                for session in live { session.applyRemoteChanges(from: data, readAt: readAt) }
                 var metadata = data
                 metadata.turns = []
                 ChatSessionsManager.shared.applyRemote([metadata])
@@ -471,6 +475,9 @@ final class SyncInboundApplier {
     }
 
     #if DEBUG
+        /// Runs between the read of a chat and its use.
+        var afterReadForTesting: (() -> Void)?
+
         /// Runs the debounced work now.
         func _flushForTesting() async {
             flushTask?.cancel()

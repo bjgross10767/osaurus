@@ -725,11 +725,7 @@ final class ChatSession: ObservableObject {
     weak var syncStream: SyncTurnStreamer?
     /// The host's `ai.osaurus.host-run/1` for this chat, from
     /// `SyncHostedRunMonitor`.
-    @Published var hostRunState: SyncHostedRunContract.HostRun? {
-        didSet { if hostRunState != oldValue { sendQueuedAfterHost() } }
-    }
-    /// The last turn sent to the host from here.
-    var hostTurnAwaited: UUID?
+    @Published var hostRunState: SyncHostedRunContract.HostRun?
     /// Tool calls the host is waiting on the user to approve here.
     @Published var hostApprovals: [SyncHostedRunContract.PendingApproval] = []
     /// Secrets the host's run is asking this device for.
@@ -4274,7 +4270,6 @@ final class ChatSession: ObservableObject {
     /// the chat to be opened again.
     private func abandonQueue() {
         queuedTurnUnderWay = nil
-        hostTurnAwaited = nil
         ChatDraftStore.shared.inOneWrite {
             ChatDraftStore.shared.releaseQueue(of: self)
             unsavedQueuedSends = []
@@ -5017,15 +5012,23 @@ final class ChatSession: ObservableObject {
         !isSendActiveForComposer && activeRunId == nil && !isDirty
     }
 
+    /// `readAt` is when the read of `data` began: turns made here since then
+    /// aren't in it and stay, or the next save would delete them.
+    ///
+    /// Nothing queued goes from here. When another Mac answers, its "done" and
+    /// the end of its reply come in either order, so what waits is the person's
+    /// to send.
     @discardableResult
-    func applyRemoteChanges(from data: ChatSessionData) -> Bool {
+    func applyRemoteChanges(from data: ChatSessionData, readAt: Date = Date()) -> Bool {
         guard data.id == sessionId else { return true }
         guard canApplyRemoteChanges else { return false }
-        defer { sendQueuedAfterHost() }
         applyRemoteMetadata(from: data)
         let current = turns.map { ChatTurnData(from: $0) }
-        guard Self.remoteFingerprint(current) != Self.remoteFingerprint(data.turns) else { return true }
-        var restored = ChatHistoryWriter.foldingToolResults(data.turns).map { ChatTurn(from: $0) }
+        let read = Set(data.turns.map(\.id))
+        let newer = turns.filter { !$0.isRemotePreview && $0.createdAt >= readAt && !read.contains($0.id) }
+        let wanted = data.turns + newer.map { ChatTurnData(from: $0) }
+        guard Self.remoteFingerprint(current) != Self.remoteFingerprint(wanted) else { return true }
+        var restored = ChatHistoryWriter.foldingToolResults(data.turns).map { ChatTurn(from: $0) } + newer
         if let remoteReply { restored.append(Self.remotePreviewTurn(remoteReply.text)) }
         turns = restored
         conversationSummary = data.conversationSummary
@@ -5088,7 +5091,6 @@ final class ChatSession: ObservableObject {
             turns.removeAll { $0.isRemotePreview }
             rebuildVisibleBlocks()
         }
-        sendQueuedAfterHost()
     }
 
     private static func remotePreviewTurn(_ text: String) -> ChatTurn {
@@ -6714,17 +6716,6 @@ final class ChatSession: ObservableObject {
     /// for it goes now (see `RemoteSessionContinuation.isPhoneReplying`).
     func sendHeldForPhone() {
         guard !isStreaming, activeRunId == nil, preSendHandshakeTask == nil else { return }
-        dispatchQueued()
-    }
-
-    /// No run ends here when another Mac answers: what is queued goes once its
-    /// answer is in the chat. Not after Stop, as with a reply of this Mac.
-    private func sendQueuedAfterHost() {
-        guard let awaited = hostTurnAwaited, hostStopRequest?.turnId != awaited,
-            hostDeviceElsewhere != nil, !isWaitingOnHost, remoteReply == nil,
-            let index = turns.firstIndex(where: { $0.id == awaited }),
-            turns[(index + 1)...].contains(where: { $0.role == .assistant && !$0.isRemotePreview })
-        else { return }
         dispatchQueued()
     }
 
