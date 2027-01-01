@@ -176,7 +176,7 @@ extension ChatSession {
                 return
             }
             // The user (or a queued message) moved on while the hook ran.
-            guard self.isIdleForHookContinuation, self.queuedSend == nil else { return }
+            guard self.isIdleForHookContinuation, !self.queuedSends.contains(where: \.goesByItself) else { return }
             self.hookState.consecutiveStopContinuations += 1
             self.send("Stop hook feedback:\n" + continuation, taskIntent: .hostContinuation)
         }

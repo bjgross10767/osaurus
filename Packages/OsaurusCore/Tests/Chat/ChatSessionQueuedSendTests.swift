@@ -122,7 +122,7 @@ struct ChatSessionQueuedSendTests {
             session.chatEngineFactory = { _ in CancellingBeforeDeltaChatEngine() }
             session.enqueueSend("one", attachments: [])
             session.enqueueSend("two", attachments: [])
-            session.sendNowInterrupting()
+            session.sendNowInterrupting(session.queuedSends[0].id)
             session.noteComposerDraft("being typed")
             try await waitUntil(timeout: .seconds(15)) {
                 !session.hasRunUnderWay && session.queuedSends.count == 2
@@ -160,15 +160,16 @@ struct ChatSessionQueuedSendTests {
             session.load(from: second)
             #expect(session.input == "" && session.queuedSends.isEmpty)
             session.load(from: first)
-            #expect(session.input == "one\n\ntwo\n\nhalf-typed")
-            // Kept on disk until sent; edits are kept when leaving again.
+            #expect(session.input == "half-typed")
+            #expect(session.queuedSends.map(\.text) == ["one", "two"])
+            // Kept on disk until sent or cancelled.
             #expect(FileManager.default.fileExists(atPath: ChatDraftStore.queueURL().path))
-            session.input = "one\n\ntwo, edited"
+            session.cancelQueuedSend(session.queuedSends[0].id)
             session.load(from: second)
-            #expect(session.input == "")
+            #expect(session.queuedSends.isEmpty)
             session.load(from: first)
-            #expect(session.input == "one\n\ntwo, edited")
-            session.noteComposerDraft("")
+            #expect(session.queuedSends.map(\.text) == ["two"])
+            session.cancelQueuedSend()
             #expect(!FileManager.default.fileExists(atPath: ChatDraftStore.queueURL().path))
         }
     }
@@ -189,10 +190,11 @@ struct ChatSessionQueuedSendTests {
             let background = ChatSession()
             background.hasComposer = false
             background.load(from: data)
-            #expect(background.input.isEmpty)
+            #expect(background.input.isEmpty && background.queuedSends.isEmpty)
             let opened = ChatSession()
             opened.load(from: data)
-            #expect(opened.input == "one\n\ntwo")
+            #expect(opened.input.isEmpty)
+            #expect(opened.queuedSends.map(\.text) == ["one", "two"])
         }
     }
 
