@@ -534,20 +534,49 @@ final class ChatSession: ObservableObject {
     private func requeueSendUnderWay(_ text: String, held: Bool) -> Bool {
         guard let sent = queuedTurnUnderWay, QueuedSend.text(of: sent.sends) == text else { return false }
         queuedTurnUnderWay = nil
-        if let skill = sent.sends.first?.oneOffSkillId, pendingOneOffSkillId == skill { pendingOneOffSkillId = nil }
-        putBackInQueue(
+        takeBack(
             sent.sends.map { send in
                 var send = send
                 send.isHeld = held
                 return send
-            }
+            },
+            sentAs: sent.id
         )
-        unsavedQueuedSends.removeAll { $0.sentAs == sent.id }
         return true
     }
 
+    /// Takes `sends` out of the queue for the turn `turnId`. They stay on
+    /// disk, marked with it, until it is stored.
+    private func handOver(_ sends: [QueuedSend], as turnId: UUID) -> [QueuedSend] {
+        let sent = sends.map { send in
+            var send = send
+            send.sentAs = turnId
+            return send
+        }
+        if unsavedQueuedSends.isEmpty { unsavedQueueSince = Date() }
+        ChatDraftStore.shared.inOneWrite {
+            unsavedQueuedSends += sent
+            queuedSends.removeAll { send in sent.contains { $0.id == send.id } }
+        }
+        return sent
+    }
+
+    /// That turn is not in the chat after all.
+    private func takeBack(_ sends: [QueuedSend], sentAs turnId: UUID) {
+        ChatDraftStore.shared.inOneWrite {
+            putBackInQueue(sends)
+            unsavedQueuedSends.removeAll { $0.sentAs == turnId }
+        }
+    }
+
+    /// The person deleted these turns: the messages they are made of go too.
+    private func forgetQueuedTurns(_ ids: Set<UUID>) {
+        unsavedQueuedSends.removeAll { send in !send.waitsForPerson && send.sentAs.map(ids.contains) == true }
+    }
+
     /// Lets go of sent messages once the stored chat has their turn and it is
-    /// on the drive. Until then a crash brings them back.
+    /// on the drive. Until then a crash or opening the chat again brings them
+    /// back; a turn that is missing here says nothing about why.
     private func confirmQueuedTurns() {
         guard let sessionId else { return }
         let since = unsavedQueueSince
@@ -559,9 +588,7 @@ final class ChatSession: ObservableObject {
                 if isSaved { ChatDraftStore.shared.forgetSent(as: turnId) }
                 guard let self else { return }
                 confirmingQueuedTurns.remove(turnId)
-                // Gone from the chat without a trace: the person deleted it.
-                guard isSaved || !turns.contains(where: { $0.id == turnId }) else { return }
-                unsavedQueuedSends.removeAll { $0.sentAs == turnId }
+                if isSaved { unsavedQueuedSends.removeAll { $0.sentAs == turnId } }
             }
         }
     }
@@ -698,7 +725,11 @@ final class ChatSession: ObservableObject {
     weak var syncStream: SyncTurnStreamer?
     /// The host's `ai.osaurus.host-run/1` for this chat, from
     /// `SyncHostedRunMonitor`.
-    @Published var hostRunState: SyncHostedRunContract.HostRun?
+    @Published var hostRunState: SyncHostedRunContract.HostRun? {
+        didSet { if hostRunState != oldValue { sendQueuedAfterHost() } }
+    }
+    /// The last turn sent to the host from here.
+    var hostTurnAwaited: UUID?
     /// Tool calls the host is waiting on the user to approve here.
     @Published var hostApprovals: [SyncHostedRunContract.PendingApproval] = []
     /// Secrets the host's run is asking this device for.
@@ -3454,8 +3485,13 @@ final class ChatSession: ObservableObject {
         }
         // Another Mac answers: nothing runs here, so no compaction or local
         // model check. The draft stays when the host can't take it yet.
+        // What waits in either kind of chat was written first.
+        let isQueueWaiting = queuedSends.contains { $0.goesByItself || (isTyped && !$0.isHeld) }
         if let host = hostDeviceElsewhere {
-            if sendToHost(input, attachments: pendingAttachments, host: host) {
+            if isQueueWaiting {
+                enqueueSend(input, attachments: pendingAttachments, isTyped: isTyped)
+                if input.isEmpty { dispatchQueued() }
+            } else if sendToHost(input, attachments: pendingAttachments, host: host) {
                 input = ""
                 pendingAttachments = []
             }
@@ -3468,10 +3504,17 @@ final class ChatSession: ObservableObject {
             windowState?.showLocalModelBusyAlert = true
             return
         }
-        // Messages left waiting by a stopped or failed reply were written first.
-        if queuedSends.contains(where: { $0.goesByItself || (isTyped && !$0.isHeld) }) {
+        if isQueueWaiting {
             enqueueSend(input, attachments: pendingAttachments, isTyped: isTyped)
-            if input.isEmpty { dispatchQueued() }
+            guard input.isEmpty else { return }
+            // As below, for all that goes.
+            if shouldAutoCompactBeforeSend {
+                compactingSendIsTyped = isTyped
+                beginCompaction(resumeSend: true, showDialogWhileRunning: true)
+                return
+            }
+            skipAutoCompactionForNextSend = false
+            dispatchQueued()
             return
         }
         // Auto LLM compaction: when the estimated next send crosses the
@@ -3702,17 +3745,9 @@ final class ChatSession: ObservableObject {
             return
         }
         let turnId = UUID()
-        let sends = batch.map { send in
-            var send = send
-            send.sentAs = turnId
-            return send
-        }
-        if unsavedQueuedSends.isEmpty { unsavedQueueSince = Date() }
-        unsavedQueuedSends += sends
-        queuedSends.removeAll { send in batch.contains { $0.id == send.id } }
+        let sends = handOver(batch, as: turnId)
         queuedTurnUnderWay = (turnId, sends)
         let text = QueuedSend.text(of: sends)
-        if let skillId = first.oneOffSkillId { pendingOneOffSkillId = skillId }
         // One that came unattended makes the turn so, and only a turn that
         // was typed from start to end counts as typed.
         isSendingUnattended = sends.contains(where: \.isUnattended)
@@ -3744,9 +3779,10 @@ final class ChatSession: ObservableObject {
     /// — no Stop required. Called by the agent loop's `buildMessages` hook
     /// at each iteration boundary.
     ///
-    /// Only text-only payloads with the active run's controls are eligible: attachments and one-off skills
-    /// need the full `send(...)` path (media gating, skill compose), so they
-    /// stay queued for the run-end flush / Send Now. The injected text rides
+    /// Only text-only payloads with the active run's controls are eligible:
+    /// attachments and one-off skills need the full `send(...)` path (media
+    /// gating, skill compose), so they stay queued for the run-end flush /
+    /// Send Now. The injected text rides
     /// the normal outbound request pipeline, so the privacy filter scrubs it
     /// exactly like any other user message.
     ///
@@ -3759,36 +3795,31 @@ final class ChatSession: ObservableObject {
         let remote = remoteSteers
         var texts = remote
         remoteSteers = []
-        var joined: [QueuedSend] = []
         // In the order they were sent: one that needs the full path holds
         // back those behind it.
-        while let index = queuedSends.firstIndex(where: \.goesByItself),
-            case let pending = queuedSends[index],
-            pending.attachments.isEmpty,
-            pending.oneOffSkillId == nil,
-            pending.generationControls?.overrides.isEmpty != false,
-            // Sends and chats that predate captured controls match.
-            activeControls.flatMap({ pending.generationControls?.matchesForSteering($0) }) ?? true,
-            !pending.text.isEmpty
-        {
-            queuedSends.remove(at: index)
-            joined.append(pending)
-            texts.append(pending.text)
+        let eligible = queuedSends.filter(\.goesByItself).prefix { pending in
+            pending.attachments.isEmpty && pending.oneOffSkillId == nil && !pending.text.isEmpty
+                && pending.generationControls?.overrides.isEmpty != false
+                // Sends and chats that predate captured controls match.
+                && activeControls.flatMap({ pending.generationControls?.matchesForSteering($0) }) ?? true
         }
+        var joined = Array(eligible)
+        texts += joined.map(\.text)
         guard !texts.isEmpty else { return false }
         let turn = ChatTurn(role: .user, content: texts.joined(separator: "\n\n"))
         // A steered user turn becomes the regeneration anchor. Preserve the
         // active snapshot instead of re-reading changed defaults on retry.
         turn.generationControls = activeControls
         appendMidRunUserTurn(turn)
+        joined = handOver(joined, as: turn.id)
         if let sessionId, joined.contains(where: \.isTyped) {
             AgentTrustStore.shared.notePersonTurn(inChat: sessionId)
         }
         steersUnderWay.append((turnId: turn.id, remote: remote, sends: joined))
         isDirty = true
         rebuildVisibleBlocks()
-        // They have left the queue: a crash must not lose them.
         save()
+        confirmQueuedTurns()
         // A new user message resets the within-message dedupe/bias tracking,
         // mirroring what `send(...)` does at the top of a run.
         taskState.beginMessage()
@@ -3831,8 +3862,7 @@ final class ChatSession: ObservableObject {
     /// nothing is queued. The active run is finalized synchronously (`stop()`
     /// runs through `finalizeRun → completeRunCleanup`, flipping
     /// `isStreaming` to false) so the follow-up `send(...)` passes the
-    /// `!isStreaming` guard. The stored `oneOffSkillId` is re-applied to
-    /// `pendingOneOffSkillId` so the skill context attaches to the new turn.
+    /// `!isStreaming` guard.
     func sendNowInterrupting(_ id: UUID? = nil) {
         guard let target = id ?? (queuedSends.first { !$0.isHeld } ?? queuedSends.first)?.id,
             queuedSends.contains(where: { $0.id == target })
@@ -4236,10 +4266,13 @@ final class ChatSession: ObservableObject {
     /// This session stops showing its chat: what is queued waits on disk for
     /// the chat to be opened again.
     private func abandonQueue() {
-        ChatDraftStore.shared.releaseQueue(of: self)
         queuedTurnUnderWay = nil
-        unsavedQueuedSends = []
-        queuedSends = []
+        hostTurnAwaited = nil
+        ChatDraftStore.shared.inOneWrite {
+            ChatDraftStore.shared.releaseQueue(of: self)
+            unsavedQueuedSends = []
+            queuedSends = []
+        }
     }
 
     /// Brings back what waited when this chat was last closed, or when the
@@ -4263,8 +4296,10 @@ final class ChatSession: ObservableObject {
                 guard let self, self.sessionId == sessionId else { return }
                 let ids = Set(doubtful.map(\.id))
                 let left = unsavedQueuedSends.filter { ids.contains($0.id) && $0.waitsForPerson }
-                putBackInQueue(left.filter { send in !(send.sentAs.map(stored.contains) ?? false) })
-                unsavedQueuedSends.removeAll { send in left.contains { $0.id == send.id } }
+                ChatDraftStore.shared.inOneWrite {
+                    putBackInQueue(left.filter { send in !(send.sentAs.map(stored.contains) ?? false) })
+                    unsavedQueuedSends.removeAll { send in left.contains { $0.id == send.id } }
+                }
             }
         }
     }
@@ -4398,7 +4433,8 @@ final class ChatSession: ObservableObject {
             modelId: model, agentContextLengthCap: agentCap)
         let effective = ContextBudgetManager(contextLength: window).effectiveBudget
         guard effective > 0 else { return nil }
-        let total = estimatedContextBreakdown.total
+        let waiting = queuedSends.filter(\.goesByItself).reduce(0) { $0 + ContextBudgetManager.estimateTokens(for: $1.text) }
+        let total = estimatedContextBreakdown.total + waiting
         guard total > 0 else { return nil }
         return Double(total) / Double(effective)
     }
@@ -4978,6 +5014,7 @@ final class ChatSession: ObservableObject {
     func applyRemoteChanges(from data: ChatSessionData) -> Bool {
         guard data.id == sessionId else { return true }
         guard canApplyRemoteChanges else { return false }
+        defer { sendQueuedAfterHost() }
         applyRemoteMetadata(from: data)
         let current = turns.map { ChatTurnData(from: $0) }
         guard Self.remoteFingerprint(current) != Self.remoteFingerprint(data.turns) else { return true }
@@ -5044,6 +5081,7 @@ final class ChatSession: ObservableObject {
             turns.removeAll { $0.isRemotePreview }
             rebuildVisibleBlocks()
         }
+        sendQueuedAfterHost()
     }
 
     private static func remotePreviewTurn(_ text: String) -> ChatTurn {
@@ -5276,6 +5314,7 @@ final class ChatSession: ObservableObject {
         turns[index].content = newContent
 
         // Remove all turns after this one
+        forgetQueuedTurns(Set(turns[(index + 1)...].map(\.id)))
         turns = Array(turns.prefix(index + 1))
 
         // Mark as dirty and save
@@ -5337,6 +5376,7 @@ final class ChatSession: ObservableObject {
                 return .failed
             }
         }
+        forgetQueuedTurns(Set(offsets.map { shownBefore[$0].id }))
         turns = kept
         if let sessionId {
             // Another window's next save would store them again.
@@ -5459,6 +5499,7 @@ final class ChatSession: ObservableObject {
         turnsRollbackOnCancel = snapshotTurnsForCancelRollback()
 
         // Remove this turn and all subsequent turns
+        forgetQueuedTurns(Set(turns[index...].map(\.id)))
         turns = Array(turns.prefix(index))
         isDirty = true
         rebuildVisibleBlocks()
@@ -6666,6 +6707,17 @@ final class ChatSession: ObservableObject {
     /// for it goes now (see `RemoteSessionContinuation.isPhoneReplying`).
     func sendHeldForPhone() {
         guard !isStreaming, activeRunId == nil, preSendHandshakeTask == nil else { return }
+        dispatchQueued()
+    }
+
+    /// No run ends here when another Mac answers: what is queued goes once its
+    /// answer is in the chat. Not after Stop, as with a reply of this Mac.
+    private func sendQueuedAfterHost() {
+        guard let awaited = hostTurnAwaited, hostStopRequest?.turnId != awaited,
+            hostDeviceElsewhere != nil, !isWaitingOnHost, remoteReply == nil,
+            let index = turns.firstIndex(where: { $0.id == awaited }),
+            turns[(index + 1)...].contains(where: { $0.role == .assistant && !$0.isRemotePreview })
+        else { return }
         dispatchQueued()
     }
 
@@ -8308,6 +8360,7 @@ final class ChatSession: ObservableObject {
         {
             // Setup has the text now: it must not go back to the queue.
             if let sent = sendingQueuedTurnId {
+                if let skill = queuedTurnUnderWay?.sends.first?.oneOffSkillId { pendingOneOffSkillId = skill }
                 queuedTurnUnderWay = nil
                 unsavedQueuedSends.removeAll { $0.sentAs == sent }
             }
@@ -9352,9 +9405,15 @@ final class ChatSession: ObservableObject {
                     var oneOffSkill: Skill?
                     var oneOffSkillSandboxName: String?
                     var skillReferencedTools: LoadedTools = []
-                    // A skill picked in the composer is for the person's next message.
-                    if hostTurnForCurrentRun == nil, let skillId = pendingOneOffSkillId {
-                        pendingOneOffSkillId = nil
+                    // A skill picked in the composer is for the person's next
+                    // message; queued ones bring their own.
+                    let queued = queuedTurnUnderWay?.sends
+                    let pickedSkill =
+                        if let queued { queued.first?.oneOffSkillId } else {
+                            hostTurnForCurrentRun == nil ? pendingOneOffSkillId : nil
+                        }
+                    if let skillId = pickedSkill {
+                        if queued == nil { pendingOneOffSkillId = nil }
                                             if !isRemoteAgentTarget, let skill = SkillManager.shared.skill(for: skillId)
                                             {
                             let sandboxed =
@@ -11677,7 +11736,7 @@ final class ChatSession: ObservableObject {
             turns = rollback
             turnsRollbackOnCancel = nil
             // The rollback took out every message that joined this run.
-            putBackInQueue(steersUnderWay.flatMap(\.sends))
+            for steer in steersUnderWay { takeBack(steer.sends, sentAs: steer.turnId) }
             remoteSteers.insert(contentsOf: steersUnderWay.flatMap(\.remote), at: 0)
             steersUnderWay = []
             appendedUserTurnForCurrentRun = false
@@ -11690,7 +11749,7 @@ final class ChatSession: ObservableObject {
         while let last = turns.last, let index = steersUnderWay.lastIndex(where: { $0.turnId == last.id }) {
             turns.removeLast()
             let steer = steersUnderWay.remove(at: index)
-            putBackInQueue(steer.sends)
+            takeBack(steer.sends, sentAs: steer.turnId)
             remoteSteers.insert(contentsOf: steer.remote, at: 0)
         }
         // Remove the user turn this run was attached to, if it's the

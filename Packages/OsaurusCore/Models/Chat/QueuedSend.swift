@@ -80,7 +80,7 @@ struct QueuedSend: Equatable {
 
     /// A command only works as the start of its own message, and a skill is
     /// for the message it was picked for.
-    private var goesAlone: Bool {
+    var goesAlone: Bool {
         oneOffSkillId != nil || text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
     }
 
@@ -150,7 +150,8 @@ struct SavedQueuedSend: Codable {
     /// vouch for who wrote it.
     var send: QueuedSend {
         QueuedSend(
-            text: text,
+            // Older files hold it as it stood in the composer.
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines),
             attachments: attachments,
             oneOffSkillId: skill,
             taskIntent: isHostContinuation == true ? .hostContinuation : taskText.map(ChatTaskIntent.init(userText:)),

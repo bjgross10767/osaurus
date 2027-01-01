@@ -287,6 +287,7 @@ final class SyncHostedRunMonitor: ObservableObject {
 
     #if DEBUG
         var _isAttachedForTesting: Bool { listSubscription != nil }
+        func _setConnectedForTesting(_ devices: Set<String>) { connectedDevices = devices }
 
         func _resetForTesting() {
             for observer in observers { NotificationCenter.default.removeObserver(observer) }

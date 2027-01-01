@@ -80,6 +80,7 @@ extension ChatSession {
         let turn = ChatTurn(role: .user, content: trimmed, attachments: attachments, id: turnId ?? UUID())
         turn.hostRun = HostRunRequest(device: host)
         turns.append(turn)
+        hostTurnAwaited = turn.id
         hostStopRequest = nil
         isDirty = true
         rebuildVisibleBlocks()

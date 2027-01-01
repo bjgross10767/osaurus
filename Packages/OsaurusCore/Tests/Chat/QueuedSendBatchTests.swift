@@ -146,7 +146,7 @@ struct QueuedSendBatchRuleTests {
 
     @Test("a file from before messages were kept one by one still reads")
     func savedBefore() throws {
-        let data = Data(#"{"key":"k","text":"one\n\ntwo","attachments":[]}"#.utf8)
+        let data = Data(#"{"key":"k","text":"one\n\ntwo \n","attachments":[]}"#.utf8)
         let send = try JSONDecoder().decode(SavedQueuedSend.self, from: data).send
         #expect(send.text == "one\n\ntwo" && !send.isTyped && !send.isHeld)
     }
@@ -519,6 +519,169 @@ struct QueuedSendBatchTests {
             #expect(session.queuedSends.isEmpty)
             session.reset(for: first)
             #expect(session.queuedSends.map(\.text) == ["for the first"])
+        }
+    }
+
+    @Test("messages that joined a run stay on disk until the stored chat has them")
+    func steerKeptUntilStored() async throws {
+        try await run { session, replies in
+            try await busy(session, replies)
+            ChatTranscriptFlush.failsForTesting.withLock { $0 = true }
+            defer { ChatTranscriptFlush.failsForTesting.withLock { $0 = false } }
+            session.enqueueSend("one", attachments: [])
+            session.enqueueSend("two", attachments: [])
+            ChatDraftStore.shared.writesForTesting = []
+            defer { ChatDraftStore.shared.writesForTesting = nil }
+            #expect(session.injectQueuedSteerIfEligible())
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(ChatDraftStore.shared.writesForTesting?.allSatisfy { $0 == ["one", "two"] } == true)
+            #expect(isOnDisk && session.unsavedQueuedSends.map(\.text) == ["one", "two"])
+            ChatTranscriptFlush.failsForTesting.withLock { $0 = false }
+            replies.end()
+            try await waitUntil { session.unsavedQueuedSends.isEmpty && !isOnDisk }
+            #expect(users(session).last == "one\n\ntwo")
+        }
+    }
+
+    // MARK: - Never fewer on disk than there are
+
+    @Test("bringing messages back never writes the file with some of them missing")
+    func restoreWrites() async throws {
+        try await run { session, _ in
+            session.queuedSends = [
+                QueuedSend(text: "one", attachments: [], sentAs: UUID()), QueuedSend(text: "two", attachments: []),
+            ]
+            ChatDraftStore.shared.writesForTesting = []
+            defer { ChatDraftStore.shared.writesForTesting = nil }
+            let opened = try relaunched(session)
+            try await waitUntil { opened.queuedSends.count == 2 }
+            let other = ChatSessionData(id: UUID(), title: "Other")
+            opened.load(from: other)
+            #expect(ChatDraftStore.shared.writesForTesting?.allSatisfy { $0 == ["one", "two"] } == true)
+            ChatDraftStore.shared.discardQueue(for: .session(try #require(session.sessionId)))
+        }
+    }
+
+    @Test("a chat left and opened again before its send is stored gets the messages back")
+    func leftAndOpenedAgain() async throws {
+        try await run { session, _ in
+            let id = try #require(session.sessionId)
+            var data = session.toSessionData()
+            session.enqueueSend("one", attachments: [])
+            session.enqueueSend("two", attachments: [])
+            session.sendNowInterrupting()
+            let turn = try #require(session.turns.last { $0.role == .user }?.id)
+            session.load(from: ChatSessionData(id: UUID(), title: "Other"))
+            // The save of that turn didn't make it.
+            _ = try ChatSessionStore.removeTurns([turn], from: id)
+            data.turns = []
+            session.load(from: data)
+            try await Task.sleep(for: .milliseconds(500))
+            try await waitUntil { session.unsavedQueuedSends.isEmpty }
+            #expect(session.queuedSends.map(\.text) == ["one", "two"])
+        }
+    }
+
+    @Test("messages the person deletes from the chat don't come back")
+    func deleted() async throws {
+        try await run { session, replies in
+            ChatTranscriptFlush.failsForTesting.withLock { $0 = true }
+            defer { ChatTranscriptFlush.failsForTesting.withLock { $0 = false } }
+            session.enqueueSend("one", attachments: [])
+            session.sendNowInterrupting()
+            try await waitUntil { replies.count == 1 }
+            replies.end()
+            try await idle(session)
+            #expect(session.unsavedQueuedSends.count == 1)
+            session.deleteTurn(id: try #require(session.turns.last { $0.role == .user }?.id))
+            #expect(session.unsavedQueuedSends.isEmpty && !isOnDisk)
+        }
+    }
+
+    // MARK: - Another Mac answers
+
+    private func answered(_ session: ChatSession, _ text: String = "answer") {
+        var data = session.toSessionData()
+        data.turns.append(ChatTurnData(role: .assistant, content: text))
+        session.applyRemoteChanges(from: data)
+    }
+
+    private func hosted(_ session: ChatSession) {
+        session.hostDevice = "studio"
+        SyncHostedRunMonitor.shared._setConnectedForTesting(["studio"])
+    }
+
+    @Test("in a chat another Mac answers, a typed message goes with the restored ones, after them")
+    func hostedRestored() async throws {
+        try await run { session, _ in
+            defer { SyncHostedRunMonitor.shared._setConnectedForTesting([]) }
+            for text in ["one", "two"] { session.enqueueSend(text, attachments: []) }
+            let opened = try relaunched(session)
+            hosted(opened)
+            opened.input = "three"
+            opened.sendCurrent(directUserSend: true)
+            #expect(users(opened) == ["hello", "one\n\ntwo\n\nthree"])
+            #expect(opened.queuedSends.isEmpty && opened.input.isEmpty)
+        }
+    }
+
+    @Test("what couldn't join goes once the other Mac has answered, not after a stop", arguments: [false, true])
+    func hostedNext(isStopped: Bool) async throws {
+        try await run { session, _ in
+            defer { SyncHostedRunMonitor.shared._setConnectedForTesting([]) }
+            hosted(session)
+            for text in ["one", "/two", "three"] { session.enqueueSend(text, attachments: []) }
+            session.input = "four"
+            session.sendCurrent(directUserSend: true)
+            #expect(users(session).last == "one" && session.queuedSends.count == 3)
+            if isStopped { session.stopHostedRun() }
+            answered(session)
+            #expect(users(session).last == (isStopped ? "one" : "/two"))
+            guard !isStopped else { return }
+            answered(session)
+            #expect(users(session).last == "three\n\nfour" && session.queuedSends.isEmpty)
+        }
+    }
+
+    // MARK: - Skills
+
+    @Test("a queued message uses the skill picked for it, not one picked for the next message")
+    func ownSkill() async throws {
+        try await run { session, replies in
+            let skills = [
+                await SkillManager.shared.create(name: "Queued Own", instructions: "OWN-SKILL-TEXT"),
+                await SkillManager.shared.create(name: "Queued Next", instructions: "NEXT-SKILL-TEXT"),
+            ]
+            session.enqueueSend("plain", attachments: [file])
+            session.pendingOneOffSkillId = skills[0].id
+            session.enqueueSend("skilled", attachments: [file])
+            session.pendingOneOffSkillId = skills[1].id
+            session.sendNowInterrupting()
+            try await waitUntil { replies.count == 1 && session.isStreaming }
+            #expect(replies.lastRequest?.contains("SKILL-TEXT") == false)
+            replies.end()
+            try await waitUntil { replies.count == 2 && session.isStreaming }
+            #expect(replies.lastRequest?.contains("OWN-SKILL-TEXT") == true)
+            #expect(replies.lastRequest?.contains("NEXT-SKILL-TEXT") == false)
+            #expect(session.pendingOneOffSkillId == skills[1].id)
+            for skill in skills { _ = await SkillManager.shared.delete(id: skill.id) }
+        }
+    }
+
+    @Test("restored messages that fill the context are compacted for, as a typed one is")
+    func compactsFirst() async throws {
+        try await run { session, _ in
+            session.agentId = UUID()
+            session.selectedModel = "test/queued-compaction"
+            session.turns = (0 ..< 12).flatMap { n in
+                [ChatTurn(role: .user, content: "q\(n)"), ChatTurn(role: .assistant, content: "a\(n)")]
+            }
+            session.queuedSends = [QueuedSend(text: String(repeating: "word ", count: 2_000_000), attachments: [])]
+            let before = session.turns.count
+            session.input = "typed"
+            session.sendCurrent(directUserSend: true)
+            #expect(session.showCompactionDialog && session.turns.count == before)
+            #expect(session.queuedSends.count == 2)
         }
     }
 }

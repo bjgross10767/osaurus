@@ -64,6 +64,12 @@ final class ChatDraftStore {
         var sends: [QueuedSend]
     }
     private var queues: [Queue] = []
+    private var openWrites = 0
+    private var isWriteDue = false
+    #if DEBUG
+        /// The texts each write of the file held.
+        var writesForTesting: [[String]]?
+    #endif
 
     init() {}
 
@@ -128,9 +134,11 @@ final class ChatDraftStore {
         let left = queues.filter { $0.key == key && $0.session == nil }.flatMap(\.sends)
             .filter { ids.insert($0.id).inserted }
         guard !left.isEmpty else { return }
-        queues.removeAll { $0.key == key && $0.session == nil }
-        restore(left)
-        saveQueues()
+        inOneWrite {
+            queues.removeAll { $0.key == key && $0.session == nil }
+            restore(left)
+            saveQueues()
+        }
     }
 
     /// The turn is in the stored chat, and so are the messages it is made of.
@@ -150,7 +158,21 @@ final class ChatDraftStore {
         saveQueues()
     }
 
+    /// Changes that only together leave every message somewhere are written
+    /// once, after `change`.
+    func inOneWrite(_ change: () -> Void) {
+        openWrites += 1
+        change()
+        openWrites -= 1
+        if openWrites == 0, isWriteDue { saveQueues() }
+    }
+
     private func saveQueues() {
+        isWriteDue = openWrites > 0
+        guard !isWriteDue else { return }
+        #if DEBUG
+            writesForTesting?.append(queues.flatMap(\.sends).map(\.text))
+        #endif
         let url = Self.queueURL()
         guard !queues.isEmpty else { return EncryptedFileStore.removeTwins(forPlaintextURL: url) }
         do {
