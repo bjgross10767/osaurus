@@ -70,6 +70,17 @@ One waiting list per sender, one way in. Messages typed at the Mac wait in `Chat
 (`ChatDraftStore`), relay messages in `ChatRelayEngine`, the phone's here. All but the first go in through
 `HostTurnDelivery`, which offers a chat one turn at a time and says what came of it (`HostTurnOutcome`).
 
+Messages typed at the Mac go in together too, never joined with the phone's or a relay message. `QueuedSend.nextBatch`
+ends a turn where the phone's rules do, and also where generation settings, inference source or task intent differ, at a
+message with a picked skill, and between messages that go unattended and ones that don't. A turn counts as typed only
+when every message in it was. A message with a file the model can't take goes
+alone, and so does each one for a model that makes pictures or video. After a relaunch, or
+when a closed chat is opened again, they are back as separate queued messages and wait until the person sends.
+
+In a chat another Mac answers, only the turn the person sends goes. What couldn't join it stays queued until they send
+again or choose **Send Now**: that Mac's "done" and the end of its reply can arrive in either order, so this Mac can't
+tell when the next turn is safe to send.
+
 ## When Claude Code doesn't take it
 
 A turn written to a Claude Code process counts only once the process says it has it (`HarnessEvent.messageTaken`, see

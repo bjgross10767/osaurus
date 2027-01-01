@@ -319,6 +319,38 @@ struct SyncInboundTests {
         }
     }
 
+    @Test
+    func aTurnSentWhileTheChatIsReadStaysAndTheOtherDevicesTurnComesToo() async throws {
+        try await withStore { store, core in
+            let original = session(["Where to?", "Lisbon."])
+            try store.saveSession(original)
+            let chat = ChatSession()
+            chat.load(from: try #require(store.loadSession(id: original.id)))
+            LiveChatSessionRegistry.shared.register(chat, id: original.id)
+            SyncHostedRunMonitor.shared._setConnectedForTesting(["studio"])
+            defer {
+                LiveChatSessionRegistry.shared.unregister(id: original.id)
+                SyncHostedRunMonitor.shared._setConnectedForTesting([])
+                SyncInboundApplier.shared.afterReadForTesting = nil
+            }
+            let scope = try #require(store.scope(forSession: original.id))
+            _ = try writeElsewhere("And food?", into: scope, core: core)
+            var reads = 0
+            SyncInboundApplier.shared.afterReadForTesting = {
+                reads += 1
+                if reads == 1 { #expect(chat.sendToHost("Sent here", attachments: [], host: "studio")) }
+            }
+            SyncInboundApplier.shared._receiveForTesting([.reset], sessionId: original.id)
+            await SyncInboundApplier.shared._flushForTesting()
+            #expect(Set(chat.turns.map(\.content)) == ["Where to?", "Lisbon.", "And food?", "Sent here"])
+
+            chat.isDirty = true
+            chat.save()
+            let stored = try #require(store.loadSession(id: original.id))
+            #expect(Set(stored.turns.map(\.content)) == ["Where to?", "Lisbon.", "And food?", "Sent here"])
+        }
+    }
+
     /// A window open on the chat and a tab behind another one.
     private func windowShowing(_ stored: ChatSessionData, inBackgroundTab: Bool) -> ChatWindowState {
         let window = ChatWindowState(windowId: UUID(), agentId: Agent.defaultId, sessionData: stored)

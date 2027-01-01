@@ -39,8 +39,11 @@ enum ChatMessageBatch {
     }
 
     /// The texts in order with a blank line between them.
-    static func text(of batch: [ChatMessageRecord]) -> String {
-        batch.map(trimmed).filter { !$0.isEmpty }.joined(separator: separator)
+    static func text(of batch: [ChatMessageRecord]) -> String { join(batch.map(trimmed)) }
+
+    /// What one turn says for several messages.
+    static func join(_ texts: [String]) -> String {
+        texts.filter { !$0.isEmpty }.joined(separator: separator)
     }
 
     private static func trimmed(_ record: ChatMessageRecord) -> String {

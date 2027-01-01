@@ -2355,7 +2355,7 @@ extension FloatingInputCard {
 
     // MARK: - Queued Send Chip
 
-    /// Every queued message, in the order they will go.
+    /// Every queued message, in order. They go together when the run ends.
     @ViewBuilder
     private var queuedSendChips: some View {
         let chips = VStack(alignment: .leading, spacing: theme.space.s4) {

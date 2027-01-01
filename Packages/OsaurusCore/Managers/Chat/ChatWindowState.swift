@@ -3247,7 +3247,6 @@ final class ChatWindowState: ObservableObject {
         // and queued messages where the stand-in's load finds them, so
         // hibernating a tab does not eat them (#2708).
         live.stashDraft()
-        ChatDraftStore.shared.releaseQueue(of: live)
         let cold = makeFreshSession(agentId: live.agentId ?? Agent.defaultId, loading: snapshot)
         // Share (not copy) the saved scroll position: the tab's table may
         // unmount and save after this swap, and the write must still land.

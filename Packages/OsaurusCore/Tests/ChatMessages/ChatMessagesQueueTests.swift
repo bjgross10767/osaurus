@@ -966,7 +966,6 @@ struct ChatMessagesQueueTests {
             try await chat.busy()
             #expect(!chat.session.isUnattendedRun)
             chat.session.enqueueSend("left one", attachments: [])
-            // With a file, so the first one's run doesn't take it in.
             let file = Attachment.document(filename: "a.txt", content: "hello", fileSize: 5)
             chat.session.enqueueSend("left two", attachments: [file])
             chat.session.stop()
@@ -974,7 +973,7 @@ struct ChatMessagesQueueTests {
             #expect(chat.session.queuedSends.count == 2)
             let started = chat.replies.count
             try await chat.post(UUID(), "from the phone")
-            for (index, text) in ["left one", "left two", "from the phone"].enumerated() {
+            for (index, text) in ["left one\n\nleft two", "from the phone"].enumerated() {
                 try await waitUntil { chat.replies.count > started + index && chat.session.isStreaming }
                 #expect(chat.sent.last == text && chat.session.isUnattendedRun, "\(text)")
                 chat.replies.end()

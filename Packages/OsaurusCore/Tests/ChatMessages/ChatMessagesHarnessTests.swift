@@ -300,6 +300,46 @@ struct ChatMessagesHarnessTests {
         }
     }
 
+    @Test("messages typed during a Claude Code reply go to it as one message, then a command on its own")
+    func typedTogether() async throws {
+        try await withClaude { chat, claude in
+            chat.session.send("work")
+            let work = try await claude.message(2)
+            try claude.emit(Frame.initFrame, Frame.text("working"))
+            try await waitUntil { chat.session.isStreaming }
+            for text in ["one", "two", "/compact", "three"] {
+                chat.session.enqueueSend(text, attachments: [], isTyped: true)
+            }
+            try claude.emit(Frame.result([work]))
+            let joined = try await claude.message(3)
+            #expect(chat.sent == ["go", "work", "one\n\ntwo"])
+            try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([joined]))
+            let command = try await claude.message(4)
+            #expect(chat.sent.last == "/compact")
+            try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([command]))
+            let last = try await claude.message(5)
+            try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([last]))
+            try await chat.idle()
+            #expect(chat.sent == ["go", "work", "one\n\ntwo", "/compact", "three"])
+            #expect(chat.session.queuedSends.isEmpty)
+        }
+    }
+
+    @Test("a queued /fast is applied, not sent, and the rest go")
+    func queuedFastMode() async throws {
+        try await withClaude { chat, claude in
+            for text in ["/fast on", "one", "two"] {
+                chat.session.queuedSends.append(QueuedSend(text: text, attachments: []))
+            }
+            chat.session.sendNowInterrupting()
+            // Fast mode starts Claude Code anew.
+            let id = try await claude.message(process: 2)
+            #expect(chat.sent == ["go", "one\n\ntwo"] && chat.session.queuedSends.isEmpty)
+            try claude.emit(Frame.initFrame, Frame.text("ok"), Frame.result([id]), process: 2)
+            try await chat.idle()
+        }
+    }
+
     @Test(
         "a message left at the Mac may use Computer Use when a relay message sets it off, unless the phone can send",
         arguments: [false, true]
